@@ -42,7 +42,31 @@ function codexDirectives() {
   }
 }
 
-const plugins = [remarkGfm, remarkDirective, codexDirectives]
+function visualizeReferences() {
+  return (tree: MdNode, file: { value: unknown }) => {
+    const source = String(file.value)
+    const walk = (node: MdNode) => {
+      if (node.type === 'paragraph' && node.position) {
+        // 只认独立成段的内容引用；从原文读取，避免路径里的 Markdown 字符改变 JSON。
+        const raw = source.slice(node.position.start.offset, node.position.end.offset).trim()
+        const match = raw.match(/^\uE200visualize\uE202([^\uE201]*)\uE201$/)
+        if (match) {
+          let value: unknown
+          try { value = JSON.parse(match[1]) } catch { return }
+          if (!value || typeof value !== 'object' || !('path' in value) || typeof value.path !== 'string') return
+          const ref = fileReference(value.path)
+          if (!ref || !/\.html?$/i.test(ref.path)) return
+          node.children = [{ type: 'link', url: value.path, children: [{ type: 'text', value: ref.path.split('/').pop()! }] }]
+          return
+        }
+      }
+      node.children?.forEach(walk)
+    }
+    walk(tree)
+  }
+}
+
+const plugins = [remarkGfm, remarkDirective, codexDirectives, visualizeReferences]
 const components = {
   pre({ node, ...props }: ComponentProps<'pre'> & { node?: unknown }) {
     void node
