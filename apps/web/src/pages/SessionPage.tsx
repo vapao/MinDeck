@@ -315,7 +315,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
   const renderItem = (it: StreamItem) => {
     switch (it.kind) {
       case 'user':
-        return <UserMessage key={it.key} text={it.text} attachments={it.attachments} at={it.at} skill={skillOf(it.text)} onRewind={it.forkable && !running && !rewind.isPending ? () => onRewind(it) : undefined} />
+        return <UserMessage key={it.key} text={it.text} attachments={it.attachments} source={it.source} at={it.at} skill={skillOf(it.text)} onRewind={it.forkable && !running && !rewind.isPending ? () => onRewind(it) : undefined} />
       case 'assistant':
         return <AssistantMessage sessionId={sessionId} key={it.key} text={it.text} streaming={it.streaming} />
       case 'error':

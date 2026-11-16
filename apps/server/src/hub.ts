@@ -368,7 +368,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   function wake(session: Session, text: string) {
     const provider = ensureProvider(session);
     quietTurns.delete(session.id);
-    emit(session.id, { type: 'message.user', payload: { text, attachments: [] } });
+    emit(session.id, { type: 'message.user', payload: { text, attachments: [], source: { kind: 'user' } } });
     if (session.archivedAt) store.setSessionArchivedAt(session.id, null);
     if (session.status === 'running' || session.status === 'waiting_user') provider.send({ text, images: [] });
     else dispatch(session.id, provider, { text, files: [] });
@@ -385,11 +385,12 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   }
 
   /**
-   * origin 'user' 是用户从界面发的，会清零自动唤醒计数；'agent' 是 MCP send_message 或子会话回调。
+   * origin 'user' 会清零自动唤醒计数；'agent' 是系统通知；sessionId 标识实际发送消息的会话。
    * providerText：实际发给 Provider 的文字，界面和事件流里仍显示 text（管家在用户原文前附上的说明和记忆）
    */
-  function sendMessage(sessionId: string, text: string, attachmentIds: string[], origin: 'user' | 'agent' = 'user', providerText = text): { seq: number; steered: boolean } {
+  function sendMessage(sessionId: string, text: string, attachmentIds: string[], origin: 'user' | 'agent' | { sessionId: string } = 'user', providerText = text): { seq: number; steered: boolean } {
     const session = getSession(sessionId);
+    const sender = typeof origin === 'object' ? getSession(origin.sessionId) : undefined;
     const fileOperation = writeBlocked(session.cwd);
     if (fileOperation) throw new HubError(409, `${fileOperation} in this workspace; try again when it finishes`);
     if (origin === 'user') autoWakes.delete(sessionId);
@@ -413,7 +414,9 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     // 从归档里点进来继续聊：一旦又活起来就得回到侧栏，否则会在看不见的地方跑
     if (session.archivedAt) store.setSessionArchivedAt(sessionId, null);
     const firstText = !!text.trim() && !store.hasUserText(sessionId);
-    const { seq } = emit(sessionId, { type: 'message.user', payload: { text, attachments: files } });
+    const { seq } = emit(sessionId, { type: 'message.user', payload: { text, attachments: files, source: sender
+      ? { kind: 'session', sessionId: sender.id, title: sender.title, provider: sender.provider }
+      : { kind: origin === 'user' ? 'user' : 'system' } } });
     // 一轮进行中直接交给 Provider 插入当前轮，Agent 下一步就能看到，不等这一轮结束
     const steered = session.status === 'running' || session.status === 'waiting_user';
     if (steered) provider.send({ text: providerText, images: files.map((a) => ({ mimeType: a.mimeType, path: attachments.pathOf(a) })) });
@@ -649,7 +652,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       autoWakes.delete(sessionId);
       this.notifyWhenDone(child.id, sessionId, reviewResponseInstructions);
       try {
-        sendMessage(child.id, reviewPrompt(sessionId, upToSeq, body), [], 'agent');
+        sendMessage(child.id, reviewPrompt(sessionId, upToSeq, body), [], { sessionId });
       } catch (error) {
         if (store.lastSeq(child.id) === 0) removeSession(child.id);
         throw error;

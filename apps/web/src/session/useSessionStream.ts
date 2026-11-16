@@ -1,11 +1,11 @@
 import { useEffect, useReducer, useRef } from 'react'
-import type { AgentEvent, ApprovalDecision, Attachment, PendingRequest, QuestionAnswers, ServerMessage, Session, SessionStatus, TurnEndReason } from '@mindeck/shared'
+import type { AgentEvent, ApprovalDecision, Attachment, MessageSource, PendingRequest, QuestionAnswers, ServerMessage, Session, SessionStatus, TurnEndReason } from '@mindeck/shared'
 
 // 会话页的实时状态 = 对事件流做 reduce（方案 §13.1）。一个 seq 只处理一次，重放与 live 共用同一条路径。
 
 export type StreamItem =
   /** forkable：这条消息开启了一轮，且上一轮留有分叉锚点，可以从它之前分叉 / 回退 */
-  | { kind: 'user'; key: string; seq: number; text: string; attachments: Attachment[]; at: string; forkable: boolean }
+  | { kind: 'user'; key: string; seq: number; text: string; attachments: Attachment[]; source?: MessageSource; at: string; forkable: boolean }
   /** endsReply：一轮中途答完一段的最后一条回复，折叠时和整轮的最后一条一样保持可见 */
   | { kind: 'assistant'; key: string; messageId: string; text: string; streaming: boolean; endsReply?: boolean }
   /** done 为 false 表示还在跑；服务端不保存工具输出，卡片只显示做了什么 */
@@ -104,7 +104,7 @@ function applyEvent(state: StreamState, e: AgentEvent): StreamState {
   const items = state.items
   switch (e.type) {
     case 'message.user':
-      return { ...state, items: [...items, { kind: 'user', key: `u${e.seq}`, seq: e.seq, text: e.payload.text, attachments: e.payload.attachments ?? [], at: e.createdAt, forkable: false }] }
+      return { ...state, items: [...items, { kind: 'user', key: `u${e.seq}`, seq: e.seq, text: e.payload.text, attachments: e.payload.attachments ?? [], source: e.payload.source, at: e.createdAt, forkable: false }] }
     case 'message.completed':
       return { ...state, items: mergeAssistantText(items, e.payload.messageId, e.payload.text, true) }
     case 'tool.started':

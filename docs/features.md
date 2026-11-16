@@ -92,6 +92,7 @@ diff 弹窗底部提供 `Discard changes`；列表不显示回退按钮，必须
 
 - **读取范围**：`get_session` 的记录只含用户消息、助手回复、错误和中断，不含工具调用；筛选后取最近 40 条，超过时标记 `truncated`。另外返回当前状态和待处理的审批 / 问题；`nextSeq` 用于后续增量读取。
 - **只给 Hub 拉起的会话用**：按会话注入（Claude `mcpServers`、Codex thread `config.mcp_servers`），请求头 `x-mindeck-session` 标识调用方，缺失或未知 403。请求头不是安全边界（REST 无鉴权）。
+- **消息署名**：MCP `send_message`、`create_session` 首条任务及内置审核任务保存发送方会话 ID、发送时标题和 Provider；详情显示 `From Codex / Claude / DeepSeek · #标题 · 时间`，标题可点击进入来源会话，无标题时用短 ID。手动输入与提问卡答案显示 `You`，自动回调、压缩提示和预约唤醒显示 `MinDeck`。来源快照随事件保存，改名、删除来源会话和分叉不改写历史署名；旧消息未保存来源，显示 `Message`，不推断补填。
 - **派生必须审批**：`create_session` 由 Hub 在调用方会话弹审批卡（与权限模式无关），批准后按设置默认值建会话并发首条消息。派生授权（该会话之后派生免审批，供用户离开时让监督会话自主派活）有两个入口：会话顶栏的开关（事先打开需二次确认，可随时关掉），或卡上的"本会话允许"。授权落库、只给该会话、子会话和分叉不继承，Hub 重启后仍有效，关掉开关或删除会话即失效；子会话仍按设置默认权限模式跑，无人值守需先把默认改成 bypass。`send_message` / `interrupt` / `move_session` 按调用方权限模式走 Provider 审批（Codex 为 elicitation，见方案 §16.3）；只读工具与 `create_session` 在 Provider 侧免审。不能对自己的会话 send / interrupt / 等待。
 - **定位**：把对话里已定的需求整理成交接单派给新会话，用户之后接管；prompt 取材于对话，不为写 prompt 查仓库、不转述项目规则、不加活。
 - **结果回调**：`notify` 默认 false，仅父会话需要结果才能继续时开启；不等待 / 轮询。子会话本轮处理完（idle / error）时 Hub 发 `[MinDeck] Session … finished`（含最后回复）给父会话；回调只在内存，Hub 重启即丢。同一父会话在用户未发消息时最多被自动唤醒 5 次（有派生授权时 30 次），超出改记 error，用户发消息后清零。

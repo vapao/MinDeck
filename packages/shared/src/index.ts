@@ -214,6 +214,12 @@ export type Resolution =
 
 export type TurnEndReason = 'completed' | 'interrupted';
 
+/** 会话来源保存发送时的快照，改名或删除源会话不改写历史。 */
+export type MessageSource =
+  | { kind: 'user' }
+  | { kind: 'system' }
+  | { kind: 'session'; sessionId: string; title: string | null; provider: ProviderId };
+
 export type EventPayloads = {
   'session.started': { providerSessionId: string; model: string };
   /** Hub 重启后用保存的 providerSessionId 恢复了 Provider 会话 */
@@ -228,7 +234,7 @@ export type EventPayloads = {
   'usage.updated': UsageInfo;
   /** 最近一次模型调用的上下文大小（prompt 侧 token 数，含缓存），Composer 状态区展示 */
   'context.updated': { tokens: number };
-  'message.user': { text: string; attachments: Attachment[] };
+  'message.user': { text: string; attachments: Attachment[]; source?: MessageSource };
   'message.completed': { messageId: string; text: string };
   /** 工具调用只记"做了什么"：summary 是服务端算好的一行（命令 / 文件路径 / pattern…），完整 input 和输出都不保存 */
   'tool.started': { toolUseId: string; name: string; summary: string };

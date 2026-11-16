@@ -5,11 +5,28 @@
   gap: 4px;
 }
 .meta {
+  max-width: min(var(--user-w), 100%);
   font-size: 11px;
   color: var(--text-3);
   display: flex;
   align-items: center;
   gap: 8px;
+  justify-content: flex-end;
+}
+.meta > :last-child {
+  flex-shrink: 0;
+}
+.sender {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sourceLink {
+  color: var(--ref);
+  background: var(--ref-bg);
+  padding: 0 4px;
+  border-radius: 4px;
 }
 .rewind {
   display: inline-flex;

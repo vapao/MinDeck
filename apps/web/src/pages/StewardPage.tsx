@@ -259,7 +259,7 @@ function LiveChat({ sessionId, onSent }: { sessionId: string; onSent: () => void
   const renderItem = (it: StreamItem) => {
     switch (it.kind) {
       case 'user':
-        return <UserMessage key={it.key} text={it.text} attachments={it.attachments} at={it.at} />
+        return <UserMessage key={it.key} text={it.text} attachments={it.attachments} source={it.source} at={it.at} />
       case 'assistant':
         return <AssistantMessage key={it.key} sessionId={sessionId} text={it.text} streaming={it.streaming} />
       case 'error':

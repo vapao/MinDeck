@@ -129,7 +129,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     }
     const session = hub.createSession(provider, cwd, { model: config.model ?? '', effort: config.effort ?? '', parentId: callerId });
     try {
-      hub.sendMessage(session.id, prompt, [], 'agent');
+      hub.sendMessage(session.id, prompt, [], { sessionId: callerId });
     } catch (error) {
       // 审批期间设置被改（如清掉 DeepSeek Key）导致首条消息发不出：删掉刚建的空会话，不留无法使用的会话
       if (hub.lastSeq(session.id) === 0) hub.deleteSession(session.id);
@@ -176,7 +176,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     },
   }, ({ id, text, notify = false }) => {
     notSelf(id);
-    const result = hub.sendMessage(id, text, [], 'agent');
+    const result = hub.sendMessage(id, text, [], { sessionId: callerId });
     if (notify) hub.notifyWhenDone(id, callerId);
     return json(result);
   });
