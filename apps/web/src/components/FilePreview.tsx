@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronLeft, ChevronRight, Copy, Download } from 'lucide-react'
@@ -122,6 +122,28 @@ export function FilePreviewHost() {
   return selected && <Preview key={previewKey(selected)} {...selected} />
 }
 type ImageNavigation = { index: number; count: number; step: (offset: number) => void }
+function formatJson(text: string): string | null {
+  try { JSON.parse(text) } catch (error) {
+    if (error instanceof SyntaxError) return null
+    throw error
+  }
+  // 只改字符串之外的空白，保留大整数精度、键顺序与原始转义。
+  const tokens = text.match(/"(?:[^"\\]|\\.)*"|[^\s{}\[\],:]+|[{}\[\],:]/g)!
+  let depth = 0
+  return tokens.map((token, index) => {
+    if (token === '{' || token === '[') {
+      depth++
+      return token + (tokens[index + 1] === '}' || tokens[index + 1] === ']' ? '' : '\n' + '  '.repeat(depth))
+    }
+    if (token === '}' || token === ']') {
+      depth--
+      return (tokens[index - 1] === '{' || tokens[index - 1] === '[' ? '' : '\n' + '  '.repeat(depth)) + token
+    }
+    if (token === ',') return ',\n' + '  '.repeat(depth)
+    if (token === ':') return ': '
+    return token
+  }).join('')
+}
 function Preview({ sessionId, path, line, image, discard, onDismiss, navigation }: Selected & { onDismiss?: () => void; navigation?: ImageNavigation }) {
   const ref = useRef<HTMLDialogElement>(null)
   const [mode, setMode] = useState<'diff' | 'file'>(discard ? 'diff' : 'file')
@@ -328,6 +350,8 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
   }
   const file: OutputFile | undefined = image ? { path: image.name, name: image.name, size: 0, mime: '', kind: 'image', content: null, truncated: false } : q.data
   const html = file?.kind === 'text' && /\.html?$/i.test(file.name)
+  const json = useMemo(() => file?.kind === 'text' && /\.json$/i.test(file.name) && !file.truncated && content !== undefined
+    ? formatJson(content) : null, [file?.kind, file?.name, file?.truncated, content])
   const htmlUrl = html ? api.previewUrl(sessionId, file!.path) : undefined
   const local = file && !image && mappedPath(file.path)
   const url = image?.url ?? api.outputUrl(sessionId, path)
@@ -369,7 +393,7 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
         <button className={`${modal.secondary} ${styles.viewButton}`} disabled={navigation.index === navigation.count - 1} onClick={() => navigation.step(1)} aria-label="Next image" title="Next image (→)"><ChevronRight size={16} /></button>
       </div>}
       {discard && !dirty && <button className={`${modal.secondary} ${styles.viewButton}`} onClick={() => setMode(mode === 'diff' ? 'file' : 'diff')}>{mode === 'diff' ? 'File' : 'Diff'}</button>}
-      {mode === 'file' && (file?.kind === 'markdown' || html) && !dirty && <button className={`${modal.secondary} ${styles.viewButton}`} onClick={() => setSource(!source)}>{source ? 'Preview' : 'Source'}</button>}
+      {mode === 'file' && (file?.kind === 'markdown' || html || json !== null) && !dirty && <button className={`${modal.secondary} ${styles.viewButton}`} onClick={() => setSource(!source)}>{source ? 'Preview' : 'Source'}</button>}
       {file?.kind === 'image' && natural > 0 && <div className={styles.zoomControls}>
         <button className={`${modal.secondary} ${styles.viewButton}`} onClick={() => zoomTo(currentScale() / 1.25)} aria-label="Zoom out">−</button>
         <button className={`${modal.secondary} ${styles.viewButton} ${styles.zoomValue}`} onClick={() => zoomTo(null)} title="Fit image">{scale === null ? 'Fit' : `${Math.round(scale * 100)}%`}</button>
@@ -397,7 +421,7 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
           {file.kind === 'markdown' && !source && !dirty ? <div className={styles.markdown}><Markdown remarkPlugins={[remarkGfm]} urlTransform={(value) => fileReference(value) ? value : defaultUrlTransform(value)} components={{ code: ({ className, children }) => {
             const language = /language-([^\s]+)/.exec(className ?? '')?.[1]
             return language ? <PreviewCode text={String(children)} language={language} /> : <code className={className}>{children}</code>
-          }, table: ({ node: _, ...props }) => <div className={styles.table}><table {...props} /></div>, img: ({ src, alt }) => { const f = fileReference(src ?? ''); return <img src={f ? api.outputUrl(sessionId, relativeToFile(f.path)) : src} alt={alt} loading="lazy" /> }, a: ({ href, children }) => <a href={href} onClick={(e) => { const f = fileReference(href ?? ''); if (f) { e.preventDefault(); showFile(sessionId, relativeToFile(f.path), f.line) } }} target="_blank" rel="noreferrer">{children}</a> }}>{file.content}</Markdown></div> : <CodeView className={styles.code} text={content!} path={file.name} line={line} editable={!!file.editable} dirty={dirty} onChange={edit} onSave={() => void save()} />}
+          }, table: ({ node: _, ...props }) => <div className={styles.table}><table {...props} /></div>, img: ({ src, alt }) => { const f = fileReference(src ?? ''); return <img src={f ? api.outputUrl(sessionId, relativeToFile(f.path)) : src} alt={alt} loading="lazy" /> }, a: ({ href, children }) => <a href={href} onClick={(e) => { const f = fileReference(href ?? ''); if (f) { e.preventDefault(); showFile(sessionId, relativeToFile(f.path), f.line) } }} target="_blank" rel="noreferrer">{children}</a> }}>{file.content}</Markdown></div> : json !== null && !source && !dirty ? <CodeView key="json-preview" className={styles.code} text={json} path={file.name} /> : <CodeView key="source" className={styles.code} text={content!} path={file.name} line={line} editable={!!file.editable} dirty={dirty} onChange={edit} onSave={() => void save()} />}
           {file.truncated && <p>Showing the first 512 KB. Download for the complete file.</p>}
         </>}
         {file.kind === 'binary' && <p>No inline preview for this file. Open its location in Finder or download a copy.</p>}
