@@ -437,6 +437,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
                 onFresh={session && !fresh.isPending ? onFresh : undefined}
                 // Hub 对运行中 / 等待中 / 空会话的 /compact 回 409，这里提前置灰
                 canCompact={items.length > 0 && (status === 'idle' || status === 'error')}
+                canReview={items.some((item) => item.kind === 'user') && (status === 'idle' || status === 'error') && !(info?.backgroundTasks ?? 0)}
                 provider={provider}
                 imagesAllowed={provider !== 'deepseek' || info?.model !== 'deepseek-v4-pro'}
                 onSwitchProvider={canSwitchProvider ? (p) => switchProvider.mutate(p) : undefined}

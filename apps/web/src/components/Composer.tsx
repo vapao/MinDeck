@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, ChevronUp, DollarSign, File, Folder, FoldVertical, FolderOpen, Hash, ImagePlus, LoaderCircle, MessageSquare, MessageSquarePlus, Sparkles, Square, SquareSlash, SquareTerminal, X } from 'lucide-react'
+import { ArrowUp, ChevronUp, Workflow, DollarSign, File, Folder, FoldVertical, FolderOpen, Hash, ImagePlus, LoaderCircle, MessageSquare, MessageSquarePlus, Sparkles, Square, SquareSlash, SquareTerminal, X } from 'lucide-react'
 import { getEffortOptions, modelOptions, type Attachment, skillToken, type EntriesResponse, type ProviderId, type Session, type SkillsResponse } from '@mindeck/shared'
 import { api } from '../api'
 import { Select } from './Select'
+import { ReviewPanel } from './ReviewPanel'
+import { navigate } from '../router'
 import { showImage } from './FilePreview'
 import { providerName } from '../format'
 import { readDraft, saveDraft } from '../session/drafts'
@@ -24,6 +26,7 @@ type Props = {
   /** 一键发 /compact；当前不能压缩（运行中、空会话等）时不传，按钮置灰 */
   /** 会话空闲且有内容时才能压缩 */
   canCompact?: boolean
+  canReview?: boolean
   onTerminal?: () => void
   onFinder?: () => void
   provider: ProviderId
@@ -65,7 +68,7 @@ type Draft = { key: string; file: File; previewUrl: string } & ({ status: 'uploa
 
 const maxPerMessage = 5
 
-export function Composer({ draftKey, disabled, sending, running, interrupting, onInterrupt, onFresh, canCompact, onTerminal, onFinder, provider, imagesAllowed = true, onSwitchProvider, switchingPending, modelSelect, meta, hint, hintError, placeholder, upload, search, listSkills, onSend }: Props) {
+export function Composer({ draftKey, disabled, sending, running, interrupting, onInterrupt, onFresh, canCompact, canReview, onTerminal, onFinder, provider, imagesAllowed = true, onSwitchProvider, switchingPending, modelSelect, meta, hint, hintError, placeholder, upload, search, listSkills, onSend }: Props) {
   const [text, setText] = useState(() => readDraft(draftKey))
   useEffect(() => {
     saveDraft(draftKey, text)
@@ -94,6 +97,25 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
   // 手机上 $ / # / /compact 不好敲，收进一个按钮弹出的小菜单
   const [commanding, setCommanding] = useState(false)
   const commands = useRef<HTMLSpanElement>(null)
+  const [reviewing, setReviewing] = useState(false)
+  const [reviewSession, setReviewSession] = useState<Session | null>(null)
+  const reviewPanel = useRef<HTMLDivElement>(null)
+  const reviewButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!reviewing) return
+    const onDown = (e: MouseEvent) => {
+      if (!reviewPanel.current?.contains(e.target as Node) && !reviewButton.current?.contains(e.target as Node)) setReviewing(false)
+    }
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') { setReviewing(false); reviewButton.current?.focus() }
+    }
+    document.addEventListener('mousedown', onDown, true)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown, true)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [reviewing])
   useEffect(() => {
     if (!commanding) return
     const onDown = (e: MouseEvent) => !commands.current?.contains(e.target as Node) && setCommanding(false)
@@ -335,6 +357,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
         </div>
       )}
       <div className={styles.boxWrap}>
+        {reviewing && <div ref={reviewPanel}><ReviewPanel sessionId={draftKey} disabled={!canReview || disabled || sending} onClose={() => setReviewing(false)} onStarted={(session) => { setReviewSession(session); setReviewing(false) }} /></div>}
         {switchable && switching && (
           <div ref={switcher} className={styles.switcher}>
             <div className={styles.switchField}>
@@ -478,15 +501,19 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
                 e.target.value = ''
               }}
             />
-            <button type="button" className={styles.attach} onClick={() => fileInput.current?.click()} disabled={sending || !imagesAllowed || drafts.length >= maxPerMessage} aria-label="Add image" title={imagesAllowed ? "Add image" : "DeepSeek Pro 不支持图片"}>
+            <button type="button" className={`${styles.attach} ${styles.desktopUpload}`} onClick={() => fileInput.current?.click()} disabled={sending || !imagesAllowed || drafts.length >= maxPerMessage} aria-label="Add image" title={imagesAllowed ? "Add image" : "DeepSeek Pro 不支持图片"}>
               <ImagePlus size={16} />
             </button>
             <span ref={commands} className={styles.commands}>
-              <button type="button" className={styles.attach} onClick={() => setCommanding((v) => !v)} disabled={sending || disabled} aria-expanded={commanding} aria-label="Commands" title="Skill, session reference or compact">
+              <button type="button" className={styles.attach} onClick={() => { setReviewing(false); setCommanding((v) => !v) }} disabled={sending || disabled} aria-expanded={commanding} aria-label="Commands" title="Image, skill, session reference or compact">
                 <SquareSlash size={16} />
               </button>
               {commanding && (
                 <div className={styles.commandMenu}>
+                  <button type="button" className={`${styles.mention} ${styles.mobileUpload}`} disabled={sending || !imagesAllowed || drafts.length >= maxPerMessage} title={imagesAllowed ? undefined : 'Images are not supported by DeepSeek Pro'} onClick={() => { setCommanding(false); fileInput.current?.click() }}>
+                    <ImagePlus size={14} />
+                    <span className={styles.mentionPath}>Upload image</span>
+                  </button>
                   <button type="button" className={styles.mention} onClick={() => insertTrigger('$')}>
                     <DollarSign size={14} />
                     <span className={styles.mentionPath}>Use a skill</span>
@@ -521,6 +548,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
                 {failed ? failed.message : uploading ? 'Uploading images…' : sending ? 'Sending…' : hint || 'A turn is running; your message will be delivered at its next step'}
               </span>
             )}
+            {canReview !== undefined && <button ref={reviewButton} type="button" className={`${styles.fresh} ${styles.review}`} onClick={() => { setCommanding(false); setSwitching(false); setReviewing((v) => !v) }} disabled={!canReview || disabled || sending} aria-label="Workflows" title="Workflows" aria-expanded={reviewing}><Workflow size={16} /></button>}
             {onFinder && <button type="button" className={styles.fresh} onClick={onFinder} aria-label="Open in Finder" title="Open this project folder in Finder"><FolderOpen size={16} /></button>}
             {onTerminal && <button type="button" className={styles.fresh} onClick={onTerminal} aria-label="Open in Terminal" title="Open a terminal in this project"><SquareTerminal size={16} /></button>}
             <button type="button" className={styles.fresh} onClick={onFresh} disabled={sending || !onFresh} aria-label="Start fresh" title="Start a new session in the same workspace with a fresh context">
@@ -538,6 +566,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
           </div>
         </div>
       </div>
+      {reviewSession && <div className={styles.reviewStatus} role="status">Workflow started · <button type="button" onClick={() => navigate(`/s/${reviewSession.id}`)}>Open {reviewSession.title ?? 'workflow'}</button></div>}
     </div>
   )
 }

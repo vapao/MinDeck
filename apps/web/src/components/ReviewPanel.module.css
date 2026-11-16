@@ -1,0 +1,47 @@
+.panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  width: min(420px, 100%);
+  max-height: min(560px, 65dvh);
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border-3);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-menu);
+  z-index: 6;
+}
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.value { color: var(--text); }
+.note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.input {
+  width: 100%;
+  padding: 8px 10px;
+  resize: vertical;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.error { font-size: 12px; color: var(--danger); }
+@media (max-width: 1023px) {
+  .panel { width: 100%; }
+  .input { font-size: 16px; }
+}

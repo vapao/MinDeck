@@ -10,6 +10,7 @@ import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import { secretNamePattern } from '@mindeck/shared';
 import type { StewardMessageBody } from '@mindeck/shared';
+import type { StartReviewBody } from '@mindeck/shared';
 import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleConfig, UpdateSecretBody, SendMessageBody, ServerMessage, SkillsResponse, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
 import { openStore } from './store/db';
 import { createAttachmentStore, isImageMime, maxAttachmentBytes, maxAttachmentsPerMessage } from './store/attachments';
@@ -218,7 +219,7 @@ const providerDefaults = {
 };
 app.put<{ Body: UpdateSettingsBody }>(
   '/api/settings',
-  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { titles: { type: 'object', required: ['enabled', 'provider', 'model'], properties: { enabled: { type: 'boolean' }, provider: { type: 'string' }, model: { type: 'string' } } }, steward: { type: 'object', required: ['provider', 'model', 'effort', 'briefTime'], properties: { provider: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, briefTime: { type: 'string' } } }, claude: providerDefaults, codex: providerDefaults, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
+  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { reviewer: { type: 'object', required: ['provider'], additionalProperties: false, properties: { provider: { enum: ['claude', 'codex', 'deepseek'] } } }, titles: { type: 'object', required: ['enabled', 'provider', 'model'], properties: { enabled: { type: 'boolean' }, provider: { type: 'string' }, model: { type: 'string' } } }, steward: { type: 'object', required: ['provider', 'model', 'effort', 'briefTime'], properties: { provider: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, briefTime: { type: 'string' } } }, claude: providerDefaults, codex: providerDefaults, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
   (req) => {
     hub.updateSettings(req.body);
     return hub.settings();
@@ -261,6 +262,12 @@ app.post<{ Params: { id: string }; Body: SendMessageBody }>(
     return reply.code(202).send(hub.sendMessage(req.params.id, text, attachmentIds));
   },
 );
+
+app.post<{ Params: { id: string }; Body: StartReviewBody }>('/api/sessions/:id/reviews', {
+  schema: { body: { type: 'object', additionalProperties: false, required: ['kind'], properties: {
+    kind: { enum: ['clarify', 'plan', 'code', 'simplify'] }, focus: { type: 'string', maxLength: 4000 },
+  } } },
+}, (req, reply) => reply.code(201).send(hub.startReview(req.params.id, req.body)));
 
 app.get<{ Params: { id: string } }>('/api/sessions/:id/changes', (req) => listChanges(hub.getSession(req.params.id).cwd, hub.repositoryBusyReason));
 app.post<{ Params: { id: string }; Body: DiscardChangeBody }>('/api/sessions/:id/changes/discard', {

@@ -189,6 +189,14 @@ export function SettingsPage() {
                 </div>}
               </section>
             ))}
+          {draft && <section className={layout.section} aria-labelledby="reviewer-heading">
+            <div className={layout.sectionHead}><h2 id="reviewer-heading">Workflows</h2></div>
+            <div className={`${styles.field} ${layout.field}`}>
+              <span>Provider</span>
+              <Select ariaLabel="Workflow provider" value={draft.reviewer.provider} options={(['claude', 'codex', 'deepseek'] as const).map((value) => ({ value, label: providerName[value] }))} onChange={(v) => setDraft({ ...draft, reviewer: { provider: v as ProviderId } })} />
+            </div>
+            <p className={layout.connectionInfo}>Used for clarification, plan and code reviews, and project simplification. Uses this provider’s default model and reasoning effort. Start a workflow from the conversation toolbar.</p>
+          </section>}
           {draft?.titles && <section className={layout.section} aria-labelledby="titles-heading">
             <div className={layout.sectionHead}><h2 id="titles-heading">AI session titles</h2></div>
             <div className={`${styles.field} ${layout.field}`}>

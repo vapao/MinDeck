@@ -14,6 +14,53 @@ import { createServices } from '../services';
 import { createScheduler } from '../schedules';
 import { mindeckMcpFor, createMcpServer } from '../mcp';
 
+// 审核必须能追溯早期确认，且开始之后的新消息不能混入已选定的背景范围。
+test('get_session pages backwards without gaps or messages after the review cutoff', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mindeck-review-context-'));
+  const store = openStore(':memory:');
+  const attachments = createAttachmentStore(store, join(dir, 'uploads'));
+  const hub = createHub(store, attachments, (id) => mindeckMcpFor('http://127.0.0.1:0/mcp', id), createPush(store));
+  const services = createServices(store, join(dir, 'logs'));
+  const client = new Client({ name: 'test', version: '0' });
+  try {
+    store.createWorkspace({ id: 'workspace', path: dir, alias: 'test', createdAt: new Date().toISOString() });
+    const source = hub.createSession('codex', dir);
+    const reviewer = hub.createSession('codex', dir);
+    const attachment = attachments.save(source.id, 'decision.png', 'image/png', Buffer.from('image'));
+    const expected = [];
+    for (let i = 0; i < 95; i++) {
+      expected.push(store.appendEvent(source.id, i % 2 === 0
+        ? { type: 'message.user', payload: { text: `requirement ${i}`, attachments: i === 0 ? [attachment] : [] } }
+        : { type: 'message.completed', payload: { messageId: String(i), text: `proposal ${i}` } }).seq);
+      store.appendEvent(source.id, { type: 'session.status', payload: { status: 'idle' } });
+    }
+    const cutoff = store.lastSeq(source.id);
+    store.appendEvent(source.id, { type: 'message.user', payload: { text: 'Later requirement', attachments: [] } });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await createMcpServer(hub, store, services, createScheduler(store, hub), reviewer.id, new AbortController().signal).connect(serverSide);
+    await client.connect(clientSide);
+    let beforeSeq = cutoff + 1;
+    const received: Array<{ seq: number; text: string; attachments?: Array<{ path: string }> }> = [];
+    for (let i = 0; i < 4; i++) {
+      const result = await client.callTool({ name: 'get_session', arguments: { id: source.id, beforeSeq } });
+      assert.equal(result.isError, undefined);
+      const page = JSON.parse((result.content as Array<{ text: string }>)[0].text);
+      received.unshift(...page.entries);
+      if (!page.truncated) break;
+      assert.ok(page.firstSeq < beforeSeq);
+      beforeSeq = page.firstSeq;
+    }
+    assert.deepEqual(received.map((e) => e.seq), expected);
+    assert.equal(received.some((e) => e.text === 'Later requirement'), false);
+    assert.equal(received[0].attachments?.[0]?.path, attachments.pathOf(attachment));
+  } finally {
+    await client.close();
+    hub.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // 规则（2026-09-23 与开发者确认）：Agent 经 MCP 派生会话必须由用户在调用方会话的审批卡上批准；拒绝或审批作废都不能建出会话。
 test('create_session needs approval and leaves no empty session', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mindeck-mcp-'));

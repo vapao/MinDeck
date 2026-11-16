@@ -175,6 +175,23 @@ button.provider:hover {
 .fresh + .fresh {
   margin-left: 0;
 }
+.review[aria-expanded='true'] {
+  background: var(--accent-bg-2);
+  color: var(--accent);
+}
+.commandMenu .mobileUpload { display: none; }
+.reviewStatus {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.reviewStatus button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ref);
+  font: inherit;
+  cursor: pointer;
+}
 .input {
   display: block;
   position: relative;
@@ -288,6 +305,11 @@ button.provider:hover {
   cursor: default;
 }
 @media (max-width: 1023px) {
+  .desktopUpload { display: none; }
+  .commandMenu .mobileUpload { display: flex; }
+  .commands { grid-column: 1; grid-row: 1; }
+  .fresh.review { grid-column: 2; grid-row: 1; width: 32px; margin-left: 0; }
+  .provider, .meta { grid-column: 3; grid-row: 1; }
   .bar {
     display: grid;
     grid-template-columns: 32px 32px minmax(0, 1fr) 40px 40px;

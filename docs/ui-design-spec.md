@@ -178,6 +178,13 @@ Automations（`/schedules`）：顶栏标题 + New task（描边按钮）；内�
 - 复用输入框上方补全弹层，`#` 只列会话，`@` 只列文件；会话项显示 MessageSquare 图标、标题、项目、Provider、短 ID，Inactive 会话另标注状态。
 - 当前项目优先，支持上下键 / Enter / Tab / Escape；引用沿用蓝色 `--ref` 配色。输入框保留 `#[标题](session:ID)` 可编辑文本，消息气泡显示可点击的 `#标题`。
 
+## 内置工作流入口
+
+- Workflows 使用 Workflow 图标，是整个会话的操作，不附在消息落款上。桌面放在 Composer 底部 Finder 左侧；手机放在 Commands 右侧，同时将上传图片收进 Commands 菜单，桌面保留独立上传图标。
+- 点击向上展开靠右的面板，手机与输入框同宽。头部显示 Settings 选择的 Provider；三个字段为 Scenario（Clarify the problem、Review a plan、Review code changes、Simplify the project）、Context（只读，当前会话截至启动）、Focus（可选多行输入，阶段梳理可补充阶段、目录、提交或相关会话）。场景说明随选择变化，阶段梳理明确默认整个项目、只提出建议。沿用 Select 与 Dialog 的头尾、按钮样式。
+- 面板说明问题在子会话或 Inbox 回答，解决后结论回传。面板外点击、Escape、Cancel 或关闭按钮收起；打开时入口琥珀高亮。空会话和当前会话运行 / 等待 / 有后台任务时入口禁用。开始后保留当前页面，在输入框下显示子会话入口；结果在原会话里继续讨论。
+- Settings → Workflows 只提供 Provider 选择，默认 Codex，模型和思考等级沿用对应 Provider 默认值，统一走 Save changes。
+
 ## 空闲更新通知
 
 - 更新提示独立于右下角会话通知，固定在顶部栏下方居中，桌面最大宽 560px、手机两侧留 16px。使用 Application update 标签、36px 图标底座和加粗左边框；进行中为琥珀色、成功为绿色、失败为红色，复用现有语义颜色变量。包括 Update queued、Building update、Restarting MinDeck、MinDeck updated、MinDeck update failed，显示阶段时间和失败原因，不自动消失。

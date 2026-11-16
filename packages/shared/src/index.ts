@@ -64,6 +64,7 @@ export type StewardSettings = { provider: ProviderId; model: string; effort: str
 export type Settings = Record<'claude' | 'codex', ProviderDefaults> & {
   titles: TitleSettings;
   steward: StewardSettings;
+  reviewer: { provider: ProviderId };
   deepseek: ProviderDefaults & { baseUrl: string; apiKeyConfigured: boolean };
 };
 
@@ -268,6 +269,9 @@ export type ProviderOutput = ProviderEvent | MessageDelta | BackgroundChanged;
 export type CreateSessionBody = { provider: ProviderId; cwd: string; model?: string; effort?: string; permissionMode?: PermissionMode };
 export type CreateSessionResponse = Session;
 
+export type StartReviewBody = { kind: 'clarify' | 'plan' | 'code' | 'simplify'; focus?: string };
+export type StartReviewResponse = Session;
+
 /** 按 updatedAt 倒序 */
 export type ListSessionsResponse = Session[];
 
@@ -452,8 +456,9 @@ export type StewardMessageResponse = SendMessageResponse & { sessionId: string }
 
 /** GET / PUT /api/settings */
 export type SettingsResponse = Settings;
-export type UpdateSettingsBody = Omit<Settings, 'deepseek' | 'steward'> & {
+export type UpdateSettingsBody = Omit<Settings, 'deepseek' | 'steward' | 'reviewer'> & {
   steward?: StewardSettings;
+  reviewer?: Settings['reviewer'];
   /** apiKey 省略保留原值；空字符串清除。普通设置响应不含密钥。 */
   deepseek: Omit<Settings['deepseek'], 'apiKeyConfigured'> & { apiKey?: string };
 };

@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { effortOptions, modelOptions, secretNamePattern, type AgentEvent, type ScheduleConfig } from '@mindeck/shared';
+import { effortOptions, modelOptions, secretNamePattern, type AgentEvent, type Attachment, type ScheduleConfig } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import type { Store } from './store/db';
 import type { Services } from './services';
@@ -140,19 +140,21 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   });
 
   tool('get_session', {
-    description: `Read a session: status, open approvals / questions, and conversation entries (user and assistant messages, errors, and interruptions; no tool calls) after afterSeq, at most ${maxEntries} latest. A reference like #[title](session:ID) identifies a session; use that ID directly without looking it up by title. Pass nextSeq from the previous call as afterSeq to read only new entries. With waitSec, first waits until the session stops running (idle, error, or waiting for the user) or the time runs out; prefer the notify option of create_session / send_message over waiting.`,
+    description: `Read a session: current status, open approvals / questions, and conversation entries (user and assistant messages, errors, and interruptions; no tool calls) after afterSeq and before optional beforeSeq, at most ${maxEntries} latest. For older context, pass firstSeq as beforeSeq repeatedly until truncated is absent. For a fixed review cutoff, start with beforeSeq = cutoff + 1. A reference like #[title](session:ID) identifies a session; use that ID directly. Pass nextSeq as afterSeq only to read new entries. With waitSec, waits until the session stops running or time runs out; prefer notify over waiting.`,
     inputSchema: {
       id: z.string(),
       afterSeq: z.number().int().min(0).optional(),
+      beforeSeq: z.number().int().min(1).optional(),
       waitSec: z.number().int().min(0).max(maxWaitSec).optional(),
     },
-  }, async ({ id, afterSeq = 0, waitSec = 0 }) => {
+  }, async ({ id, afterSeq = 0, beforeSeq, waitSec = 0 }) => {
     const session = hub.getSession(id);
     if (waitSec > 0) {
       notSelf(id);
       if (session.status === 'running') await waitWhileRunning(hub, id, waitSec, signal);
     }
-    const entries = hub.eventsAfter(id, afterSeq).flatMap(toEntry);
+    const entries = hub.eventsAfter(id, afterSeq).filter((e) => beforeSeq === undefined || e.seq < beforeSeq).flatMap((e) => toEntry(e, hub.attachmentPath));
+    const page = entries.slice(-maxEntries);
     return json({
       status: hub.getSession(id).status,
       pending: hub.pendingRequests(id).map((p) => p.kind === 'approval'
@@ -160,7 +162,8 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
         : { kind: 'question', questions: p.questions.map((q) => q.question) }),
       nextSeq: hub.lastSeq(id),
       ...(entries.length > maxEntries ? { truncated: true } : {}),
-      entries: entries.slice(-maxEntries),
+      firstSeq: page[0]?.seq ?? null,
+      entries: page,
     });
   });
 
@@ -454,9 +457,9 @@ function localDateTime(text: string): Date {
 }
 
 // 只给调用方看对话本身：状态切换、额度、审批往返这些 UI 事件不占它的上下文
-function toEntry(e: AgentEvent): Record<string, unknown>[] {
+function toEntry(e: AgentEvent, attachmentPath: (attachment: Attachment) => string): Record<string, unknown>[] {
   switch (e.type) {
-    case 'message.user': return [{ seq: e.seq, role: 'user', text: e.payload.text }];
+    case 'message.user': return [{ seq: e.seq, role: 'user', text: e.payload.text, ...(e.payload.attachments.length ? { attachments: e.payload.attachments.map((a) => ({ name: a.name, path: attachmentPath(a) })) } : {}) }];
     case 'message.completed': return [{ seq: e.seq, role: 'assistant', text: e.payload.text }];
     case 'turn.completed': return e.payload.reason === 'interrupted' ? [{ seq: e.seq, turn: 'interrupted' }] : [];
     case 'turn.failed':

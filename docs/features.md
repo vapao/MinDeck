@@ -88,7 +88,7 @@ diff 弹窗底部提供 `Discard changes`；列表不显示回退按钮，必须
 
 ## 切片 15：会话编排 MCP
 
-`POST /mcp` 无状态 Streamable HTTP（`src/mcp.ts`）：`list_workspaces` / `list_sessions` / `create_session(provider, prompt, workspace?)` / `get_session(id, afterSeq?, waitSec?)`（最多 40 条；`waitSec` ≤ 600）/ `send_message` / `interrupt` / `move_session(id, parent?)`。
+`POST /mcp` 无状态 Streamable HTTP（`src/mcp.ts`）：`list_workspaces` / `list_sessions` / `create_session(provider, prompt, workspace?)` / `get_session(id, afterSeq?, beforeSeq?, waitSec?)`（最多 40 条；`waitSec` ≤ 600）/ `send_message` / `interrupt` / `move_session(id, parent?)`。
 
 - **读取范围**：`get_session` 的记录只含用户消息、助手回复、错误和中断，不含工具调用；筛选后取最近 40 条，超过时标记 `truncated`。另外返回当前状态和待处理的审批 / 问题；`nextSeq` 用于后续增量读取。
 - **只给 Hub 拉起的会话用**：按会话注入（Claude `mcpServers`、Codex thread `config.mcp_servers`），请求头 `x-mindeck-session` 标识调用方，缺失或未知 403。请求头不是安全边界（REST 无鉴权）。
@@ -100,6 +100,18 @@ diff 弹窗底部提供 `Discard changes`；列表不显示回退按钮，必须
 - **压缩后续跑**：`compact_after_turn` 可选 `continueWith`。Hub 发出 `/compact` 后紧接着以 `agent` 身份插入这条消息，与压缩期间到达的回调同一路径，排在压缩之后处理；用户中断压缩时一并丢弃。等子会话回调或用户回话时不需要传。
 - **隶属关系**：`create_session` 建的会话记 `sessions.parent_id`（调用方会话），用户手动新建为 null，fork 沿用源会话的；之后只能经 `move_session` 改（省略 `parent` 即移到顶层），用于把一条工作线拆成平级会话：先建新会话、移到顶层，再把相关子会话挂过去。不能挂到自己或自己的后代下（400，防成环）。汇报对象跟着父级走：原父会话登记、还没触发的 `notify` 回调转给新父会话，移到顶层则丢弃；其他会话登记的回调不动。新父会话要靠交接单知道自己接手了哪些子会话。侧栏里子会话挂在父会话下缩进一级（孙会话挂直接父会话、缩进不再加深），整棵树按其中最近活动排；折叠分组时子会话需要关注，父会话一并露出。父会话不在同一页签或同一项目（跨项目派生、只有一方归档）时照常排，行内注 `↳ 父标题`；父会话已删除则不显示任何关系。会话页顶栏有回到父会话的按钮。加列前的派生会话无法回填。
 - **不暴露**：resolve 审批、设置与 Key、删除、项目增删。
+
+### 内置工作流
+
+- 输入框底部的 Workflows 图标打开统一面板，手动选择场景，自动带入当前会话截至启动时的背景，可选补充关注点、阶段或目录。空会话、运行中、等待用户或有后台任务时不可发起；代码审核和阶段梳理还要求同工作区任务已结束。
+- 四个场景：Clarify the problem（理清问题，渐进式澄清目标与取舍）、Review a plan（审视对话或文档中的方案）、Review code changes（审核当前未提交改动及未忽略的新文件）、Simplify the project（阶段梳理，默认整个项目，含已提交代码；先建立概况再选择重点，定向追溯相关历史和同项目会话）。最后一种先给有证据的精简建议，由用户选择后再实施。
+- Settings → Workflows 选择执行 Provider，默认 Codex；模型、思考等级和权限沿用该 Provider 的默认设置。每次创建独立子会话，可以与原会话使用同一个 Provider。用户点击 Start workflow 直接创建，无需再经 Agent 派生审批。
+- 保留已有接口和设置字段：`POST /api/sessions/:id/reviews { kind: 'clarify' | 'plan' | 'code' | 'simplify', focus? }`、`settings.reviewer.provider`。不迁移已有配置。
+- 背景通过 `get_session(beforeSeq)` 向前分页追溯，`firstSeq` 用于翻页；`afterSeq` / `nextSeq` 仍用于增量读取。附件提供服务端生成的路径。区分用户确认与助手主张，后续明确确认优先，缺失背景必须明说；阶段梳理读取相关会话时注明会话与消息来源，列表/历史不全不能声称覆盖全部。
+- 不把所有思考方法套到每个场景：问题澄清检查目标和假设；方案审核检查关键反例与具体后续影响；代码审核追踪实际调用和需求一致性；阶段梳理调查历史原因和约束是否仍成立。不固定输出三版，不以发现数或删行数为目标。
+- 需要回答时子 Agent 用 `ask_user`，用户在子会话提问卡或 Inbox 回答，答案送回子会话继续。存在待答问题时保留内置工作流回调，不把这一轮结束当作最终结论；失败或中断仍回传实际状态。普通 MCP `notify` 的一轮回调语义不变。Dismiss 仍是不答就关闭，不自动续跑；可打开子会话继续。
+- 形成结论后回传原会话并附子会话链接，原 Agent 核实并说明认可 / 不认可 / 待决定的内容；澄清过程中用户的新答复属于需求依据，若与父会话后续决定冲突需指出。双方只调查和讨论，不自动修改、提交或复审。只读由指令约束，不是额外文件系统沙箱；回调仍只在内存，Hub 重启后可从侧栏打开子会话查看或继续。
+- 手机端上传图片收进 Commands 菜单，为 Workflows 图标腾出位置；桌面保留独立上传入口。
 
 ## 切片 16：项目服务 MCP
 

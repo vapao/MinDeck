@@ -9,6 +9,8 @@ import type { MindeckMcp, ProviderSession, StartOptions } from './providers/type
 import { forkClaudeSession, startClaudeSession } from './providers/claude';
 import { forkCodexThread, shutdownCodex, startCodexSession } from './providers/codex';
 import { summarizeToolInput } from './providers/summary';
+import { reviewPrompt, reviewResponseInstructions, reviewTitles } from './review';
+import type { StartReviewBody } from '@mindeck/shared';
 import type { Push } from './push';
 
 const providers: Record<Session['provider'], (o: StartOptions) => ProviderSession> = { claude: startClaudeSession, codex: startCodexSession, deepseek: startClaudeSession };
@@ -49,7 +51,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   const usage: Record<string, UsageInfo> = {};
   const titleJobs = new Map<string, AbortController>();
   // 子会话结束后回调父会话（MCP notify）：子会话 id → 父会话 id → 登记时子会话的 lastSeq。一次性，只在内存里，Hub 重启即丢
-  const watchers = new Map<string, Map<string, number>>();
+  const watchers = new Map<string, Map<string, { sinceSeq: number; instructions?: string }>>();
   // 父会话在用户没插话的情况下被自动回调唤醒的次数：两个 Agent 可能互相派活、来回唤醒，bypass 下没人拦
   const autoWakes = new Map<string, number>();
   const maxAutoWakes = 5;
@@ -149,10 +151,15 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   function notifyWatchers(childId: string, status: 'idle' | 'error') {
     const parents = watchers.get(childId);
     if (!parents) return;
+    // 内置工作流的异步提问会结束当前轮，但不是最终结论；回答后续跑再回传。
+    const awaitingAnswer = status === 'idle' && store.pendingBySession(childId).some((p) => p.kind === 'question');
     if ([...parents.keys()].some((id) => { const parent = store.getSession(id); return parent && writeBlocked(parent.cwd); })) return;
-    watchers.delete(childId);
     const child = getSession(childId);
-    for (const [parentId, sinceSeq] of parents) {
+    for (const [parentId, { sinceSeq, instructions }] of parents) {
+      const events = store.eventsAfter(childId, sinceSeq);
+      const interrupted = events.some((e) => e.type === 'turn.completed' && e.payload.reason === 'interrupted');
+      if (instructions && awaitingAnswer && !interrupted) continue;
+      parents.delete(parentId);
       if (!store.getSession(parentId)) continue;
       const wakes = autoWakes.get(parentId) ?? 0;
       const limit = store.canSpawn(parentId) ? maxGrantedAutoWakes : maxAutoWakes;
@@ -165,25 +172,26 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         continue;
       }
       autoWakes.set(parentId, wakes + 1);
-      const events = store.eventsAfter(childId, sinceSeq);
       const reply = events.findLast((e) => e.type === 'message.completed')?.payload.text;
-      const interrupted = events.some((e) => e.type === 'turn.completed' && e.payload.reason === 'interrupted');
       const outcome = status === 'error' ? 'failed' : interrupted ? 'was interrupted' : 'finished';
       const text = [
         `[MinDeck] Session ${childId} (${child.provider}${child.title ? `, "${child.title}"` : ''}) ${outcome}.`,
         reply ? `Last reply:\n${reply}` : 'No reply.',
         `Use get_session with afterSeq ${sinceSeq} for details.`,
+        ...(instructions ? [`Workflow session: #[${child.title ?? 'Workflow'}](session:${childId})`, instructions] : []),
       ].join('\n\n');
       sendMessage(parentId, text, [], 'agent');
     }
+    if (!parents.size) watchers.delete(childId);
   }
 
-  const emptyDefaults: Settings = { titles: { enabled: false, provider: 'claude', model: 'claude-haiku-4-5' }, steward: { provider: 'codex', model: '', effort: '', briefTime: '08:00' }, claude: { model: '', effort: '', permissionMode: 'approval' }, codex: { model: '', effort: '', permissionMode: 'approval' }, deepseek: { model: 'deepseek-flash', effort: '', permissionMode: 'approval', baseUrl: 'https://api.deepseek.com/anthropic', apiKeyConfigured: false } };
+  const emptyDefaults: Settings = { reviewer: { provider: 'codex' }, titles: { enabled: false, provider: 'claude', model: 'claude-haiku-4-5' }, steward: { provider: 'codex', model: '', effort: '', briefTime: '08:00' }, claude: { model: '', effort: '', permissionMode: 'approval' }, codex: { model: '', effort: '', permissionMode: 'approval' }, deepseek: { model: 'deepseek-flash', effort: '', permissionMode: 'approval', baseUrl: 'https://api.deepseek.com/anthropic', apiKeyConfigured: false } };
   function settings(): Settings {
     const stored = store.getSettings();
     // 补 permissionMode 这种后加的字段：旧库存的 JSON 里没有，兜底成安全默认值，不然老装置升级后直接 undefined
     return {
       titles: { ...emptyDefaults.titles, ...stored?.titles },
+      reviewer: stored?.reviewer ?? emptyDefaults.reviewer,
       steward: { ...emptyDefaults.steward, ...stored?.steward },
       claude: { ...emptyDefaults.claude, ...stored?.claude },
       codex: { ...emptyDefaults.codex, ...stored?.codex },
@@ -411,7 +419,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     if (steered) provider.send({ text: providerText, images: files.map((a) => ({ mimeType: a.mimeType, path: attachments.pathOf(a) })) });
     else dispatch(sessionId, provider, { text: providerText, files });
     const config = settings();
-    if (firstText && config.titles.enabled && !session.steward) {
+    if (firstText && config.titles.enabled && !session.steward && !session.title) {
       const controller = new AbortController();
       titleJobs.set(sessionId, controller);
       const connection = config.titles.provider === 'deepseek' ? { baseUrl: config.deepseek.baseUrl, apiKey: store.getDeepseekApiKey() } : undefined;
@@ -489,6 +497,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         if (!permissionModeOptions.some((o) => o.value === permissionMode)) throw new HubError(400, `Unsupported permission mode ${permissionMode}`);
       }
       const titles = next.titles ?? settings().titles;
+      const reviewer = next.reviewer ?? settings().reviewer;
+      if (!Object.hasOwn(modelOptions, reviewer.provider)) throw new HubError(400, 'Invalid review provider');
       if (typeof titles.enabled !== 'boolean' || !Object.hasOwn(modelOptions, titles.provider) || !modelOptions[titles.provider].some((o) => o.value === titles.model)) throw new HubError(400, 'Invalid title provider or model');
       if (titles.enabled && titles.provider === 'deepseek' && !(next.deepseek.apiKey === undefined ? store.getDeepseekApiKey() : next.deepseek.apiKey.trim())) throw new HubError(400, '请先配置 DeepSeek API Key');
       const steward = next.steward ?? settings().steward;
@@ -501,7 +511,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new HubError(400, 'DeepSeek API 地址必须是无凭据、查询参数或片段的 HTTP(S) URL');
       const { apiKey, ...deepseek } = next.deepseek;
       if (apiKey !== undefined) store.setDeepseekApiKey(apiKey.trim());
-      store.setSettings({ titles, steward: { provider: steward.provider, model: stewardConfig.model ?? '', effort: stewardConfig.effort ?? '', briefTime: steward.briefTime }, claude: next.claude, codex: next.codex, deepseek: { ...deepseek, baseUrl, model: deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() } });
+      store.setSettings({ titles, reviewer, steward: { provider: steward.provider, model: stewardConfig.model ?? '', effort: stewardConfig.effort ?? '', briefTime: steward.briefTime }, claude: next.claude, codex: next.codex, deepseek: { ...deepseek, baseUrl, model: deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() } });
     },
 
     getSession: (id: string) => withBackground(getSession(id)),
@@ -623,12 +633,35 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     },
 
     sendMessage,
+    attachmentPath: attachments.pathOf,
+
+    startReview(sessionId: string, body: StartReviewBody): Session {
+      const source = getSession(sessionId);
+      if (source.status === 'running' || source.status === 'waiting_user' || (background.get(sessionId) ?? 0) > 0) throw new HubError(409, 'Wait for this session to finish before starting a workflow');
+      if (!store.eventsAfter(sessionId, 0).some((e) => e.type === 'message.user')) throw new HubError(409, 'Start a conversation before starting a workflow');
+      if (body.kind === 'code' || body.kind === 'simplify') {
+        const busy = repositoryBusyReason(source.cwd);
+        if (busy) throw new HubError(409, 'Wait for workspace tasks to finish before reviewing code');
+      }
+      const upToSeq = store.lastSeq(sessionId);
+      const child = this.createSession(settings().reviewer.provider, source.cwd, { parentId: sessionId });
+      store.setSessionTitle(child.id, reviewTitles[body.kind]);
+      autoWakes.delete(sessionId);
+      this.notifyWhenDone(child.id, sessionId, reviewResponseInstructions);
+      try {
+        sendMessage(child.id, reviewPrompt(sessionId, upToSeq, body), [], 'agent');
+      } catch (error) {
+        if (store.lastSeq(child.id) === 0) removeSession(child.id);
+        throw error;
+      }
+      return getSession(child.id);
+    },
 
     /** 子会话这一轮（连同插入的追加指令）结束时，以一条消息回报给父会话；一次性 */
-    notifyWhenDone(childId: string, parentId: string) {
+    notifyWhenDone(childId: string, parentId: string, instructions?: string) {
       let parents = watchers.get(childId);
       if (!parents) watchers.set(childId, (parents = new Map()));
-      parents.set(parentId, store.lastSeq(childId));
+      parents.set(parentId, { sinceSeq: store.lastSeq(childId), instructions });
     },
 
     /**
@@ -650,7 +683,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       const since = session.parentId ? parents?.get(session.parentId) : undefined;
       if (parents && since !== undefined) {
         parents.delete(session.parentId!);
-        if (parentId) parents.set(parentId, Math.min(since, parents.get(parentId) ?? since));
+        if (parentId) parents.set(parentId, { ...since, sinceSeq: Math.min(since.sinceSeq, parents.get(parentId)?.sinceSeq ?? since.sinceSeq) });
         if (!parents.size) watchers.delete(sessionId);
       }
       return getSession(sessionId);
