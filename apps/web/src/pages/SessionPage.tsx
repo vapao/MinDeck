@@ -95,7 +95,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
     if (!info?.spawnGranted) {
       const ok = await dialog.confirm({
         title: 'Auto-approve new sessions from this session?',
-        message: 'The agent in this session can start new sessions without asking you. New sessions run with the default permission mode from Settings. You can turn this off at any time.',
+        message: 'The agent in this session can start new sessions without asking you and continue automatically when other sessions report back, without a count limit. New sessions run with the default permission mode from Settings. You can turn this off at any time.',
         ok: 'Auto-approve',
       })
       if (!ok) return

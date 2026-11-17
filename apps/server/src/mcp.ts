@@ -23,6 +23,10 @@ const callerHeader = 'x-mindeck-session';
 const toolTimeoutSec = 24 * 3600;
 const maxWaitSec = 600;
 const maxEntries = 40;
+const notifyDescription = 'Default false. Set true only when you need the result to continue your work. MinDeck forwards the final reply when the recipient ends its turn and tells it to avoid a duplicate completion message. A turn ending is not proof that the task met its delivery conditions. Do not wait or poll; do other independent work, or end your turn to await the callback.';
+const notifyInstructions = `[MinDeck result delivery]
+At the end of this turn, MinDeck will automatically forward your final reply to the sending session identified above. Put the outcome in your final reply; do not also send that session a completion message. Use send_message before then only for information it needs immediately, such as a blocker, coordination or a finding that affects ongoing work.
+Before ending, check the agreed delivery conditions. State what was delivered or concluded, the relevant evidence or checks actually completed, and anything unfinished, unverified or blocked. Keep the detail proportionate to the task. If the conditions are unmet and you can proceed within scope, continue working; otherwise explain what is needed. Starting work or a background check is not evidence of completion.`;
 const defaultLogLines = 100;
 const maxLogLines = 1000;
 const secretScript = resolve(import.meta.dirname, '../../../scripts/secret.mjs');
@@ -101,14 +105,14 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     .map((s) => ({ id: s.id, provider: s.provider, workspace: s.cwd, title: s.title, status: s.status, archived: !!s.archivedAt, updatedAt: s.updatedAt, ...(s.id === callerId ? { self: true } : {}) }))));
 
   tool('create_session', {
-    description: 'Delegate a task to a new MinDeck session. Write the prompt as a handoff brief built from this conversation: the goal, the plan and decisions already agreed, scope boundaries, and open questions. Do not investigate the repository to write the prompt; the new session explores on its own. Do not restate project rules from AGENTS.md / CLAUDE.md; the new session loads them. Do not add work the user did not ask for. The user must approve in MinDeck (unless they already allowed it for this session); the call blocks until they do. Model and effort default to MinDeck settings; permission mode always does. Returns the new session id.',
+    description: 'Delegate a task to a new MinDeck session. Write a handoff brief from this conversation: the goal, agreed plan and decisions, scope boundaries, expected deliverable and delivery conditions, and open questions. Use the existing context; let the recipient do any needed investigation. For coding tasks, do not restate AGENTS.md / CLAUDE.md rules; the recipient loads them. Do not add work or acceptance requirements the user did not ask for. If notify is true, do not also request a completion message via send_message. The user must approve in MinDeck (unless they already allowed it for this session); the call blocks until they do. Model and effort default to MinDeck settings; permission mode always does. Returns the new session id.',
     inputSchema: {
       provider: z.enum(['claude', 'codex', 'deepseek']),
       prompt: z.string().min(1).describe('First message for the new session'),
       workspace: z.string().optional().describe('Project path from list_workspaces; defaults to your own project'),
       model: z.string().optional().describe(`Only when the user asked for a specific model; defaults to MinDeck settings. ${Object.entries(modelOptions).map(([p, options]) => `${p}: ${options.map((o) => o.value).join(', ')}`).join('; ')}`),
       effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort; defaults to MinDeck settings. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')} (ultra not on every model); deepseek: none`),
-      notify: z.boolean().optional().describe('Default false. Set true only when you need the result to continue your own work (e.g. the user asked you to compare, summarize, or build on it); the result then arrives later as a new message. Either way, do not wait or poll for the session — carry on with any remaining work.'),
+      notify: z.boolean().optional().describe(notifyDescription),
     },
   }, async ({ provider, prompt, workspace, model, effort, notify = false }) => {
     const cwd = workspace ?? hub.getSession(callerId).cwd;
@@ -120,7 +124,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     if (!hub.canSpawn(callerId)) {
       const resolution = await hub.createPending(callerId, {
         kind: 'approval', toolName: 'MinDeck: create session', toolUseId: randomUUID(), input: { provider, workspace: cwd, model: config.model ?? 'Default', effort: config.effort ?? 'Default', prompt },
-        description: 'Start a new session with the permission mode from Settings',
+        description: 'Start a new session with the permission mode from Settings. Allowing this for the session also removes its automatic result callback limit.',
         sessionAllowPatterns: ['create_session'], suggestions: [],
       }, signal);
       if (resolution?.kind !== 'approval' || resolution.decision === 'deny') throw new HubError(403, 'The user did not approve creating the session');
@@ -129,7 +133,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     }
     const session = hub.createSession(provider, cwd, { model: config.model ?? '', effort: config.effort ?? '', parentId: callerId });
     try {
-      hub.sendMessage(session.id, prompt, [], { sessionId: callerId });
+      hub.sendMessage(session.id, prompt, [], { sessionId: callerId }, notify ? `${prompt}\n\n${notifyInstructions}` : prompt);
     } catch (error) {
       // 审批期间设置被改（如清掉 DeepSeek Key）导致首条消息发不出：删掉刚建的空会话，不留无法使用的会话
       if (hub.lastSeq(session.id) === 0) hub.deleteSession(session.id);
@@ -140,7 +144,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   });
 
   tool('get_session', {
-    description: `Read a session: current status, open approvals / questions, and conversation entries (user and assistant messages, errors, and interruptions; no tool calls) after afterSeq and before optional beforeSeq, at most ${maxEntries} latest. For older context, pass firstSeq as beforeSeq repeatedly until truncated is absent. For a fixed review cutoff, start with beforeSeq = cutoff + 1. A reference like #[title](session:ID) identifies a session; use that ID directly. Pass nextSeq as afterSeq only to read new entries. With waitSec, waits until the session stops running or time runs out; prefer notify over waiting.`,
+    description: `Read a session: current status, open approvals / questions, and conversation entries (user and assistant messages, errors, and interruptions; no tool calls) after afterSeq and before optional beforeSeq, at most ${maxEntries} latest. For role=user entries, source distinguishes actual user input from other sessions and system messages; absent source means legacy unknown origin, not confirmed user input. For older context, pass firstSeq as beforeSeq repeatedly until truncated is absent. For a fixed review cutoff, start with beforeSeq = cutoff + 1. A reference like #[title](session:ID) identifies a session; use that ID directly. Pass nextSeq as afterSeq only to read new entries. With waitSec, waits until the session stops running or time runs out; prefer notify over waiting.`,
     inputSchema: {
       id: z.string(),
       afterSeq: z.number().int().min(0).optional(),
@@ -168,15 +172,15 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   });
 
   tool('send_message', {
-    description: 'Send a message to another session. If it is running, the message is delivered into the current turn and takes effect at its next step.',
+    description: 'Send a message to another session; MinDeck identifies you to the recipient. If it is running, the message is delivered into the current turn and takes effect at its next step. For a new assignment, state its scope, expected deliverable and agreed delivery conditions. For progress messages, send only information needed before your final reply, such as blockers, coordination or findings affecting ongoing work. If MinDeck told you your final reply will be forwarded, do not also send a completion message to that recipient. Use notify only when you need a reply to continue, not for acknowledgments or routine progress.',
     inputSchema: {
       id: z.string(),
       text: z.string().min(1),
-      notify: z.boolean().optional().describe('Default false. Set true only when you need the result to continue your own work (e.g. the user asked you to compare, summarize, or build on it); the result then arrives later as a new message. Either way, do not wait or poll for the session — carry on with any remaining work.'),
+      notify: z.boolean().optional().describe(notifyDescription),
     },
   }, ({ id, text, notify = false }) => {
     notSelf(id);
-    const result = hub.sendMessage(id, text, [], { sessionId: callerId });
+    const result = hub.sendMessage(id, text, [], { sessionId: callerId }, notify ? `${text}\n\n${notifyInstructions}` : text);
     if (notify) hub.notifyWhenDone(id, callerId);
     return json(result);
   });
@@ -459,7 +463,7 @@ function localDateTime(text: string): Date {
 // 只给调用方看对话本身：状态切换、额度、审批往返这些 UI 事件不占它的上下文
 function toEntry(e: AgentEvent, attachmentPath: (attachment: Attachment) => string): Record<string, unknown>[] {
   switch (e.type) {
-    case 'message.user': return [{ seq: e.seq, role: 'user', text: e.payload.text, ...(e.payload.attachments.length ? { attachments: e.payload.attachments.map((a) => ({ name: a.name, path: attachmentPath(a) })) } : {}) }];
+    case 'message.user': return [{ seq: e.seq, role: 'user', text: e.payload.text, ...(e.payload.source ? { source: e.payload.source } : {}), ...(e.payload.attachments.length ? { attachments: e.payload.attachments.map((a) => ({ name: a.name, path: attachmentPath(a) })) } : {}) }];
     case 'message.completed': return [{ seq: e.seq, role: 'assistant', text: e.payload.text }];
     case 'turn.completed': return e.payload.reason === 'interrupted' ? [{ seq: e.seq, turn: 'interrupted' }] : [];
     case 'turn.failed':

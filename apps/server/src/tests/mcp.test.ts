@@ -13,6 +13,80 @@ import { createPush } from '../push';
 import { createServices } from '../services';
 import { createScheduler } from '../schedules';
 import { mindeckMcpFor, createMcpServer } from '../mcp';
+import type { MessageSource } from '@mindeck/shared';
+
+// Agent 补读历史时不能把其他会话的消息当成用户授权；来源使用发送时快照，旧记录不补猜。
+test('get_session preserves message origins and leaves legacy origins unknown', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mindeck-message-source-'));
+  const store = openStore(':memory:');
+  const hub = createHub(store, createAttachmentStore(store, join(dir, 'uploads')), (id) => mindeckMcpFor('http://127.0.0.1:0/mcp', id), createPush(store));
+  const client = new Client({ name: 'test', version: '0' });
+  try {
+    store.createWorkspace({ id: 'workspace', path: dir, alias: 'test', createdAt: new Date().toISOString() });
+    const parent = hub.createSession('codex', dir);
+    const sender = hub.createSession('claude', dir);
+    const sources: Array<MessageSource | undefined> = [
+      { kind: 'user' }, { kind: 'system' },
+      { kind: 'session', sessionId: sender.id, title: 'Original title', provider: 'claude' }, undefined,
+    ];
+    for (const source of sources) store.appendEvent(parent.id, { type: 'message.user', payload: { text: 'Same body', attachments: [], ...(source ? { source } : {}) } });
+    store.setSessionTitle(sender.id, 'Renamed');
+    hub.deleteSession(sender.id);
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await createMcpServer(hub, store, createServices(store, join(dir, 'logs')), createScheduler(store, hub), parent.id, new AbortController().signal).connect(serverSide);
+    await client.connect(clientSide);
+    const result = await client.callTool({ name: 'get_session', arguments: { id: parent.id } });
+    assert.equal(result.isError, undefined);
+    const { entries } = JSON.parse((result.content as Array<{ text: string }>)[0].text);
+    assert.deepEqual(entries.map((e: { source?: MessageSource }) => e.source), sources);
+    assert.equal(Object.hasOwn(entries[3], 'source'), false);
+  } finally {
+    await client.close();
+    hub.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// 派生授权允许长时间接收结果；未授权仍限 5 次，授权撤销后不能继续绕过限制。
+test('callback limit follows spawn permission and user input resets the count', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mindeck-callback-limit-'));
+  const store = openStore(':memory:');
+  const deliveries: string[] = [];
+  const delivery = new Error('Provider startup intercepted');
+  const hub = createHub(store, createAttachmentStore(store, join(dir, 'uploads')), (id) => {
+    deliveries.push(id);
+    throw delivery;
+  }, createPush(store));
+  try {
+    store.createWorkspace({ id: 'workspace', path: dir, alias: 'test', createdAt: new Date().toISOString() });
+    const parent = hub.createSession('codex', dir);
+    const child = hub.createSession('codex', dir, { parentId: parent.id });
+    const flush = () => hub.withIdleRepository(dir, async () => {});
+    const callback = () => { hub.notifyWhenDone(child.id, parent.id); return flush(); };
+    for (let i = 0; i < 5; i++) await assert.rejects(callback(), (e) => e === delivery);
+    await callback();
+    assert.equal(deliveries.length, 5);
+    assert.equal(store.eventsAfter(parent.id, 0).filter((e) => e.type === 'error').length, 1);
+    hub.setSpawnGranted(parent.id, true);
+    for (let i = 0; i < 35; i++) await assert.rejects(callback(), (e) => e === delivery);
+    assert.equal(deliveries.length, 40);
+    assert.equal(store.eventsAfter(parent.id, 0).filter((e) => e.type === 'error').length, 1);
+    await flush();
+    assert.equal(deliveries.length, 40, 'Consumed callbacks are not delivered twice');
+    hub.setSpawnGranted(parent.id, false);
+    await callback();
+    assert.equal(deliveries.length, 40);
+    assert.equal(store.eventsAfter(parent.id, 0).filter((e) => e.type === 'error').length, 2);
+    assert.throws(() => hub.sendMessage(parent.id, 'Continue', []), (e) => e === delivery);
+    await assert.rejects(callback(), (e) => e === delivery);
+    assert.equal(deliveries.length, 42);
+  } finally {
+    hub.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 // 审核必须能追溯早期确认，且开始之后的新消息不能混入已选定的背景范围。
 test('get_session pages backwards without gaps or messages after the review cutoff', async () => {
