@@ -211,8 +211,8 @@ function Row({ item, session, active, done }: { item: Item; session: Session | u
       <span className={styles.rowBody}>
         <span className={styles.rowMeta}>
           <b>{kind}</b>
-          {item.type === 'blocking' && <span className={styles.blocking}>· Blocking</span>}
-          {item.type === 'unfinished' ? <span className={styles.rowSource}>· {projectName(session?.cwd)}</span> : session?.title && <span className={styles.rowSource}>· {session.title}</span>}
+          {item.type === 'blocking' && <span className={styles.blocking}>Blocking</span>}
+          {item.type === 'unfinished' ? <span className={styles.rowSource}>{projectName(session?.cwd)}</span> : session?.title && <span className={styles.rowSource}>{session.title}</span>}
           <span className={styles.ago}>{item.type === 'todo' ? formatDay(item.todo.remindOn!) : ago(item.createdAt)}</span>
         </span>
         <span className={styles.rowTitle} data-unread={!done || undefined}>{title}</span>

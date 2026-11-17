@@ -5,6 +5,9 @@
   font-size: 12px;
   color: var(--text-3);
 }
+.separator {
+  margin-inline: var(--separator-gap);
+}
 .row[data-reason='completed'] > svg {
   color: var(--ok);
 }

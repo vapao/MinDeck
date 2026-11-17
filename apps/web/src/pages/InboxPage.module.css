@@ -129,7 +129,6 @@
 }
 .rowMeta {
   display: flex;
-  gap: 4px;
   font-size: 11px;
   color: var(--text-3);
   white-space: nowrap;
@@ -137,6 +136,11 @@
 .rowMeta b {
   font-weight: 600;
   color: var(--text-2);
+}
+.blocking::before,
+.rowSource::before {
+  content: '·';
+  margin-inline: var(--separator-gap);
 }
 .blocking {
   font-weight: 600;

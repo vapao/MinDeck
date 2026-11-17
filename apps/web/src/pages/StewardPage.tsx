@@ -207,7 +207,7 @@ function ChatComposer({ sessionId, provider, running, disabled, onSent, onSend }
         onInterrupt={() => interrupt.mutate()}
         provider={provider}
         imagesAllowed={false}
-        meta=""
+        meta={[]}
         hint={interrupt.error ? interrupt.error.message : ''}
         hintError={!!error}
         placeholder="Ask the steward · Enter to send"

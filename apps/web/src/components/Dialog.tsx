@@ -3,9 +3,10 @@ import { X } from 'lucide-react'
 import styles from './Dialog.module.css'
 
 type Base = { title: string; message?: string; ok?: string; cancel?: string }
+type Confirm = Base & { danger?: boolean; okDisabled?: boolean; cancelDisabled?: boolean }
 type Request = { id: number } & (
   | (Base & { kind: 'alert'; resolve: (v: undefined) => void })
-  | (Base & { kind: 'confirm'; danger?: boolean; resolve: (v: boolean | null) => void })
+  | (Confirm & { kind: 'confirm'; resolve: (v: boolean | null) => void })
   | (Base & { kind: 'prompt'; initial?: string; placeholder?: string; resolve: (v: string | null) => void })
 )
 
@@ -23,7 +24,7 @@ const push = (r: Omit<Request, 'id'>) => {
 
 export const dialog = {
   alert: (opts: Base) => new Promise<undefined>((resolve) => push({ kind: 'alert', ...opts, resolve })),
-  confirm: (opts: Base & { danger?: boolean }) => new Promise<boolean | null>((resolve) => push({ kind: 'confirm', ...opts, resolve })),
+  confirm: (opts: Confirm) => new Promise<boolean | null>((resolve) => push({ kind: 'confirm', ...opts, resolve })),
   prompt: (opts: Base & { initial?: string; placeholder?: string }) => new Promise<string | null>((resolve) => push({ kind: 'prompt', ...opts, resolve })),
 }
 
@@ -94,11 +95,11 @@ function Modal({ request }: { request: Request }) {
         )}
         <div className={styles.actions}>
           {request.kind !== 'alert' && (
-            <button type="button" className={styles.secondary} onClick={cancel}>
+            <button type="button" className={styles.secondary} onClick={cancel} disabled={request.kind === 'confirm' && request.cancelDisabled} autoFocus={request.kind === 'confirm' && request.okDisabled}>
               {request.cancel ?? 'Cancel'}
             </button>
           )}
-          <button type="submit" className={styles.primary} data-danger={(request.kind === 'confirm' && request.danger) || undefined} autoFocus={request.kind !== 'prompt'}>
+          <button type="submit" className={styles.primary} data-danger={(request.kind === 'confirm' && request.danger) || undefined} disabled={request.kind === 'confirm' && request.okDisabled} autoFocus={request.kind !== 'prompt' && !(request.kind === 'confirm' && request.okDisabled)}>
             {request.ok ?? 'OK'}
           </button>
         </div>

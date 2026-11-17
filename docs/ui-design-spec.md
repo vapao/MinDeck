@@ -56,6 +56,7 @@
 
 | 项 | 值 |
 |---|---|
+| `--separator-gap` 4px | 消息署名、轮次落款、输入框状态栏与 Inbox 元信息的圆点两侧间距；不叠加布局 gap 或文字空格 |
 | `--radius-control` 6px | 按钮、输入框、下拉、菜单项、芯片、附件、选项 |
 | `--radius-card` 8px | 卡片、工具卡、审批卡、输入区、弹窗、菜单 |
 | 其它 | 徽标 4px；发送 / 中断按钮 50%（28px 圆） |
@@ -88,7 +89,7 @@ Files 工具栏提供 `FilePlus` / `FolderPlus` 图标，在项目根新建文�
 | 事件 | 组件 | 规则 |
 |---|---|---|
 | `session.status` | `StatusPill` | 五态：运行中（ok）、等待审批 / 等待回答（accent）、空闲（text-3）、出错（danger）。带 6px 圆点。列表项和顶栏共用。 |
-| `message.*`（user） | `UserMessage` | 靠右，气泡 `--surface-3`，圆角 `12 12 4 12`。上方小字按来源显示 `You · 时间`、`From <Provider> · #来源会话标题 · 时间` 或 `MinDeck · 时间`；历史来源未知显示 `Message`。来源会话用发送时标题与 Provider，标题链接沿用 `--ref` / `--ref-bg`，长标题省略、悬停显示完整标题及 ID；无标题用短 ID。附件以缩略图 + 文件名 + 来源列在气泡内。 |
+| `message.*`（user） | `UserMessage` | 靠右，气泡 `--surface-3`，圆角 `12 12 4 12`。上方小字按来源显示 `You · 时间`、`From <Provider> · #来源会话标题 · 时间` 或 `MinDeck · 时间`；历史来源未知显示 `Message`。来源会话用发送时标题与 Provider，标题链接沿用 `--ref` / `--ref-bg`，长标题省略、悬停显示完整标题及 ID；无标题用短 ID。手机端上方来源（省略 `From`，标题链接无底色）与时间右对齐，时间在发送人右侧，以 `·` 分隔，标题单行超长省略；Copy 位于时间右侧，仅显示图标，点击区域 32px，复制成功短暂显示对勾；气泡下方不另设 Copy。Fork / Rewind 合并到每轮结束处的一个按钮，点击使用统一操作弹窗选择：Fork 从该轮结束后分叉；Rewind 回到该轮首条用户消息之前并删除原会话。不可用的选项置灰，出错轮次仍提供可用的回退入口。桌面仍为气泡上方单行。附件以缩略图 + 文件名 + 来源列在气泡内。 |
 | `message.delta / completed`（assistant） | `AssistantMessage` | 不做气泡，也不带发送者 / 时间头部（时间由 `TurnRow` 落款承担）。流式时末尾 8×15 实心光标。行内代码用 `--surface-3` 底。 |
 | 连续的 `tool.started / completed` | `ToolGroup` | 对齐 Turnwork 的命令组：一张卡默认折叠，头部两行——"Ran N tools"（运行中为 "Running N tools" + 旋转圆环）+ 最新一个工具的 `name summary`（等宽、单行省略）+ 右箭头；任一失败时边框 `--danger-border`、红叉。点开逐条列出（图标 + 工具名 + 摘要）。服务端不保存工具输出，没有可展开的正文；改动看侧栏 diff。 |
 | `approval.requested` | `ApprovalCard` | 边框 `--accent`，底 `--accent-bg`。头部：警告图标 + "需要你的批准" + 工具名芯片 + 等待时长。正文**必须**完整展示 command（等宽块）、目录、原因；file-change 类型列出文件与 `+n −m`。按钮：主按钮"允许一次"（实心琥珀），次级"本会话允许 &lt;pattern&gt;"（琥珀描边），"拒绝"（灰描边）。桌面横排，移动端主按钮全宽 46px、次级两个并排 44px。不提供"永远允许"。 |

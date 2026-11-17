@@ -111,8 +111,8 @@ export function CopyMessage({ text, className }: { text: string; className: stri
     setTimeout(() => setCopied(false), 1500)
   }
   return (
-    <button type="button" className={className} onClick={copy} title="Copy this message">
-      {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? 'Copied' : 'Copy'}
+    <button type="button" className={className} onClick={copy} title="Copy this message" aria-label={copied ? 'Copied' : 'Copy this message'}>
+      {copied ? <Check size={12} /> : <Copy size={12} />} <span>{copied ? 'Copied' : 'Copy'}</span>
     </button>
   )
 }

@@ -103,7 +103,8 @@
 .primary:hover:not(:disabled) {
   background: var(--accent-hover);
 }
-.primary:disabled {
+.primary:disabled,
+.secondary:disabled {
   opacity: 0.42;
   cursor: default;
 }
@@ -120,7 +121,7 @@
   background: var(--surface);
   color: var(--text-2);
 }
-.secondary:hover {
+.secondary:hover:not(:disabled) {
   border-color: var(--border-3);
   background: var(--surface-2);
   color: var(--text-strong);

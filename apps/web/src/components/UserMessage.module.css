@@ -10,11 +10,22 @@
   color: var(--text-3);
   display: flex;
   align-items: center;
-  gap: 8px;
   justify-content: flex-end;
 }
-.meta > :last-child {
+.separator {
+  margin-inline: var(--separator-gap);
+}
+.time {
   flex-shrink: 0;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  margin-right: 8px;
+  flex-shrink: 0;
+}
+.actions:empty {
+  display: none;
 }
 .sender {
   min-width: 0;
@@ -28,7 +39,7 @@
   padding: 0 4px;
   border-radius: 4px;
 }
-.rewind {
+.copy {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -41,16 +52,16 @@
   opacity: 0;
   transition: opacity 120ms ease;
 }
-.row:hover .rewind,
-.rewind:focus-visible {
+.row:hover .copy,
+.copy:focus-visible {
   opacity: 1;
 }
-.rewind:hover {
+.copy:hover {
   color: var(--text);
 }
 /* 触屏没有 hover，按钮常显 */
 @media (hover: none) {
-  .rewind {
+  .copy {
     opacity: 1;
   }
 }
@@ -109,4 +120,39 @@
   border-radius: 4px;
   background: var(--ref-bg);
   color: var(--ref);
+}
+
+@media (max-width: 1023px) {
+  .row {
+    width: fit-content;
+    max-width: min(var(--user-w), 100%);
+    align-self: flex-end;
+  }
+  .meta,
+  .bubble {
+    max-width: 100%;
+  }
+  .sender {
+    text-align: right;
+  }
+  .actions {
+    order: 1;
+    margin: 0 0 0 4px;
+  }
+  .copy {
+    width: 32px;
+    height: 32px;
+    justify-content: center;
+    opacity: 1;
+  }
+  .copy > span {
+    display: none;
+  }
+  .from {
+    display: none;
+  }
+  .sourceLink {
+    padding: 0;
+    background: none;
+  }
 }

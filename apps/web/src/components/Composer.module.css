@@ -49,8 +49,21 @@ button.provider:hover {
 .meta:empty {
   display: none;
 }
-.meta::before {
-  content: '· ';
+.metaPart + .metaPart::before {
+  content: '·';
+  margin-inline: var(--separator-gap);
+}
+@media (min-width: 1024px) {
+  /* 状态栏自身 gap 为 8px；分隔符两侧使用同一个间距。 */
+  .meta,
+  .hint {
+    margin-left: calc(var(--separator-gap) - 8px);
+  }
+}
+.meta::before,
+.hint::before {
+  content: '·';
+  margin-right: var(--separator-gap);
 }
 .hint {
   flex: 1;
@@ -60,9 +73,6 @@ button.provider:hover {
   white-space: nowrap;
   font-size: 12px;
   color: var(--text-3);
-}
-.hint::before {
-  content: '· ';
 }
 .hint[data-error] {
   color: var(--danger);

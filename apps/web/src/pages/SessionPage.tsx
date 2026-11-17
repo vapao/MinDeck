@@ -19,7 +19,7 @@ import { AssistantMessage } from '../components/AssistantMessage'
 import { ToolGroup } from '../components/ToolCard'
 import { ProcessBlock } from '../components/ProcessBlock'
 import { ErrorCard } from '../components/ErrorCard'
-import { ForkLinks, TurnRow, WorkingRow } from '../components/TurnRow'
+import { ForkLinks, TurnHistoryButton, TurnRow, WorkingRow } from '../components/TurnRow'
 import { ConnectionBanner } from '../components/ConnectionBanner'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { QuestionCard } from '../components/QuestionCard'
@@ -53,36 +53,25 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['sessions'] }),
   })
-  // 分叉 / 原地回退：服务端从这条消息之前复制出新会话，原消息文字预填进新会话输入框（图片不带）。
+  // 原地回退：服务端从这条消息之前复制出新会话，原消息文字预填进新会话输入框（图片不带）。
   // 原地回退 = 分叉后删掉原会话，顺序同「新开一轮」：先跳过去再删，删失败只提示
   const rewind = useMutation({
-    mutationFn: async ({ seq, text, inPlace }: { seq: number; text: string; inPlace: boolean }) => {
-      const s = await api.forkSession(sessionId, { beforeSeq: seq, rewind: inPlace })
+    mutationFn: async ({ seq, text }: { seq: number; text: string }) => {
+      const s = await api.forkSession(sessionId, { beforeSeq: seq, rewind: true })
       saveDraft(s.id, text)
-      navigate(`/s/${s.id}`, { replace: inPlace })
-      if (inPlace) await api.deleteSession(sessionId).catch((err: Error) => dialog.alert({ title: 'Rewound into a new session, but the old one was not deleted', message: err.message }))
+      navigate(`/s/${s.id}`, { replace: true })
+      await api.deleteSession(sessionId).catch((err: Error) => dialog.alert({ title: 'Rewound into a new session, but the old one was not deleted', message: err.message }))
     },
     onError: (err) => dialog.alert({ title: 'Rewind failed', message: err.message }),
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['sessions'] }),
   })
-  // 从某轮之后分叉出一条线讨论别的方向：不删东西，不确认，直接过去。beforeSeq 省略 = 从末尾分叉
+  // 从某轮之后分叉：输入框留空，保留原会话。beforeSeq 省略 = 从末尾分叉
   const fork = useMutation({
     mutationFn: (beforeSeq: number | undefined) => api.forkSession(sessionId, { beforeSeq, rewind: false }),
     onSuccess: (s) => navigate(`/s/${s.id}`),
     onError: (err) => dialog.alert({ title: 'Fork failed', message: err.message }),
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['sessions'] }),
   })
-  const onRewind = async (it: Extract<StreamItem, { kind: 'user' }>) => {
-    const inPlace = await dialog.confirm({
-      title: 'Go back to before this message?',
-      message: 'Continue from the conversation before this message, with the message put back in the input box. "Rewind in place" deletes this session; "Fork" keeps it. Files changed by the agent are not rolled back.',
-      ok: 'Rewind in place',
-      cancel: 'Fork',
-      danger: true,
-    })
-    if (inPlace === null) return
-    rewind.mutate({ seq: it.seq, text: it.text, inPlace })
-  }
   // 空会话换 Agent：Provider 进程还没起，服务端只改一列（有消息了会 409）。记成下次新建的默认选择
   const switchProvider = useMutation({
     mutationFn: (provider: ProviderId) => api.updateSession(sessionId, { provider }),
@@ -267,7 +256,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
           ? `${provider} will continue when its background task finishes`
           : ''
   // 状态区 Provider 名字后面：模型 · 思考等级 · 上下文用量；init 前模型取创建时指定的；没指定 effort（用 Provider 默认）就不显示
-  const meta = [formatModel(provider, model ?? info?.model), formatEffort(provider, info?.effort), context !== null && formatTokens(context)].filter(Boolean).join(' · ')
+  const meta = [formatModel(provider, model ?? info?.model), formatEffort(provider, info?.effort), context !== null ? formatTokens(context) : ''].filter(Boolean)
 
   // 每轮落款上的复制取这轮最后一段回复，方便转贴给别的会话
   const replies = new Map<string, string>()
@@ -312,18 +301,44 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
     if (next) return next.forkable ? { beforeSeq: next.seq } : null
     return (items[i] as Extract<StreamItem, { kind: 'turn' }>).forkable ? {} : null
   }
+  const historyAction = (it: Extract<StreamItem, { kind: 'turn' | 'error' }>) => {
+    if (running || fork.isPending || rewind.isPending) return undefined
+    const i = items.indexOf(it)
+    const point = it.kind === 'turn' ? forkPoint(i) : null
+    const previousEnd = items.slice(0, i).findLastIndex((item) => item.kind === 'turn' || item.kind === 'error')
+    const start = items.slice(previousEnd + 1, i).find((item) => item.kind === 'user')
+    const rewindMessage = start?.kind === 'user' && start.forkable ? start : undefined
+    if (!point && !rewindMessage) return undefined
+    return async () => {
+      const inPlace = await dialog.confirm({
+        title: 'Fork or rewind?',
+        message: [
+          point ? 'Fork: start a new session after this turn, with an empty input. This session is kept.' : 'Fork is unavailable at this point.',
+          rewindMessage ? 'Rewind: go back to before this turn’s first message and put it back in the input box. This session is deleted.' : 'Rewind is unavailable at this point.',
+          'Files changed by the agent are not rolled back.',
+        ].join('\n\n'),
+        ok: 'Rewind',
+        cancel: 'Fork',
+        danger: true,
+        okDisabled: !rewindMessage,
+        cancelDisabled: !point,
+      })
+      if (inPlace === true && rewindMessage) rewind.mutate({ seq: rewindMessage.seq, text: rewindMessage.text })
+      else if (inPlace === false && point) fork.mutate(point.beforeSeq)
+    }
+  }
   const renderItem = (it: StreamItem) => {
     switch (it.kind) {
       case 'user':
-        return <UserMessage key={it.key} text={it.text} attachments={it.attachments} source={it.source} at={it.at} skill={skillOf(it.text)} onRewind={it.forkable && !running && !rewind.isPending ? () => onRewind(it) : undefined} />
+        return <UserMessage key={it.key} text={it.text} attachments={it.attachments} source={it.source} at={it.at} skill={skillOf(it.text)} />
       case 'assistant':
         return <AssistantMessage sessionId={sessionId} key={it.key} text={it.text} streaming={it.streaming} />
-      case 'error':
-        return withForkLinks(it.key, <ErrorCard key={it.key} message={it.message} />)
-      case 'turn': {
-        const point = !running && !fork.isPending ? forkPoint(items.indexOf(it)) : null
-        return withForkLinks(it.key, <TurnRow key={it.key} reason={it.reason} durationMs={it.durationMs} at={it.at} reply={replies.get(it.key)} onFork={point ? () => fork.mutate(point.beforeSeq) : undefined} />)
+      case 'error': {
+        const onHistory = historyAction(it)
+        return withForkLinks(it.key, <Fragment key={it.key}><ErrorCard message={it.message} />{onHistory && <div><TurnHistoryButton onClick={onHistory} /></div>}</Fragment>)
       }
+      case 'turn':
+        return withForkLinks(it.key, <TurnRow key={it.key} reason={it.reason} durationMs={it.durationMs} at={it.at} reply={replies.get(it.key)} onHistory={historyAction(it)} />)
       case 'approval':
         return (
           <ApprovalCard

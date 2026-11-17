@@ -37,7 +37,7 @@ type Props = {
   /** 空会话可以换模型 / 思考等级：传了就在 Provider 后面渲染下拉；空字符串 = Provider 默认 */
   modelSelect?: { model: string; effort: string; onChange: (model: string, effort: string) => void }
   /** 状态区 Provider 名字后面的会话信息（模型、思考等级、上下文用量） */
-  meta: string
+  meta: string[]
   /** 需要用户注意的状态（排队、等待、报错）；为空时状态区只显示 meta */
   hint: string
   hintError?: boolean
@@ -534,13 +534,13 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
             </span>
             {switchable ? (
               <button ref={switchButton} type="button" className={styles.provider} onClick={() => setSwitching((v) => !v)} aria-expanded={switching} title="Change agent, model or effort">
-                <span className={styles.providerLabel}>{[providerName[provider], meta].filter(Boolean).join(' · ')}</span>
+                <span className={styles.providerLabel}>{[providerName[provider], ...meta].map((part, i) => <span key={i} className={styles.metaPart}>{part}</span>)}</span>
                 <ChevronUp size={14} />
               </button>
             ) : (
               <>
                 <span className={styles.provider}>{providerName[provider]}</span>
-                <span className={styles.meta}>{meta}</span>
+                <span className={styles.meta}>{meta.map((part, i) => <span key={i} className={styles.metaPart}>{part}</span>)}</span>
               </>
             )}
             {(failed || uploading || sending || hint || queued) && (

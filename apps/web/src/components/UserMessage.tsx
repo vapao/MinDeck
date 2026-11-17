@@ -1,5 +1,4 @@
 import type { Attachment, MessageSource } from '@mindeck/shared'
-import { GitBranch } from 'lucide-react'
 import { api } from '../api'
 import { showImage } from './FilePreview'
 import { CopyMessage } from './AssistantMessage'
@@ -9,19 +8,16 @@ import { navigate } from '../router'
 import styles from './UserMessage.module.css'
 
 /** skill：开头 $name 已确认是 skill 时传入，渲染成标签 */
-export function UserMessage({ text, attachments, source, at, skill, onRewind }: { text: string; attachments: Attachment[]; source?: MessageSource; at: string; skill?: string; onRewind?: () => void }) {
+export function UserMessage({ text, attachments, source, at, skill }: { text: string; attachments: Attachment[]; source?: MessageSource; at: string; skill?: string }) {
   return (
     <div className={styles.row}>
       <div className={styles.meta}>
-        {text && <CopyMessage text={text} className={styles.rewind} />}
-        {onRewind && (
-          <button type="button" className={styles.rewind} onClick={onRewind} title="Fork or rewind to before this message">
-            <GitBranch size={12} /> Rewind
-          </button>
-        )}
+        <div className={styles.actions}>
+          {text && <CopyMessage text={text} className={styles.copy} />}
+        </div>
         {source?.kind === 'session' ? (
           <span className={styles.sender}>
-            From {providerName[source.provider]} ·{' '}
+            <span className={styles.from}>From </span>{providerName[source.provider]}<span className={styles.separator} aria-hidden="true">·</span>
             <a
               className={styles.sourceLink}
               href={`/s/${source.sessionId}`}
@@ -33,8 +29,8 @@ export function UserMessage({ text, attachments, source, at, skill, onRewind }: 
               }}
             >#{source.title ?? source.sessionId.slice(0, 8)}</a>
           </span>
-        ) : <span>{source?.kind === 'user' ? 'You' : source?.kind === 'system' ? 'MinDeck' : 'Message'}</span>}
-        <span>· {formatTime(at)}</span>
+        ) : <span className={styles.sender}>{source?.kind === 'user' ? 'You' : source?.kind === 'system' ? 'MinDeck' : 'Message'}</span>}
+        <span className={styles.time}><span className={styles.separator} aria-hidden="true">·</span>{formatTime(at)}</span>
       </div>
       <div className={styles.bubble}>
         {attachments.length > 0 && (
