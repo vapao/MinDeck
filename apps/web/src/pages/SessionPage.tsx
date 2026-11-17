@@ -49,7 +49,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
     mutationFn: async (discard: boolean) => {
       const s = await api.createSession({ provider: info!.provider, cwd: info!.cwd })
       navigate(`/s/${s.id}`, { replace: discard })
-      if (discard) await api.deleteSession(sessionId).catch((err: Error) => dialog.alert({ title: 'New session created, but the old one was not deleted', message: err.message }))
+      if (discard) await api.deleteSession(sessionId, true).catch((err: Error) => dialog.alert({ title: 'New session created, but the old one was not deleted', message: err.message }))
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['sessions'] }),
   })
@@ -109,7 +109,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
       canDiscard &&
       (await dialog.confirm({
         title: 'Delete the current session when starting fresh?',
-        message: 'The session and all its history will be deleted permanently. Choose "Keep" to leave it in the list and still start fresh.',
+        message: 'The session, all its sub-sessions (including inactive ones), and their history will be deleted permanently. Choose "Keep" to keep them and still start fresh.',
         ok: 'Delete and start fresh',
         cancel: 'Keep and start fresh',
         danger: true,

@@ -34,6 +34,8 @@
 
 有子会话（按 `parent_id` 递归，含孙会话、子会话的分叉，不分 Active / Inactive）时，确认框选「Delete with N sub-sessions」（主按钮，`DELETE ?descendants=true`）或「Delete this only」（子会话留作独立会话）；× / Esc 取消。整棵树先整体检查，任一会话 running / waiting_user 即 409 并列出标题，一个都不删。
 
+发送按钮旁「新开一轮」选择「Delete and start fresh」时，连同原会话的全部子会话递归删除，确认框明确包含 Inactive 子会话及全部历史；选择「Keep and start fresh」则全部保留。先创建并进入新会话，再尝试删除旧会话树；任一旧会话仍在运行或等待用户时，保留整棵树并提示删除失败，新会话照常保留。
+
 删除当前会话后，手机布局（< 1024px）返回会话列表；桌面优先进入同项目最近活跃的 Active 会话，其次任意 Active 会话，没有其他会话才回首页。在别处删除当前会话时也遵循此规则。
 
 ## 切片 10：改动侧栏（桌面）
