@@ -28,6 +28,8 @@
 
 `workspaces` 表 + 目录浏览（限家目录内，弹窗内选）添加、别名、移除，源码运行首次启动种入本仓库；安装版初始为空，由用户添加项目（见 `installer.md`）。添加成功直接弹出新建会话并选中该项目；项目行可新建会话，桌面另有 Finder / iTerm2。新建会话是全局弹窗（不占路由）：项目页、侧栏分组头 hover 的 `+`、侧栏 New session（带上当前会话的项目）都可打开并预选项目，没带时用上次新建所选；项目选择框可按别名 / 路径搜索。设置页：各 Provider 默认模型与 effort，创建会话时传给 Provider，靠 init 回包校验。
 
+Codex 模型目录手工维护。2026-11-18 升至依赖 `0.169.1`，新增 `gpt-6.2-astra` / `gpt-6.2-sol`，两者均提供 low / medium / high / xhigh / max / ultra；可选模型仅保留 6.2 Astra / 6.2 Sol / 6 Luna；启动时把默认设置、AI 标题、管家和定时任务中的 Codex 旧 Astra / Sol 分别迁移为 6.2 Astra / Sol（含 6.1 Sol），保留原思考等级与权限，已有会话保存的模型不迁移。已通过真实 Provider 验证两个 6.2 模型的流式回复、重启 app-server 后恢复上下文、shell 审批与执行；档位来自该版本 `model/list`，未逐档进行真实调用。
+
 ## 切片 9：删除会话
 
 只允许 idle / error（否则 409）。级联删 events / pending_requests / attachments 及 `data/uploads/<id>/`；Provider 原生记录（`~/.claude/projects`、Codex thread）不动。

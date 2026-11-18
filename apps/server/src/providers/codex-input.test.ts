@@ -1,4 +1,6 @@
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
+import childProcess from 'node:child_process';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +15,6 @@ import { createAttachmentStore } from '../store/attachments';
 // 真实捕获的 async agentMessage 形状；验证答案运行中 steer 进当前轮、空闲时新开一轮，且不重复发送。
 test('async agent questions become cards and answers reach both active and idle turns exactly once', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mindeck-input-'));
-  const previousPath = process.env.PATH;
   writeFileSync(join(dir, 'codex'), `#!/usr/bin/env node
 const { createInterface } = require('node:readline');
 const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
@@ -47,7 +48,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (m.method === 'turn/interrupt') { send({ id: m.id, result: {} }); complete(); }
 });
 `, { mode: 0o755 });
-  process.env.PATH = `${dir}:${previousPath}`;
+  const spawn = childProcess.spawn;
+  const mockedSpawn = mock.method(childProcess, 'spawn', (command: string, args: readonly string[], options: childProcess.SpawnOptions) => {
+    assert.equal(command, process.execPath);
+    assert.deepEqual(args, [createRequire(import.meta.url).resolve('@openai/codex/bin/codex.js'), 'app-server', '--enable', 'default_mode_request_user_input']);
+    return spawn(process.execPath, [join(dir, 'codex')], options);
+  });
+  syncBuiltinESMExports();
   const store = openStore(':memory:');
   const hub = createHub(store, createAttachmentStore(store, join(dir, 'uploads')), (id) => mindeckMcpFor('http://127.0.0.1:0/mcp', id), createPush(store));
   const until = async (check: () => boolean) => {
@@ -83,8 +90,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     assert.throws(() => hub.resolvePending(question.id, answer), /Already handled/);
   } finally {
     hub.close();
-    if (previousPath === undefined) delete process.env.PATH;
-    else process.env.PATH = previousPath;
+    mockedSpawn.mock.restore();
+    syncBuiltinESMExports();
     rmSync(dir, { recursive: true, force: true });
   }
 });

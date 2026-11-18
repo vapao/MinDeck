@@ -1,4 +1,6 @@
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
+import childProcess from 'node:child_process';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,7 +10,6 @@ import { shutdownCodex, startCodexSession } from './codex';
 
 test('Codex honors the selected model on start and resume, and refuses a different model', { timeout: 10_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mindeck-model-'));
-  const previousPath = process.env.PATH;
   writeFileSync(join(dir, 'codex'), String.raw`#!/usr/bin/env node
 const { createInterface } = require('node:readline');
 const { appendFileSync } = require('node:fs');
@@ -31,7 +32,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
 });
 `, { mode: 0o755 });
-  process.env.PATH = `${dir}:${previousPath}`;
+  const spawn = childProcess.spawn;
+  const mockedSpawn = mock.method(childProcess, 'spawn', (command: string, args: readonly string[], options: childProcess.SpawnOptions) => {
+    assert.equal(command, process.execPath);
+    assert.deepEqual(args, [createRequire(import.meta.url).resolve('@openai/codex/bin/codex.js'), 'app-server', '--enable', 'default_mode_request_user_input']);
+    return spawn(process.execPath, [join(dir, 'codex')], options);
+  });
+  syncBuiltinESMExports();
   try {
     for (const options of [
       { model: 'gpt-6-astra' },
@@ -74,8 +81,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     assert.equal(requests.at(-1).method, 'thread/resume');
   } finally {
     shutdownCodex();
-    if (previousPath === undefined) delete process.env.PATH;
-    else process.env.PATH = previousPath;
+    mockedSpawn.mock.restore();
+    syncBuiltinESMExports();
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -147,6 +147,20 @@ export function openStore(path: string) {
       WHERE key = 'defaults' AND json_extract(value, '$.titles.provider') = 'claude' AND json_extract(value, '$.titles.model') = ?`).run(model!, alias!);
   }
 
+  // 移除旧模型选项后，默认设置和定时任务必须同步迁移，否则下一次创建会话会被模型校验拒绝。
+  // 历史会话保留原模型，避免恢复上下文时自动换代。
+  for (const [oldModel, model] of [['gpt-6-astra', 'gpt-6.2-astra'], ['gpt-6-sol', 'gpt-6.2-sol'], ['gpt-6.1-sol', 'gpt-6.2-sol']]) {
+    db.prepare(`UPDATE settings SET value = json_set(value, '$.codex.model', ?)
+      WHERE key = 'defaults' AND json_extract(value, '$.codex.model') = ?`).run(model!, oldModel!);
+    for (const section of ['titles', 'steward']) {
+      db.prepare(`UPDATE settings SET value = json_set(value, '$.${section}.model', ?)
+        WHERE key = 'defaults' AND json_extract(value, '$.${section}.provider') = 'codex'
+        AND json_extract(value, '$.${section}.model') = ?`).run(model!, oldModel!);
+    }
+    db.prepare(`UPDATE schedules SET config = json_set(config, '$.model', ?)
+      WHERE json_extract(config, '$.provider') = 'codex' AND json_extract(config, '$.model') = ?`).run(model!, oldModel!);
+  }
+
   const insertSession = db.prepare(
     `INSERT INTO sessions (id, provider, cwd, provider_session_id, status, model, effort, permission_mode, parent_id, schedule_id, steward, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

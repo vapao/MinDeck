@@ -16,3 +16,5 @@ minimumReleaseAgeExclude:
   - '@anthropic-ai/claude-agent-sdk-linux-x64-musl@0.3.280 || 0.3.284'
   - '@anthropic-ai/claude-agent-sdk-win32-arm64@0.3.280 || 0.3.284'
   - '@anthropic-ai/claude-agent-sdk-win32-x64@0.3.280 || 0.3.284'
+  # 本次 GPT-6.2 升级固定到已验证的 Codex 版本。
+  - '@openai/codex@0.169.1-darwin-arm64 || 0.169.1-darwin-x64 || 0.169.1-linux-arm64 || 0.169.1-linux-x64 || 0.169.1-win32-arm64 || 0.169.1'

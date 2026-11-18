@@ -63,12 +63,61 @@ test('legacy Codex efforts migrate without changing other session data', () => {
         assert.equal(store.getSession('a')?.updatedAt, 'before');
         assert.equal(store.getSession('a')?.model, 'gpt-6-sol');
         assert.deepEqual(store.getSettings(), {
-          codex: { model: 'gpt-6-sol', effort: 'xhigh', permissionMode: 'approval' },
+          codex: { model: 'gpt-6.2-sol', effort: 'xhigh', permissionMode: 'approval' },
           claude: { effort: 'high' },
         });
       } finally {
         store.close();
       }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('retired Codex models migrate settings and schedules without changing history or other providers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mindeck-model-migration-'));
+  const path = join(dir, 'hub.sqlite');
+  try {
+    openStore(path).close();
+    const db = new DatabaseSync(path);
+    try {
+      for (const [oldModel, expected] of [
+        ['gpt-6-astra', 'gpt-6.2-astra'], ['gpt-6-sol', 'gpt-6.2-sol'], ['gpt-6.1-sol', 'gpt-6.2-sol'],
+        ['gpt-6-luna', 'gpt-6-luna'], ['gpt-6.2-sol', 'gpt-6.2-sol'], ['', ''],
+      ]) {
+        for (const provider of ['codex', 'claude']) {
+          const defaults = {
+            codex: { model: oldModel, effort: 'high', permissionMode: 'approval' },
+            claude: { model: oldModel, effort: 'high', permissionMode: 'approval' },
+            titles: { provider, model: oldModel, enabled: true },
+            steward: { provider, model: oldModel, effort: 'high', briefTime: '09:00' },
+          };
+          const config = { provider, model: oldModel, effort: 'high', permissionMode: 'approval', prompt: 'unchanged', enabled: true };
+          db.prepare(`INSERT OR REPLACE INTO settings VALUES ('defaults', ?)`).run(JSON.stringify(defaults));
+          db.prepare(`INSERT OR REPLACE INTO schedules (id, config, next_run_at, last_run_at, last_error, created_at)
+            VALUES ('s', ?, 'next', 'last', 'unchanged', 'before')`).run(JSON.stringify(config));
+          db.prepare(`INSERT OR REPLACE INTO sessions (id, provider, cwd, status, model, effort, created_at, updated_at)
+            VALUES ('s', ?, '/tmp', 'idle', ?, 'high', 'before', 'before')`).run(provider, oldModel!);
+          const sessionBefore = db.prepare(`SELECT * FROM sessions WHERE id = 's'`).get();
+          const scheduleBefore = db.prepare(`SELECT * FROM schedules WHERE id = 's'`).get();
+          for (let i = 0; i < 2; i++) {
+            openStore(path).close();
+            assert.deepEqual(JSON.parse(db.prepare(`SELECT value FROM settings WHERE key = 'defaults'`).get()!.value as string), {
+              ...defaults,
+              codex: { ...defaults.codex, model: expected },
+              titles: { ...defaults.titles, model: provider === 'codex' ? expected : oldModel },
+              steward: { ...defaults.steward, model: provider === 'codex' ? expected : oldModel },
+            });
+            const schedule = db.prepare(`SELECT * FROM schedules WHERE id = 's'`).get()!;
+            assert.deepEqual(JSON.parse(schedule.config as string), { ...config, model: provider === 'codex' ? expected : oldModel });
+            assert.deepEqual({ ...schedule, config: scheduleBefore!.config }, { ...scheduleBefore });
+            assert.deepEqual(db.prepare(`SELECT * FROM sessions WHERE id = 's'`).get(), sessionBefore);
+          }
+        }
+      }
+    } finally {
+      db.close();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
