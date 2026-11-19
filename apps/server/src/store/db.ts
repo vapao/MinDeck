@@ -303,10 +303,10 @@ export function openStore(path: string) {
     startedAt: (r.started_at as string | null) ?? null,
     createdAt: r.created_at as string,
   });
-  const scheduleConfig = ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, enabled }: ScheduleConfig): ScheduleConfig =>
-    ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, enabled });
+  const scheduleConfig = ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, enabled, allowChildSessions = false }: ScheduleConfig) =>
+    ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, enabled, allowChildSessions });
   const rowToSchedule = (r: Record<string, unknown>): Schedule => ({
-    ...(JSON.parse(r.config as string) as ScheduleConfig),
+    ...scheduleConfig(JSON.parse(r.config as string) as ScheduleConfig),
     id: r.id as string,
     nextRunAt: (r.next_run_at as string | null) ?? null,
     lastRunAt: (r.last_run_at as string | null) ?? null,

@@ -252,6 +252,17 @@
   }
 }
 /* 编辑弹窗 */
+.childSessions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+.childSessions input {
+  accent-color: var(--accent);
+}
 .hint {
   font-size: 12px;
   color: var(--text-4);

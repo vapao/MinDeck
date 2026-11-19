@@ -101,6 +101,7 @@ export function SchedulesPage() {
                   <code>{s.provider}{s.model ? ` · ${formatModel(s.provider, s.model)}` : ''}</code>
                   <span>{describe(s)}</span>
                   <span>{s.permissionMode}</span>
+                  {s.allowChildSessions && <span>Child sessions auto-approved</span>}
                 </div>
                 <div className={own.meta}>
                   <code>{s.enabled && s.nextRunAt ? `Next ${formatDateTime(s.nextRunAt)}` : 'Off'}</code>
@@ -152,7 +153,7 @@ export function SchedulesPage() {
   )
 }
 
-const config = ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, enabled }: ScheduleConfig): ScheduleConfig =>
+const config = ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, enabled }: Schedule): ScheduleConfig =>
   ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, enabled })
 
 // 一次性默认明天 9 点，周期默认 09:00
@@ -169,8 +170,8 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
   }, [])
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
-  const [draft, setDraft] = useState<Omit<ScheduleConfig, 'model' | 'effort'> & { model?: string; effort?: string }>(() => schedule ? config(schedule) : {
-    name: '', provider: 'claude', workspaceId: '', permissionMode: 'approval', prompt: '', kind: 'weekdays', time: '09:00', enabled: true,
+  const [draft, setDraft] = useState<Omit<ScheduleConfig, 'model' | 'effort'> & { model?: string; effort?: string }>(() => schedule ? { ...config(schedule), allowChildSessions: schedule.allowChildSessions } : {
+    name: '', provider: 'claude', workspaceId: '', permissionMode: 'approval', prompt: '', kind: 'weekdays', time: '09:00', enabled: true, allowChildSessions: false,
   })
   // 新建时模型 / 思考等级跟设置走，和新建会话一样；保存的是具体值
   const defaults = settings.data?.[draft.provider]
@@ -235,6 +236,10 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
             {draft.permissionMode === 'approval' && <div className={own.hint}>Runs unattended: it waits for you at the first approval.</div>}
             {draft.permissionMode === 'bypass' && <div className={form.error}>Runs any command without approval, with nobody watching. Use at your own risk.</div>}
           </div>
+          <label className={own.childSessions}>
+            <input type="checkbox" checked={draft.allowChildSessions} onChange={(e) => set({ allowChildSessions: e.target.checked })} />
+            Auto-approve child sessions for future runs
+          </label>
           <label className={form.field}>
             <span>Prompt</span>
             <textarea className={`${styles.input} ${own.prompt}`} value={draft.prompt} rows={5} onChange={(e) => set({ prompt: e.target.value })} />
@@ -260,7 +265,14 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
                 }))
               )
                 return
-              save.mutate({ ...draft, workspaceId, model, effort, name: draft.name.trim() })
+              if (draft.allowChildSessions && !schedule?.allowChildSessions && !(await dialog.confirm({
+                title: 'Auto-approve child sessions for this task?',
+                message: 'Each future run can start MinDeck sessions without asking and receive unlimited automatic result callbacks. Child sessions use the permission mode in Settings and need approval to start sessions of their own.',
+                ok: 'Auto-approve',
+              }))) return
+              save.mutate({ ...draft, workspaceId, model, effort, name: draft.name.trim(),
+                allowChildSessions: draft.allowChildSessions === schedule?.allowChildSessions ? undefined : draft.allowChildSessions,
+              })
             }}
           >
             {schedule ? 'Save' : 'Create'}

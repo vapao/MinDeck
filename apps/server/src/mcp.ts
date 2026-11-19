@@ -380,14 +380,14 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     },
   }, async ({ name, provider, prompt, kind, time, workspace, model, effort }) => {
     const resolved = hub.resolveSessionConfig(provider, { model, effort });
-    const config: ScheduleConfig = { name, provider, workspaceId: project(workspace).id, model: resolved.model ?? '', effort: resolved.effort ?? '', permissionMode: resolved.permissionMode, prompt, kind, time, enabled: true };
+    const config: ScheduleConfig = { name, provider, workspaceId: project(workspace).id, model: resolved.model ?? '', effort: resolved.effort ?? '', permissionMode: resolved.permissionMode, prompt, kind, time, enabled: true, allowChildSessions: false };
     scheduler.validate(config);
     await approve('MinDeck: create scheduled task', scheduleView(config), 'Create a scheduled task that runs unattended with the permission mode shown');
     return json(scheduleView(scheduler.create(config)));
   });
 
   tool('update_schedule', {
-    description: 'Update only the supplied fields of a scheduled task. The user must approve in MinDeck. Changing provider resets model and effort to that provider\'s MinDeck settings unless supplied. Permission mode cannot be changed here.',
+    description: 'Update only the supplied fields of a scheduled task. The user must approve in MinDeck. Changing provider resets model and effort to that provider\'s MinDeck settings unless supplied. Permission mode and automatic child session approval can only be changed in Automations.',
     inputSchema: {
       id: z.string(),
       name: z.string().min(1).optional(),
@@ -411,7 +411,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       prompt: rest.prompt ?? current.prompt, kind: rest.kind ?? current.kind, time: rest.time ?? current.time, enabled: rest.enabled ?? current.enabled,
     };
     scheduler.validate(config);
-    await approve('MinDeck: update scheduled task', scheduleView(config), `Update scheduled task "${current.name}"`);
+    await approve('MinDeck: update scheduled task', scheduleView({ ...config, allowChildSessions: current.allowChildSessions }), `Update scheduled task "${current.name}"`);
     return json(scheduleView(scheduler.update(id, config)));
   });
 

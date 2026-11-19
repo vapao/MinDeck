@@ -53,6 +53,7 @@ export function createScheduler(store: Store, hub: Hub, now = () => new Date(), 
     // 先占住标题：每次执行都是同一句 prompt，AI 标题分不出是哪天的
     store.setSessionTitle(session.id, `${s.name} · ${localDate(now())}`);
     try {
+      if (s.allowChildSessions) hub.setSpawnGranted(session.id, true);
       hub.sendMessage(session.id, s.prompt, []);
     } catch (error) {
       if (hub.lastSeq(session.id) === 0) hub.deleteSession(session.id);
@@ -91,13 +92,13 @@ export function createScheduler(store: Store, hub: Hub, now = () => new Date(), 
     list: () => store.listSchedules(),
     validate: (config: ScheduleConfig) => void validate(config),
     create(config: ScheduleConfig): Schedule {
-      const schedule: Schedule = { ...config, id: randomUUID(), nextRunAt: validate(config), lastRunAt: null, lastSessionId: null, lastError: null, createdAt: now().toISOString() };
+      const schedule: Schedule = { ...config, allowChildSessions: config.allowChildSessions ?? false, id: randomUUID(), nextRunAt: validate(config), lastRunAt: null, lastSessionId: null, lastError: null, createdAt: now().toISOString() };
       store.createSchedule(schedule);
       return get(schedule.id);
     },
     update(id: string, config: ScheduleConfig): Schedule {
-      get(id);
-      store.updateSchedule(id, config, validate(config));
+      const current = get(id);
+      store.updateSchedule(id, { ...config, allowChildSessions: config.allowChildSessions ?? current.allowChildSessions }, validate(config));
       return get(id);
     },
     remove(id: string) {

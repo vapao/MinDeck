@@ -172,7 +172,7 @@ app.get<{ Params: { id: string }; Querystring: { cursor?: string } }>('/api/serv
 
 const scheduleBody = { schema: { body: { type: 'object', additionalProperties: false, required: ['name', 'provider', 'workspaceId', 'model', 'effort', 'permissionMode', 'prompt', 'kind', 'time', 'enabled'], properties: {
   name: { type: 'string' }, provider: { enum: ['claude', 'codex', 'deepseek'] }, workspaceId: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' },
-  permissionMode: { type: 'string' }, prompt: { type: 'string' }, kind: { enum: ['once', 'daily', 'weekdays'] }, time: { type: 'string' }, enabled: { type: 'boolean' },
+  permissionMode: { type: 'string' }, prompt: { type: 'string' }, kind: { enum: ['once', 'daily', 'weekdays'] }, time: { type: 'string' }, enabled: { type: 'boolean' }, allowChildSessions: { type: 'boolean' },
 } } } };
 app.get('/api/schedules', () => scheduler.list());
 app.post<{ Body: ScheduleConfig }>('/api/schedules', scheduleBody, (req, reply) => reply.code(201).send(scheduler.create(req.body)));

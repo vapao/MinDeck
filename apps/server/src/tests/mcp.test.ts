@@ -180,6 +180,51 @@ test('create_session needs approval and leaves no empty session', async () => {
   }
 });
 
+test('scheduled runs can delegate only when granted and children need their own grant', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mindeck-scheduled-spawn-'));
+  const store = openStore(':memory:');
+  const hub = createHub(store, createAttachmentStore(store, join(dir, 'uploads')), (id) => mindeckMcpFor('http://127.0.0.1:0/mcp', id), createPush(store));
+  const client = new Client({ name: 'test', version: '0' });
+  let now = new Date(2026, 10, 2, 7);
+  const scheduler = createScheduler(store, hub, () => now);
+  try {
+    store.createWorkspace({ id: 'w', path: dir, alias: 'test', createdAt: now.toISOString() });
+    const grantsAtDispatch = new Map<string, boolean>();
+    t.mock.method(hub, 'sendMessage', (id: string) => grantsAtDispatch.set(id, hub.canSpawn(id)));
+    const config = { name: 'Daily ops', provider: 'codex', workspaceId: 'w', model: '', effort: '', permissionMode: 'bypass', prompt: 'Delegate', kind: 'daily', time: '08:00', enabled: true } as const;
+    const { id } = scheduler.create(config);
+    assert.equal(grantsAtDispatch.get(scheduler.runNow(id)), false);
+    scheduler.update(id, { ...config, allowChildSessions: true });
+    scheduler.update(id, { ...config, name: 'Renamed' });
+    now = new Date(2026, 10, 2, 8);
+    scheduler.tick();
+    const parent = store.getSchedule(id)!.lastSessionId!;
+    assert.equal(grantsAtDispatch.get(parent), true);
+
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await createMcpServer(hub, store, createServices(store, join(dir, 'logs')), scheduler, parent, new AbortController().signal).connect(serverSide);
+    await client.connect(clientSide);
+    for (const prompt of ['Inspect services', 'Find leads', 'Check forums']) {
+      const result = await client.callTool({ name: 'create_session', arguments: { provider: 'claude', prompt } });
+      assert.equal(result.isError, undefined);
+      const { sessionId } = JSON.parse((result.content as Array<{ text: string }>)[0].text);
+      assert.equal(hub.getSession(sessionId).parentId, parent);
+      assert.equal(grantsAtDispatch.get(sessionId), false);
+      assert.equal(hub.getSession(sessionId).permissionMode, hub.settings().claude.permissionMode);
+    }
+
+    assert.equal(grantsAtDispatch.get(scheduler.runNow(id)), true);
+    scheduler.update(id, { ...config, allowChildSessions: false });
+    assert.equal(grantsAtDispatch.get(scheduler.runNow(id)), false);
+    assert.equal(hub.canSpawn(parent), true);
+  } finally {
+    await client.close();
+    hub.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // 规则：move_session 不能让隶属关系成环（挂到自己或后代下），否则侧栏展开和连子树删除会死循环。
 test('move_session rejects cycles', () => {
   const dir = mkdtempSync(join(tmpdir(), 'mindeck-mcp-'));

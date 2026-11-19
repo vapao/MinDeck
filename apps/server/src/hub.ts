@@ -708,7 +708,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       pendingCompacts.set(sessionId, { instructions, continueWith });
     },
 
-    /** 派生授权：之后 create_session 免审批，用于用户离开时让监督会话自主派活。来源是顶栏开关或派生审批卡上的"本会话允许" */
+    /** 派生授权：之后 create_session 免审批，用于用户离开时让监督会话自主派活。来源是顶栏开关、派生审批卡上的"本会话允许"或定时任务预授权 */
     setSpawnGranted(sessionId: string, granted: boolean): Session {
       getSession(sessionId);
       store.setSpawnGranted(sessionId, granted);
