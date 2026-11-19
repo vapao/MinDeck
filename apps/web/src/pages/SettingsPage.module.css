@@ -105,6 +105,13 @@
   font-size: 12px;
 }
 
+.instructions {
+  height: auto;
+  padding: 6px 9px;
+  resize: vertical;
+  font-family: inherit;
+}
+
 .installCommand {
   width: 100%;
   min-height: 72px;

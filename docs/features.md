@@ -28,6 +28,8 @@
 
 `workspaces` 表 + 目录浏览（限家目录内，弹窗内选）添加、别名、移除，源码运行首次启动种入本仓库；安装版初始为空，由用户添加项目（见 `installer.md`）。添加成功直接弹出新建会话并选中该项目；项目行可新建会话，桌面另有 Finder / iTerm2。新建会话是全局弹窗（不占路由）：项目页、侧栏分组头 hover 的 `+`、侧栏 New session（带上当前会话的项目）都可打开并预选项目，没带时用上次新建所选；项目选择框可按别名 / 路径搜索。设置页：各 Provider 默认模型与 effort，创建会话时传给 Provider，靠 init 回包校验。
 
+Settings → Codex 的 Custom instructions 默认为空。手动新建 Codex 会话时保存当时的指令，首次发送和恢复会话时用同一份；清空保存可对之后新建的会话关闭。自动化、管家、Agent 派生和内置工作流使用各自的指令。
+
 Codex 模型目录手工维护。2026-11-18 升至依赖 `0.169.1`，新增 `gpt-6.2-astra` / `gpt-6.2-sol`，两者均提供 low / medium / high / xhigh / max / ultra；可选模型仅保留 6.2 Astra / 6.2 Sol / 6 Luna；启动时把默认设置、AI 标题、管家和定时任务中的 Codex 旧 Astra / Sol 分别迁移为 6.2 Astra / Sol（含 6.1 Sol），保留原思考等级与权限，已有会话保存的模型不迁移。已通过真实 Provider 验证两个 6.2 模型的流式回复、重启 app-server 后恢复上下文、shell 审批与执行；档位来自该版本 `model/list`，未逐档进行真实调用。
 
 ## 切片 9：删除会话

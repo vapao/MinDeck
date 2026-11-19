@@ -61,7 +61,9 @@ export type TitleSettings = { enabled: boolean; provider: ProviderId; model: str
 /** 管家用的 Provider / 模型 / 思考等级；model / effort 空字符串 = Provider 默认。改了之后下一条消息起换新会话 */
 /** briefTime：工作日自动简报的时间，HH:mm，主机本地时间 */
 export type StewardSettings = { provider: ProviderId; model: string; effort: string; briefTime: string };
-export type Settings = Record<'claude' | 'codex', ProviderDefaults> & {
+export type Settings = {
+  claude: ProviderDefaults;
+  codex: ProviderDefaults & { customInstructions: string };
   titles: TitleSettings;
   steward: StewardSettings;
   reviewer: { provider: ProviderId };
@@ -464,7 +466,8 @@ export type StewardMessageResponse = SendMessageResponse & { sessionId: string }
 
 /** GET / PUT /api/settings */
 export type SettingsResponse = Settings;
-export type UpdateSettingsBody = Omit<Settings, 'deepseek' | 'steward' | 'reviewer'> & {
+export type UpdateSettingsBody = Omit<Settings, 'codex' | 'deepseek' | 'steward' | 'reviewer'> & {
+  codex: ProviderDefaults & { customInstructions?: string };
   steward?: StewardSettings;
   reviewer?: Settings['reviewer'];
   /** apiKey 省略保留原值；空字符串清除。普通设置响应不含密钥。 */

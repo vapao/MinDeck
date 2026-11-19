@@ -41,8 +41,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   syncBuiltinESMExports();
   try {
     for (const options of [
-      { model: 'gpt-6-astra' },
-      { model: 'gpt-6-astra', resume: 'existing-thread' },
+      { model: 'gpt-6-astra', developerInstructions: 'Use plain English.' },
+      { model: 'gpt-6-astra', resume: 'existing-thread', developerInstructions: 'Use plain English.' },
       {},
       { model: 'gpt-6-astra', resume: 'reject-model' },
     ]) {
@@ -78,6 +78,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     }
     const requests = readFileSync(join(dir, 'requests.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.deepEqual(requests.filter((r) => r.method === 'turn/start').map((r) => r.params.model), ['gpt-6-astra', 'gpt-6-astra', undefined]);
+    const opened = requests.filter((r) => r.method === 'thread/start' || r.method === 'thread/resume');
+    assert.deepEqual(opened.map((r) => r.params.developerInstructions), ['Use plain English.', 'Use plain English.', undefined, undefined]);
     assert.equal(requests.at(-1).method, 'thread/resume');
   } finally {
     shutdownCodex();

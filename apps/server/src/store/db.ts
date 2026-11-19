@@ -126,7 +126,7 @@ export function openStore(path: string) {
   `);
   // 旧库没有就补上（SQLite 没有 ADD COLUMN IF NOT EXISTS）：model / effort 是切片 8 加的，permission_mode 是权限模式那次加的，archived_at 是切片 12 加的，parent_id 是派生会话隶属关系那次加的，spawn_granted_at 是派生授权持久化那次加的，schedule_id 是 Automations 运行记录那次加的，review_* 是没收尾判断那次加的（review_summary 是补会话概况那次），forked_* 是分叉来源那次加的，steward 是管家那次加的
   const sessionCols = new Set((db.prepare(`PRAGMA table_info(sessions)`).all() as { name: string }[]).map((c) => c.name));
-  for (const col of ['model', 'effort', 'permission_mode', 'archived_at', 'title', 'parent_id', 'spawn_granted_at', 'schedule_id', 'review_for', 'review_state', 'review_next', 'review_summary', 'forked_from_id']) if (!sessionCols.has(col)) db.exec(`ALTER TABLE sessions ADD COLUMN ${col} TEXT`);
+  for (const col of ['model', 'effort', 'permission_mode', 'archived_at', 'title', 'parent_id', 'spawn_granted_at', 'schedule_id', 'review_for', 'review_state', 'review_next', 'review_summary', 'forked_from_id', 'codex_instructions']) if (!sessionCols.has(col)) db.exec(`ALTER TABLE sessions ADD COLUMN ${col} TEXT`);
   if (!sessionCols.has('forked_at_seq')) db.exec('ALTER TABLE sessions ADD COLUMN forked_at_seq INTEGER');
   if (!sessionCols.has('steward')) db.exec('ALTER TABLE sessions ADD COLUMN steward INTEGER');
   if (!(db.prepare(`PRAGMA table_info(secrets)`).all() as { name: string }[]).some((c) => c.name === 'username')) db.exec('ALTER TABLE secrets ADD COLUMN username TEXT');
@@ -162,8 +162,8 @@ export function openStore(path: string) {
   }
 
   const insertSession = db.prepare(
-    `INSERT INTO sessions (id, provider, cwd, provider_session_id, status, model, effort, permission_mode, parent_id, schedule_id, steward, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO sessions (id, provider, cwd, provider_session_id, status, model, effort, permission_mode, parent_id, schedule_id, steward, codex_instructions, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   // AI 标题独立保存；旧会话和生成失败时仍展示原来的首条消息。
   const sessionColumns = `sessions.*, (
@@ -324,11 +324,14 @@ export function openStore(path: string) {
     }) as AgentEvent;
 
   return {
-    createSession(session: Session) {
+    createSession(session: Session, codexInstructions: string | null = null) {
       insertSession.run(
         session.id, session.provider, session.cwd, session.providerSessionId,
-        session.status, session.model, session.effort, session.permissionMode, session.parentId, session.scheduleId ?? null, session.steward ? 1 : null, session.createdAt, session.updatedAt,
+        session.status, session.model, session.effort, session.permissionMode, session.parentId, session.scheduleId ?? null, session.steward ? 1 : null, codexInstructions, session.createdAt, session.updatedAt,
       );
+    },
+    getCodexInstructions(id: string): string | null {
+      return db.prepare('SELECT codex_instructions FROM sessions WHERE id = ?').get(id)!.codex_instructions as string | null;
     },
     getSession(id: string): Session | undefined {
       const row = selectSession.get(id);
@@ -348,12 +351,12 @@ export function openStore(path: string) {
       }
     },
     /** 分叉：新会话、复制过来的事件（seq 从 1 重排，保留原时间）和附件行在一个事务里写入 */
-    copySession(session: Session, events: (ProviderEvent & { createdAt: string })[], attachments: Attachment[]) {
+    copySession(session: Session, events: (ProviderEvent & { createdAt: string })[], attachments: Attachment[], codexInstructions: string | null = null) {
       db.exec('BEGIN');
       try {
         insertSession.run(
           session.id, session.provider, session.cwd, session.providerSessionId,
-          session.status, session.model, session.effort, session.permissionMode, session.parentId, session.scheduleId ?? null, session.steward ? 1 : null, session.createdAt, session.updatedAt,
+          session.status, session.model, session.effort, session.permissionMode, session.parentId, session.scheduleId ?? null, session.steward ? 1 : null, codexInstructions, session.createdAt, session.updatedAt,
         );
         if (session.title) db.prepare('UPDATE sessions SET title = ? WHERE id = ?').run(session.title, session.id);
         if (session.forkedFrom) db.prepare('UPDATE sessions SET forked_from_id = ?, forked_at_seq = ? WHERE id = ?').run(session.forkedFrom.id, session.forkedFrom.seq, session.id);

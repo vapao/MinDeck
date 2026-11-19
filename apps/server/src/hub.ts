@@ -183,7 +183,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     if (!parents.size) watchers.delete(childId);
   }
 
-  const emptyDefaults: Settings = { reviewer: { provider: 'codex' }, titles: { enabled: false, provider: 'claude', model: 'claude-haiku-4-5' }, steward: { provider: 'codex', model: '', effort: '', briefTime: '08:00' }, claude: { model: '', effort: '', permissionMode: 'approval' }, codex: { model: '', effort: '', permissionMode: 'approval' }, deepseek: { model: 'deepseek-flash', effort: '', permissionMode: 'approval', baseUrl: 'https://api.deepseek.com/anthropic', apiKeyConfigured: false } };
+  const emptyDefaults: Settings = { reviewer: { provider: 'codex' }, titles: { enabled: false, provider: 'claude', model: 'claude-haiku-4-5' }, steward: { provider: 'codex', model: '', effort: '', briefTime: '08:00' }, claude: { model: '', effort: '', permissionMode: 'approval' }, codex: { model: '', effort: '', permissionMode: 'approval', customInstructions: '' }, deepseek: { model: 'deepseek-flash', effort: '', permissionMode: 'approval', baseUrl: 'https://api.deepseek.com/anthropic', apiKeyConfigured: false } };
   function settings(): Settings {
     const stored = store.getSettings();
     // 补 permissionMode 这种后加的字段：旧库存的 JSON 里没有，兜底成安全默认值，不然老装置升级后直接 undefined
@@ -279,6 +279,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     if (deepseek && !deepseek.apiKey) throw new HubError(400, '请先在设置中配置 DeepSeek API Key');
     const provider = providers[session.provider]({
       deepseek,
+      developerInstructions: session.provider === 'codex' ? store.getCodexInstructions(session.id) ?? undefined : undefined,
       cwd: session.cwd,
       resume: session.providerSessionId ?? undefined,
       model: session.model ?? undefined,
@@ -492,7 +493,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       const { model, effort, permissionMode } = resolveSessionConfig(provider, override.steward ? { ...override, permissionMode: 'approval' } : override);
       const now = new Date().toISOString();
       const session: Session = { id: randomUUID(), provider, cwd, providerSessionId: null, status: 'idle', title: null, model, effort, permissionMode, archivedAt: null, parentId: override.parentId ?? null, scheduleId: override.scheduleId ?? null, steward: !!override.steward, createdAt: now, updatedAt: now };
-      store.createSession(session);
+      const manualCodex = provider === 'codex' && !override.parentId && !override.scheduleId && !override.steward;
+      store.createSession(session, manualCodex ? settings().codex.customInstructions || null : null);
       return session;
     },
 
@@ -521,7 +523,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new HubError(400, 'DeepSeek API 地址必须是无凭据、查询参数或片段的 HTTP(S) URL');
       const { apiKey, ...deepseek } = next.deepseek;
       if (apiKey !== undefined) store.setDeepseekApiKey(apiKey.trim());
-      store.setSettings({ titles, reviewer, steward: { provider: steward.provider, model: stewardConfig.model ?? '', effort: stewardConfig.effort ?? '', briefTime: steward.briefTime }, claude: next.claude, codex: next.codex, deepseek: { ...deepseek, baseUrl, model: deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() } });
+      const codex = { ...next.codex, customInstructions: next.codex.customInstructions?.trim() ?? settings().codex.customInstructions };
+      store.setSettings({ titles, reviewer, steward: { provider: steward.provider, model: stewardConfig.model ?? '', effort: stewardConfig.effort ?? '', briefTime: steward.briefTime }, claude: next.claude, codex, deepseek: { ...deepseek, baseUrl, model: deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() } });
     },
 
     getSession: (id: string) => withBackground(getSession(id)),
@@ -621,7 +624,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       for (const e of kept) {
         if ((e.type === 'approval.requested' || e.type === 'user_input.requested') && !resolved.has(e.payload.request.id)) copied.push({ ...resolvedEvent(e.payload.request, null), createdAt: now });
       }
-      store.copySession(session, copied, copied.flatMap((e) => (e.type === 'message.user' ? e.payload.attachments : [])));
+      store.copySession(session, copied, copied.flatMap((e) => (e.type === 'message.user' ? e.payload.attachments : [])), store.getCodexInstructions(source.id));
       return getSession(session.id);
     },
 

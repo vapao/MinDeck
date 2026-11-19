@@ -62,7 +62,7 @@ export function shutdownCodex() {
   shared?.rpc.kill();
 }
 
-export function startCodexSession({ cwd, resume, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
+export function startCodexSession({ cwd, resume, developerInstructions, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
   const { rpc, ready, threads } = appServer();
   const { normalize } = createNormalizer();
   let threadId: string | null = null;
@@ -167,6 +167,7 @@ export function startCodexSession({ cwd, resume, model, effort, permissionMode, 
     approvalPolicy: (bypass ? 'never' : 'on-request') as 'never' | 'on-request',
     sandbox: (bypass ? 'danger-full-access' : 'workspace-write') as 'danger-full-access' | 'workspace-write',
     approvalsReviewer: 'user' as const,
+    developerInstructions,
     config: {
       'mcp_servers.mindeck': {
         url: mindeckMcp.url,

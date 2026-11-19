@@ -183,6 +183,13 @@ export function SettingsPage() {
                   <Select ariaLabel={`${providerName[p]} permissions`} value={draft[p].permissionMode} onChange={(v) => patch(p, 'permissionMode', v)} options={[...permissionModeOptions]} />
                   {draft[p].permissionMode === 'bypass' && <div className={styles.error}>Runs any command without approval; any device that can reach this Hub can trigger it. Use at your own risk.</div>}
                 </div>
+                {p === 'codex' && <div className={`${styles.field} ${layout.field}`}>
+                  <label htmlFor="codex-instructions">Custom instructions</label>
+                  <textarea id="codex-instructions" className={`${styles.input} ${layout.instructions}`} rows={3}
+                    aria-describedby="codex-instructions-help" value={draft.codex.customInstructions}
+                    onChange={(e) => setDraft({ ...draft, codex: { ...draft.codex, customInstructions: e.target.value } })} />
+                  <small id="codex-instructions-help" className={layout.keyMeta}>Applies to Codex sessions you start manually. Leave blank to turn off.</small>
+                </div>}
                 {p === 'deepseek' && (testConnection.error || (testConnection.data && !serverDirty)) && <div className={layout.connectionInfo}>
                   {testConnection.error && <div className={styles.error}>{testConnection.error.message}</div>}
                   {testConnection.data && !serverDirty && <div className={styles.ok}>Connected: {testConnection.data.baseUrl} · {testConnection.data.model}</div>}
