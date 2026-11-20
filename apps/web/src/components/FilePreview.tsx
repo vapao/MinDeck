@@ -12,7 +12,7 @@ import { CodeDiff, CodeView } from './CodeView'
 import styles from './FilePreview.module.css'
 import modal from './Dialog.module.css'
 
-// discard 存在表示从 Changes 打开：默认显示 diff，底部提供丢弃改动；返回 true 表示已丢弃
+// 从 Changes 打开时传入 discard；返回 true 表示已丢弃。
 type Selected = { sessionId: string; path: string; line?: number; image?: { url: string; name: string }; discard?: (path: string) => Promise<boolean> }
 let state: { selected: Selected | null } = { selected: null }
 const listeners = new Set<() => void>()
@@ -146,7 +146,7 @@ function formatJson(text: string): string | null {
 }
 function Preview({ sessionId, path, line, image, discard, onDismiss, navigation }: Selected & { onDismiss?: () => void; navigation?: ImageNavigation }) {
   const ref = useRef<HTMLDialogElement>(null)
-  const [mode, setMode] = useState<'diff' | 'file'>(discard ? 'diff' : 'file')
+  const [selectedMode, setMode] = useState<'diff' | 'file'>()
   const [source, setSource] = useState(!!line)
   const [gallery, setGallery] = useState<{ images: NonNullable<Selected['image']>[]; index: number } | null>(null)
   // null = fit to the preview; otherwise a multiple of the image's natural size
@@ -190,6 +190,7 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
   const [saving, setSaving] = useState(false)
   const client = useQueryClient()
   const q = useQuery({ queryKey: ['output', sessionId, path], queryFn: () => api.outputFile(sessionId, path), staleTime: 0, retry: false, enabled: !image })
+  const mode = selectedMode ?? (discard && !q.isPending && (q.isError || q.data?.kind !== 'image') ? 'diff' : 'file')
   useEffect(() => { ref.current!.showModal() }, [])
   useEffect(() => {
     if (!copied) return
@@ -384,6 +385,7 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
     }, true)
   }
   const fullPath = file?.path ?? path
+  const discardButton = discard && <button className={modal.primary} data-danger onClick={async () => { if (await discard(path)) dismiss() }}>Discard changes</button>
   const body = <>
     <header className={modal.head}>
       <strong className={`${modal.title} ${styles.fileTitle}`}>{!image && <span className={styles.fileDir}>{fullPath.slice(0, fullPath.lastIndexOf('/') + 1)}</span>}{file?.name ?? fullPath.slice(fullPath.lastIndexOf('/') + 1)}</strong>
@@ -392,9 +394,9 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
         <span aria-live="polite">{navigation.index + 1} / {navigation.count}</span>
         <button className={`${modal.secondary} ${styles.viewButton}`} disabled={navigation.index === navigation.count - 1} onClick={() => navigation.step(1)} aria-label="Next image" title="Next image (→)"><ChevronRight size={16} /></button>
       </div>}
-      {discard && !dirty && <button className={`${modal.secondary} ${styles.viewButton}`} onClick={() => setMode(mode === 'diff' ? 'file' : 'diff')}>{mode === 'diff' ? 'File' : 'Diff'}</button>}
+      {discard && !q.isPending && !dirty && <button className={`${modal.secondary} ${styles.viewButton}`} onClick={() => setMode(mode === 'diff' ? 'file' : 'diff')}>{mode === 'diff' ? 'File' : 'Diff'}</button>}
       {mode === 'file' && (file?.kind === 'markdown' || html || json !== null) && !dirty && <button className={`${modal.secondary} ${styles.viewButton}`} onClick={() => setSource(!source)}>{source ? 'Preview' : 'Source'}</button>}
-      {file?.kind === 'image' && natural > 0 && <div className={styles.zoomControls}>
+      {mode === 'file' && file?.kind === 'image' && natural > 0 && !imageError && <div className={styles.zoomControls}>
         <button className={`${modal.secondary} ${styles.viewButton}`} onClick={() => zoomTo(currentScale() / 1.25)} aria-label="Zoom out">−</button>
         <button className={`${modal.secondary} ${styles.viewButton} ${styles.zoomValue}`} onClick={() => zoomTo(null)} title="Fit image">{scale === null ? 'Fit' : `${Math.round(scale * 100)}%`}</button>
         <button className={`${modal.secondary} ${styles.viewButton}`} onClick={() => zoomTo(currentScale() * 1.25)} aria-label="Zoom in">+</button>
@@ -405,7 +407,7 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
     {mode === 'diff' && <>
       <div className={styles.content}><DiffBody sessionId={sessionId} path={path} /></div>
       <footer className={`${modal.actions} ${styles.footer}`}>
-        <button className={modal.primary} data-danger onClick={() => { void discard!(path).then((done) => { if (done) dismiss() }) }}>Discard changes</button>
+        {discardButton}
       </footer>
     </>}
     {mode === 'file' && <><div className={`${styles.content} ${file?.kind === 'image' ? styles.imageContent : ''}`} onClick={(e) => { if (navigation && e.target === e.currentTarget) dismiss() }}>
@@ -432,6 +434,7 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
       <button className={modal.primary} onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
     </footer>}
     {file && !dirty && <footer className={`${modal.actions} ${styles.footer}`}>
+      {file.kind === 'image' && discardButton}
       {html && <a className={`${modal.secondary} ${styles.action}`} href={htmlUrl} target="_blank" rel="noreferrer">Open in new tab</a>}
       {file.content !== null && <button className={`${modal.secondary} ${styles.copyButton}`} onClick={() => { void navigator.clipboard.writeText(file.content!).then(() => setCopied(true)) }}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Copied' : 'Copy text'}</button>}
       {local && <a className={`${modal.primary} ${styles.action}`} onClick={(e) => { e.preventDefault(); dismiss(); openFinderPath(local) }} href={`mindeck-finder://reveal?path=${encodeURIComponent(local)}`}>Show in Finder</a>}
