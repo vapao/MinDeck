@@ -34,7 +34,7 @@ export function TurnRow({ reason, durationMs, at, reply, onHistory }: { reason: 
 
 export function TurnHistoryButton({ onClick }: { onClick: () => void }) {
   return (
-    <button type="button" className={styles.copy} onClick={onClick} title="Choose to fork after this turn or rewind to before it">
+    <button type="button" className={styles.copy} onClick={onClick} title="Fork or rewind to the end of this turn">
       <GitBranch size={12} /> Fork / Rewind
     </button>
   )

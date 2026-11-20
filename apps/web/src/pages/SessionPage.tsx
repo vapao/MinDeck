@@ -53,7 +53,6 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['sessions'] }),
   })
-  // 原地回退：服务端从这条消息之前复制出新会话，原消息文字预填进新会话输入框（图片不带）。
   // 原地回退 = 分叉后删掉原会话，顺序同「新开一轮」：先跳过去再删，删失败只提示
   const rewind = useMutation({
     mutationFn: async ({ seq, text }: { seq: number; text: string }) => {
@@ -295,36 +294,29 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
       </Fragment>
     )
   }
-  // 落款上的分叉：后面还有轮次就等于从下一条消息之前分叉，否则从末尾分叉；判断与 Rewind 一致
-  const forkPoint = (i: number): { beforeSeq?: number } | null => {
-    const next = items.slice(i + 1).find((it) => it.kind === 'user')
-    if (next) return next.forkable ? { beforeSeq: next.seq } : null
-    return (items[i] as Extract<StreamItem, { kind: 'turn' }>).forkable ? {} : null
-  }
   const historyAction = (it: Extract<StreamItem, { kind: 'turn' | 'error' }>) => {
-    if (running || fork.isPending || rewind.isPending) return undefined
-    const i = items.indexOf(it)
-    const point = it.kind === 'turn' ? forkPoint(i) : null
-    const previousEnd = items.slice(0, i).findLastIndex((item) => item.kind === 'turn' || item.kind === 'error')
-    const start = items.slice(previousEnd + 1, i).find((item) => item.kind === 'user')
-    const rewindMessage = start?.kind === 'user' && start.forkable ? start : undefined
-    if (!point && !rewindMessage) return undefined
+    if (running || fork.isPending || rewind.isPending || !it.forkable) return undefined
+    // 两个操作都保留本轮。接口的截断位置是下一轮的首条用户消息。
+    const next = items.slice(items.indexOf(it) + 1).find((item) => item.kind === 'user')
+    if (next && !next.forkable) return undefined
+    const canFork = it.kind === 'turn'
+    if (!canFork && !next) return undefined
     return async () => {
       const inPlace = await dialog.confirm({
         title: 'Fork or rewind?',
         message: [
-          point ? 'Fork: start a new session after this turn, with an empty input. This session is kept.' : 'Fork is unavailable at this point.',
-          rewindMessage ? 'Rewind: go back to before this turn’s first message and put it back in the input box. This session is deleted.' : 'Rewind is unavailable at this point.',
+          canFork ? 'Fork starts a new session after this turn and keeps the original session.' : 'Fork is unavailable at this point.',
+          next ? 'Rewind keeps this turn and permanently removes all later turns. The next message’s text opens as a draft.' : 'This is the latest turn. There are no later turns to remove.',
           'Files changed by the agent are not rolled back.',
         ].join('\n\n'),
         ok: 'Rewind',
         cancel: 'Fork',
         danger: true,
-        okDisabled: !rewindMessage,
-        cancelDisabled: !point,
+        okDisabled: !next,
+        cancelDisabled: !canFork,
       })
-      if (inPlace === true && rewindMessage) rewind.mutate({ seq: rewindMessage.seq, text: rewindMessage.text })
-      else if (inPlace === false && point) fork.mutate(point.beforeSeq)
+      if (inPlace === true && next) rewind.mutate(next)
+      else if (inPlace === false && canFork) fork.mutate(next?.seq)
     }
   }
   const renderItem = (it: StreamItem) => {

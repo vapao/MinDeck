@@ -10,7 +10,7 @@ export type StreamItem =
   | { kind: 'assistant'; key: string; messageId: string; text: string; streaming: boolean; endsReply?: boolean }
   /** done 为 false 表示还在跑；服务端不保存工具输出，卡片只显示做了什么 */
   | { kind: 'tool'; key: string; toolUseId: string; name: string; summary: string; done: boolean; isError: boolean; at: string }
-  | { kind: 'error'; key: string; seq: number; message: string; at: string }
+  | { kind: 'error'; key: string; seq: number; message: string; at: string; forkable: boolean }
   /** 一轮结束的落款：完成 / 中断 及用时；forkable：留有分叉锚点，可从这轮之后分叉 */
   | { kind: 'turn'; key: string; seq: number; reason: TurnEndReason; durationMs: number; at: string; forkable: boolean }
   | { kind: 'approval'; key: string; request: Extract<PendingRequest, { kind: 'approval' }>; state: PendingState; decision: ApprovalDecision | null; resolvedAt: string | null }
@@ -147,9 +147,9 @@ function applyEvent(state: StreamState, e: AgentEvent): StreamState {
       return i === -1 ? state : { ...state, items: items.toSpliced(i, 1, { ...(items[i] as Extract<StreamItem, { kind: 'assistant' }>), endsReply: true }) }
     }
     case 'turn.failed':
-      return { ...state, turnStartedAt: null, nextForkable: !!e.payload.anchor, items: [...items, { kind: 'error', key: `e${e.seq}`, seq: e.seq, message: e.payload.message, at: e.createdAt }] }
+      return { ...state, turnStartedAt: null, nextForkable: !!e.payload.anchor, items: [...items, { kind: 'error', key: `e${e.seq}`, seq: e.seq, message: e.payload.message, at: e.createdAt, forkable: !!e.payload.anchor }] }
     case 'error':
-      return { ...state, items: [...items, { kind: 'error', key: `e${e.seq}`, seq: e.seq, message: e.payload.message, at: e.createdAt }] }
+      return { ...state, items: [...items, { kind: 'error', key: `e${e.seq}`, seq: e.seq, message: e.payload.message, at: e.createdAt, forkable: false }] }
     case 'turn.completed':
       return {
         ...state,
