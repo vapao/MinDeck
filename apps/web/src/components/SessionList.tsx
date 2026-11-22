@@ -37,6 +37,22 @@ function toggleCollapsed(cwd: string) {
 
 type Tab = 'active' | 'inactive'
 
+function activeSessions(sessions: Session[], needsYou: Set<string>, activeId?: string) {
+  const active = sessions.filter((s) => !s.archivedAt)
+  const byId = new Map(active.map((s) => [s.id, s]))
+  const visible = new Set<string>()
+  for (const s of active) {
+    if (s.scheduleId && s.status !== 'running' && s.status !== 'waiting_user' && !needsYou.has(s.id) && s.id !== activeId) continue
+    // 可见子会话要带出同项目的父会话，否则空闲的定时任务会被过滤掉，子会话就散在顶层。
+    let row: Session | undefined = s
+    while (row && row.cwd === s.cwd && !visible.has(row.id)) {
+      visible.add(row.id)
+      row = row.parentId ? byId.get(row.parentId) : undefined
+    }
+  }
+  return active.filter((s) => visible.has(s.id))
+}
+
 // 「Active / Inactive」两个页签，同一套分组列表：Active 是日常工作区，行上可归档 / 永久删除；Inactive 是归档区，行上可恢复 / 永久删除。
 // 桌面侧栏与移动端列表页共用（UI 规范 §4）
 export function SessionTabs({ sessions, activeId }: { sessions: Session[]; activeId?: string }) {
@@ -66,10 +82,9 @@ export function SessionTabs({ sessions, activeId }: { sessions: Session[]; activ
     const choice = await confirmDeleteSession(sessions, id)
     if (choice) remove.mutate({ id, ...choice })
   }
-  // 定时任务每次执行都新建会话，平铺进来会淹没侧栏：只在跑着、等你、Inbox 有它的事项或正在看时出现，其余在 Automations 的运行记录里
   const inbox = useInbox()
   const needsYou = new Set([...(inbox.data?.requests ?? []), ...(inbox.data?.reports ?? [])].map((item) => item.sessionId))
-  const shownInActive = (s: Session) => !s.scheduleId || s.status === 'running' || s.status === 'waiting_user' || needsYou.has(s.id) || s.id === activeId
+  const listed = tab === 'active' ? activeSessions(sessions, needsYou, activeId) : sessions.filter((s) => s.archivedAt)
   const actions = (s: Session): Action[] =>
     tab === 'active'
       ? desktop && (s.status === 'idle' || s.status === 'error')
@@ -92,7 +107,7 @@ export function SessionTabs({ sessions, activeId }: { sessions: Session[]; activ
           </button>
         ))}
       </div>
-      <SessionList all={sessions} sessions={sessions.filter((s) => (tab === 'active' ? !s.archivedAt && shownInActive(s) : !!s.archivedAt))} activeId={activeId} onSelect={(id) => navigate(`/s/${id}`)} actions={actions} empty={tab === 'active' ? 'No active sessions' : 'No inactive sessions'} />
+      <SessionList all={sessions} sessions={listed} activeId={activeId} onSelect={(id) => navigate(`/s/${id}`)} actions={actions} empty={tab === 'active' ? 'No active sessions' : 'No inactive sessions'} />
     </>
   )
 }

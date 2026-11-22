@@ -212,7 +212,7 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 
 ## Automations 与唤醒（2026-11-04）
 
-- 定时任务执行时新建的会话记 `scheduleId`（`sessions.schedule_id`）。它们**不进 Active 侧栏**，只在 Automations 页该任务的 Recent runs 里（最近 6 次，按创建时间倒序）；正在跑、等你（waiting_user）、Inbox 里有它的事项、或正在看时才出现在侧栏。分叉出来的会话不带 `scheduleId`，回到侧栏。归档后照常在 Inactive。
+- 定时任务执行时新建的会话记 `scheduleId`（`sessions.schedule_id`）。Automations 页的 Recent runs 按创建时间倒序列出最近 6 次运行。未归档的定时任务会话在运行中、等你（waiting_user）、有 Inbox 待处理提问或汇报、或正在查看时出现在 Active 列表。同项目有可见子会话时，Active 也会显示它的主会话，让子会话缩进归组。其余空闲运行默认收起。分叉出来的会话不带 `scheduleId`，回到侧栏。归档后照常在 Inactive。
 - Recent runs 芯片：日期 + 状态点（蓝 = 运行中、琥珀 = 等你或有未处理事项并注明条数、红 = 出错、绿 = 正常结束），点击进会话。错过 / 执行失败仍只显示在任务的 `lastError`。
 - MCP `wake_later(note, inMinutes | at)`（二选一，`at` 为本机时区 `YYYY-MM-DDTHH:mm`，须晚于现在；Provider 侧免审）：存 `wakeups` 表，到点由调度器（30 秒一次的 tick）把 `[MinDeck] Wake-up you scheduled at …: <note>` 作为消息发回同一会话（运行中则插入当前轮）。先删后发，同一个最多发一次；Hub 停机期间到点的启动后照发；发不出去（如项目正在做文件操作）在会话里记一条 error，不重试。用户中断某一轮时，这一轮预约的唤醒作废；会话删除时一起删。
 - Automations 页的 Upcoming wake-ups 列出全部待触发唤醒（时间、note、会话），可取消（`GET /api/wakeups`、`DELETE /api/wakeups/:id`）。Agent 侧没有取消工具。
