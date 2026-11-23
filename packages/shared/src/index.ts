@@ -1,6 +1,7 @@
 // Domain 类型与 REST / WS 契约。只定义当前切片用到的部分（方案 §7.2、§14）。
 
-export type ProviderId = 'claude' | 'codex' | 'deepseek';
+export const providerIds = ['claude', 'codex', 'deepseek', 'gemini'] as const;
+export type ProviderId = typeof providerIds[number];
 
 export type SessionStatus = 'idle' | 'running' | 'waiting_user' | 'error';
 
@@ -62,6 +63,7 @@ export type TitleSettings = { enabled: boolean; provider: ProviderId; model: str
 /** briefTime：工作日自动简报的时间，HH:mm，主机本地时间 */
 export type StewardSettings = { provider: ProviderId; model: string; effort: string; briefTime: string };
 export type Settings = {
+  gemini: ProviderDefaults;
   claude: ProviderDefaults;
   codex: ProviderDefaults & { customInstructions: string };
   titles: TitleSettings;
@@ -72,6 +74,7 @@ export type Settings = {
 
 /** 各 Provider 支持的模型，手工维护的硬编码列表，不做动态拉取；出新模型时手动改这里 */
 export const modelOptions: Record<ProviderId, readonly SelectOption[]> = {
+  gemini: [{ value: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' }],
   deepseek: [
     { value: 'deepseek-flash', label: 'DeepSeek Flash' },
     { value: 'deepseek-v4-pro', label: 'DeepSeek Pro' },
@@ -92,6 +95,11 @@ export const modelOptions: Record<ProviderId, readonly SelectOption[]> = {
 
 /** 各 Provider 接受的思考等级（Claude：SDK EffortLevel；Codex：model_reasoning_effort），同样手工维护 */
 export const effortOptions: Record<ProviderId, readonly SelectOption[]> = {
+  gemini: [
+    { value: 'low', label: 'Low' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' },
+  ],
   deepseek: [],
   claude: [
     { value: 'low', label: 'Low' },
@@ -466,7 +474,8 @@ export type StewardMessageResponse = SendMessageResponse & { sessionId: string }
 
 /** GET / PUT /api/settings */
 export type SettingsResponse = Settings;
-export type UpdateSettingsBody = Omit<Settings, 'codex' | 'deepseek' | 'steward' | 'reviewer'> & {
+export type UpdateSettingsBody = Omit<Settings, 'gemini' | 'codex' | 'deepseek' | 'steward' | 'reviewer'> & {
+  gemini?: ProviderDefaults;
   codex: ProviderDefaults & { customInstructions?: string };
   steward?: StewardSettings;
   reviewer?: Settings['reviewer'];

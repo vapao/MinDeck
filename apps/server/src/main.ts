@@ -8,7 +8,7 @@ import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
-import { secretNamePattern } from '@mindeck/shared';
+import { providerIds, secretNamePattern } from '@mindeck/shared';
 import type { StewardMessageBody } from '@mindeck/shared';
 import type { StartReviewBody } from '@mindeck/shared';
 import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleConfig, UpdateSecretBody, SendMessageBody, ServerMessage, SkillsResponse, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
@@ -171,7 +171,7 @@ for (const action of ['start', 'stop', 'restart'] as const) {
 app.get<{ Params: { id: string }; Querystring: { cursor?: string } }>('/api/services/:id/log', (req, reply) => reply.header('cache-control', 'no-store').send(services.log(req.params.id, req.query.cursor)));
 
 const scheduleBody = { schema: { body: { type: 'object', additionalProperties: false, required: ['name', 'provider', 'workspaceId', 'model', 'effort', 'permissionMode', 'prompt', 'kind', 'time', 'enabled'], properties: {
-  name: { type: 'string' }, provider: { enum: ['claude', 'codex', 'deepseek'] }, workspaceId: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' },
+  name: { type: 'string' }, provider: { enum: providerIds }, workspaceId: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' },
   permissionMode: { type: 'string' }, prompt: { type: 'string' }, kind: { enum: ['once', 'daily', 'weekdays'] }, time: { type: 'string' }, enabled: { type: 'boolean' }, allowChildSessions: { type: 'boolean' },
 } } } };
 app.get('/api/schedules', () => scheduler.list());
@@ -219,7 +219,7 @@ const providerDefaults = {
 };
 app.put<{ Body: UpdateSettingsBody }>(
   '/api/settings',
-  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { reviewer: { type: 'object', required: ['provider'], additionalProperties: false, properties: { provider: { enum: ['claude', 'codex', 'deepseek'] } } }, titles: { type: 'object', required: ['enabled', 'provider', 'model'], properties: { enabled: { type: 'boolean' }, provider: { type: 'string' }, model: { type: 'string' } } }, steward: { type: 'object', required: ['provider', 'model', 'effort', 'briefTime'], properties: { provider: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, briefTime: { type: 'string' } } }, claude: providerDefaults, codex: { ...providerDefaults, properties: { ...providerDefaults.properties, customInstructions: { type: 'string' } } }, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
+  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { reviewer: { type: 'object', required: ['provider'], additionalProperties: false, properties: { provider: { enum: providerIds } } }, titles: { type: 'object', required: ['enabled', 'provider', 'model'], properties: { enabled: { type: 'boolean' }, provider: { type: 'string' }, model: { type: 'string' } } }, steward: { type: 'object', required: ['provider', 'model', 'effort', 'briefTime'], properties: { provider: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, briefTime: { type: 'string' } } }, claude: providerDefaults, gemini: providerDefaults, codex: { ...providerDefaults, properties: { ...providerDefaults.properties, customInstructions: { type: 'string' } } }, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
   (req) => {
     hub.updateSettings(req.body);
     return hub.settings();
@@ -312,6 +312,7 @@ app.get<{ Params: { id: string }; Querystring: { q?: string } }>('/api/sessions/
 
 app.get<{ Params: { id: string } }>('/api/sessions/:id/skills', async (req): Promise<SkillsResponse> => {
   const { provider, cwd } = hub.getSession(req.params.id);
+  if (provider === 'gemini') return { skills: [] };
   // Codex 内置（system）和插件带的 skill 不进补全列表；只是不显示，Agent 照样能用，手打 $name 也照样生效
   const skills = provider === 'codex' ? (await listCodexSkills(cwd)).filter((s) => s.scope !== 'system' && !s.pluginId) : await listClaudeSkills(cwd);
   return { skills: skills.map(({ name, description }) => ({ name, description })) };
@@ -349,7 +350,7 @@ app.put<{ Params: { id: string }; Body: SaveProjectFileBody }>('/api/sessions/:i
 
 app.patch<{ Params: { id: string }; Body: UpdateSessionBody }>(
   '/api/sessions/:id',
-  { schema: { body: { type: 'object', properties: { archived: { type: 'boolean' }, provider: { enum: ['claude', 'codex', 'deepseek'] }, model: { type: 'string' }, effort: { type: 'string' }, spawnGranted: { type: 'boolean' } }, oneOf: [{ required: ['archived'] }, { required: ['provider'] }, { required: ['model', 'effort'] }, { required: ['spawnGranted'] }] } } },
+  { schema: { body: { type: 'object', properties: { archived: { type: 'boolean' }, provider: { enum: providerIds }, model: { type: 'string' }, effort: { type: 'string' }, spawnGranted: { type: 'boolean' } }, oneOf: [{ required: ['archived'] }, { required: ['provider'] }, { required: ['model', 'effort'] }, { required: ['spawnGranted'] }] } } },
   (req) =>
     'provider' in req.body ? hub.setProvider(req.params.id, req.body.provider)
     : 'model' in req.body ? hub.setModel(req.params.id, req.body.model, req.body.effort)

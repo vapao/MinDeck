@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-自托管的 Claude Code / Codex / DeepSeek 控制台。装在你的 Mac 上，在浏览器里使用：发消息、传截图、看流式输出、处理审批；Agent 可以按定时任务自己干活，有需要你决定或想汇报的事情会进 Inbox。
+自托管的 Claude Code / Codex / DeepSeek / Gemini 控制台。装在你的 Mac 上，在浏览器里使用：发消息、传截图、看流式输出、处理审批；Agent 可以按定时任务自己干活，有需要你决定或想汇报的事情会进 Inbox。
 
 一台 Mac 就够用。配上 Tailscale 还可以从手机或另一台电脑访问，比如让 Agent 跑在常开的 Mac mini 上，在笔记本上操作。
 
@@ -17,7 +17,7 @@
 
 ## 功能
 
-- 多会话并行，Claude / Codex / DeepSeek 统一界面，会话中途可切换 Provider
+- 多会话并行，Claude / Codex / DeepSeek / Gemini 统一界面，会话中途可切换 Provider
 - 审批卡、提问卡；权限模式默认逐项审批，可按会话改为 bypass
 - Inbox：Agent 通过 MCP 工具 `ask_user` / `report_to_user` / `wake_later` / `add_todo` 提问、汇报、预约唤醒、记待办；空闲会话的"没收尾"提醒
 - 定时任务（Automations）、轻量待办
@@ -34,6 +34,7 @@
 | Claude | 本机已登录 Claude Code（`claude` 登录一次即可，SDK 自带可执行文件）。不使用 `ANTHROPIC_API_KEY` |
 | Codex（可选） | `codex` CLI 在 PATH 中并已登录 |
 | DeepSeek（可选） | 在设置页填 API Key |
+| Gemini（可选） | 安装 Antigravity CLI，在运行 Hub 的用户下执行 `agy acp --login` 登录 Google 账号 |
 | 远程访问（可选） | [Tailscale](https://tailscale.com/)，用于从其他设备通过 HTTPS 访问 |
 
 MinDeck 使用你本机自己的登录来驱动 Claude Code 和 Codex，仅面向个人自托管；请自行确认你的用法符合 Anthropic 与 OpenAI 的服务条款。

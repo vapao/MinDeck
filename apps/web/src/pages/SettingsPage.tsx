@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, Eye, EyeOff } from 'lucide-react'
-import { getEffortOptions, modelOptions, permissionModeOptions, type ProviderId, type Settings } from '@mindeck/shared'
+import { providerIds, getEffortOptions, modelOptions, permissionModeOptions, type ProviderId, type Settings } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
 import { backToTab } from '../router'
@@ -75,7 +75,7 @@ export function SettingsPage() {
     setLocalError('')
     if (serverDirty) {
       if (!draft) return
-      for (const p of ['claude', 'codex', 'deepseek'] as const) {
+      for (const p of providerIds) {
         if (draft[p].permissionMode !== 'bypass' || saved.data?.[p].permissionMode === 'bypass') continue
         const ok = await dialog.confirm({
           title: `Set the default permission mode for ${providerName[p]} to bypass approval?`,
@@ -137,7 +137,7 @@ export function SettingsPage() {
         </div>
         <div className={`${styles.scroll} ${layout.body}`}>
           {draft &&
-            (['claude', 'codex', 'deepseek'] as const).map((p) => (
+            providerIds.map((p) => (
               <section key={p} className={layout.section} aria-labelledby={`${p}-heading`}>
                 <div className={layout.sectionHead}>
                   <h2 id={`${p}-heading`}>{providerName[p]}</h2>
@@ -200,7 +200,7 @@ export function SettingsPage() {
             <div className={layout.sectionHead}><h2 id="reviewer-heading">Workflows</h2></div>
             <div className={`${styles.field} ${layout.field}`}>
               <span>Provider</span>
-              <Select ariaLabel="Workflow provider" value={draft.reviewer.provider} options={(['claude', 'codex', 'deepseek'] as const).map((value) => ({ value, label: providerName[value] }))} onChange={(v) => setDraft({ ...draft, reviewer: { provider: v as ProviderId } })} />
+              <Select ariaLabel="Workflow provider" value={draft.reviewer.provider} options={providerIds.map((value) => ({ value, label: providerName[value] }))} onChange={(v) => setDraft({ ...draft, reviewer: { provider: v as ProviderId } })} />
             </div>
             <p className={layout.connectionInfo}>Used for clarification, plan and code reviews, and project simplification. Uses this provider’s default model and reasoning effort. Start a workflow from the conversation toolbar.</p>
           </section>}
@@ -212,7 +212,7 @@ export function SettingsPage() {
             </div>
             <div className={`${styles.field} ${layout.field}`}>
               <span>Provider</span>
-              <Select ariaLabel="Title provider" value={draft.titles.provider} options={(['claude', 'codex', 'deepseek'] as const).map((value) => ({ value, label: providerName[value] }))} onChange={(v) => {
+              <Select ariaLabel="Title provider" value={draft.titles.provider} options={providerIds.filter((p) => p !== 'gemini').map((value) => ({ value, label: providerName[value] }))} onChange={(v) => {
                 const provider = v as ProviderId
                 setDraft({ ...draft, titles: { ...draft.titles, provider, model: modelOptions[provider][0]!.value } })
               }} />
@@ -227,7 +227,7 @@ export function SettingsPage() {
             <div className={layout.sectionHead}><h2 id="steward-heading">Steward</h2></div>
             <div className={`${styles.field} ${layout.field}`}>
               <span>Provider</span>
-              <Select ariaLabel="Steward provider" value={draft.steward.provider} options={(['claude', 'codex', 'deepseek'] as const).map((value) => ({ value, label: providerName[value] }))} onChange={(v) => setDraft({ ...draft, steward: { ...draft.steward, provider: v as ProviderId, model: v === 'deepseek' ? modelOptions.deepseek[0]!.value : '', effort: '' } })} />
+              <Select ariaLabel="Steward provider" value={draft.steward.provider} options={providerIds.map((value) => ({ value, label: providerName[value] }))} onChange={(v) => setDraft({ ...draft, steward: { ...draft.steward, provider: v as ProviderId, model: v === 'deepseek' ? modelOptions.deepseek[0]!.value : '', effort: '' } })} />
             </div>
             <div className={`${styles.field} ${layout.field}`}>
               <span>Model</span>

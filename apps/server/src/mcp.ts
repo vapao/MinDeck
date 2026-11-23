@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { effortOptions, modelOptions, secretNamePattern, type AgentEvent, type Attachment, type ScheduleConfig } from '@mindeck/shared';
+import { providerIds, effortOptions, modelOptions, secretNamePattern, type AgentEvent, type Attachment, type ScheduleConfig } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import type { Store } from './store/db';
 import type { Services } from './services';
@@ -107,11 +107,11 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   tool('create_session', {
     description: 'Delegate a task to a new MinDeck session. Write a handoff brief from this conversation: the goal, agreed plan and decisions, scope boundaries, expected deliverable and delivery conditions, and open questions. Use the existing context; let the recipient do any needed investigation. For coding tasks, do not restate AGENTS.md / CLAUDE.md rules; the recipient loads them. Do not add work or acceptance requirements the user did not ask for. If notify is true, do not also request a completion message via send_message. The user must approve in MinDeck (unless they already allowed it for this session); the call blocks until they do. Model and effort default to MinDeck settings; permission mode always does. Returns the new session id.',
     inputSchema: {
-      provider: z.enum(['claude', 'codex', 'deepseek']),
+      provider: z.enum(providerIds),
       prompt: z.string().min(1).describe('First message for the new session'),
       workspace: z.string().optional().describe('Project path from list_workspaces; defaults to your own project'),
       model: z.string().optional().describe(`Only when the user asked for a specific model; defaults to MinDeck settings. ${Object.entries(modelOptions).map(([p, options]) => `${p}: ${options.map((o) => o.value).join(', ')}`).join('; ')}`),
-      effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort; defaults to MinDeck settings. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')} (ultra not on every model); deepseek: none`),
+      effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort; defaults to MinDeck settings. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')} (ultra not on every model); deepseek: none; gemini: ${effortOptions.gemini.map((o) => o.value).join(', ')}`),
       notify: z.boolean().optional().describe(notifyDescription),
     },
   }, async ({ provider, prompt, workspace, model, effort, notify = false }) => {
@@ -370,13 +370,13 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     description: 'Create a scheduled task that, at each run, starts a new session in a project and sends the prompt. Only when the user asked for it. Write the prompt as a self-contained brief: the run has no access to this conversation. The user must approve in MinDeck. Model and effort default to MinDeck settings; permission mode always does.',
     inputSchema: {
       name: z.string().min(1),
-      provider: z.enum(['claude', 'codex', 'deepseek']),
+      provider: z.enum(providerIds),
       prompt: z.string().min(1).describe('First message of each run'),
       kind: z.enum(['once', 'daily', 'weekdays']),
       time: z.string().describe(timeDesc),
       workspace: z.string().optional().describe('Project path from list_workspaces; defaults to your own project'),
       model: z.string().optional().describe(`Only when the user asked for a specific model. ${Object.entries(modelOptions).map(([p, options]) => `${p}: ${options.map((o) => o.value).join(', ')}`).join('; ')}`),
-      effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')}; deepseek: none`),
+      effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')}; deepseek: none; gemini: ${effortOptions.gemini.map((o) => o.value).join(', ')}`),
     },
   }, async ({ name, provider, prompt, kind, time, workspace, model, effort }) => {
     const resolved = hub.resolveSessionConfig(provider, { model, effort });
@@ -391,7 +391,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     inputSchema: {
       id: z.string(),
       name: z.string().min(1).optional(),
-      provider: z.enum(['claude', 'codex', 'deepseek']).optional(),
+      provider: z.enum(providerIds).optional(),
       prompt: z.string().min(1).optional(),
       kind: z.enum(['once', 'daily', 'weekdays']).optional(),
       time: z.string().optional().describe(`Required when kind changes. ${timeDesc}`),

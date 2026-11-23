@@ -1,6 +1,6 @@
 # MinDeck
 
-Mac Mini 上自托管的 Claude / Codex / DeepSeek 多端控制台：Agent 在 Mac Mini 上跑，MacBook / iPhone / 浏览器通过 Tailscale 发消息、传截图、看流式输出、处理审批。单用户，不做 SaaS。**MacBook 桌面浏览器是主控制端**，手机只是辅助，不追求全功能。
+Mac Mini 上自托管的 Claude / Codex / DeepSeek / Gemini 多端控制台：Agent 在 Mac Mini 上跑，MacBook / iPhone / 浏览器通过 Tailscale 发消息、传截图、看流式输出、处理审批。单用户，不做 SaaS。**MacBook 桌面浏览器是主控制端**，手机只是辅助，不追求全功能。
 
 本文是 AI 编码助手和人的统一入口，`CLAUDE.md` 只引用本文。
 

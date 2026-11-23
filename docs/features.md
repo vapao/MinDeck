@@ -139,6 +139,13 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 - Fork 标题加 ` (fork)`。Rewind 沿用原标题，前端跳转后调 DELETE 删除原会话，删除失败时提示。
 - **不做**文件回滚。
 
+## Gemini 接入
+
+- 在运行 Hub 的 macOS 用户下安装 Antigravity CLI，执行一次 `agy acp --login`。在 New session 中选 Gemini 即可使用本机 Google 登录。已验证 CLI 1.5.15、Gemini 3.8 Flash；思考等级支持 Low、Medium、High。
+- Hub 通过 ACP 接收流式回复、工具步骤和审批，请求里带图片时传入图片内容。原生会话 ID 随 MinDeck 会话保存，Hub 重启后用它续聊。普通追加指令走 ACP steer；等待审批时到达的指令在原请求完成后发送，整轮只记一次结束。中断会作废未处理的审批与追加指令。MinDeck MCP 复用现有会话身份和派生审批。
+- Antigravity 的会话和策略分别保存在 `~/.gemini/mindeck-approval/` 和 `~/.gemini/mindeck-bypass/`。Hub 管理这两个目录的工具权限设置，沿用个人 CLI 的 deny 规则；approval 模式还沿用 ask 规则，对命令和文件写入请求审批。审批卡只授予单次许可。
+- Gemini 可用于普通会话、工作流、定时任务和管家。当前未接入原生历史分叉、`/compact`、`$` 技能补全、账号额度表和 AI 标题。
+
 ## DeepSeek 接入
 
 - `provider` 为 `claude | codex | deepseek`，平级；DeepSeek 复用 Claude Provider / SDK。

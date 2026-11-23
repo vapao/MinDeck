@@ -2,10 +2,11 @@ import { askSideModel, generateTitle } from './providers/title';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
-import { getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type Attachment, type MessageDelta, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
+import { providerIds, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type Attachment, type MessageDelta, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
 import type { Store } from './store/db';
 import type { AttachmentStore } from './store/attachments';
 import type { MindeckMcp, ProviderSession, StartOptions } from './providers/types';
+import { startGeminiSession } from './providers/gemini';
 import { forkClaudeSession, startClaudeSession } from './providers/claude';
 import { forkCodexThread, shutdownCodex, startCodexSession } from './providers/codex';
 import { summarizeToolInput } from './providers/summary';
@@ -13,9 +14,9 @@ import { reviewPrompt, reviewResponseInstructions, reviewTitles } from './review
 import type { StartReviewBody } from '@mindeck/shared';
 import type { Push } from './push';
 
-const providers: Record<Session['provider'], (o: StartOptions) => ProviderSession> = { claude: startClaudeSession, codex: startCodexSession, deepseek: startClaudeSession };
+const providers: Record<Session['provider'], (o: StartOptions) => ProviderSession> = { gemini: startGeminiSession, claude: startClaudeSession, codex: startCodexSession, deepseek: startClaudeSession };
 /** 从 anchor 分叉出新的 Provider 会话，返回其 id；原会话记录不动 */
-const forks: Record<Session['provider'], (providerSessionId: string, anchor: string, cwd: string) => Promise<string>> = { claude: forkClaudeSession, codex: forkCodexThread, deepseek: forkClaudeSession };
+const forks: Record<Exclude<Session['provider'], 'gemini'>, (providerSessionId: string, anchor: string, cwd: string) => Promise<string>> = { claude: forkClaudeSession, codex: forkCodexThread, deepseek: forkClaudeSession };
 
 export class HubError extends Error {
   constructor(public statusCode: number, message: string) {
@@ -183,7 +184,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     if (!parents.size) watchers.delete(childId);
   }
 
-  const emptyDefaults: Settings = { reviewer: { provider: 'codex' }, titles: { enabled: false, provider: 'claude', model: 'claude-haiku-4-5' }, steward: { provider: 'codex', model: '', effort: '', briefTime: '08:00' }, claude: { model: '', effort: '', permissionMode: 'approval' }, codex: { model: '', effort: '', permissionMode: 'approval', customInstructions: '' }, deepseek: { model: 'deepseek-flash', effort: '', permissionMode: 'approval', baseUrl: 'https://api.deepseek.com/anthropic', apiKeyConfigured: false } };
+  const emptyDefaults: Settings = { gemini: { model: '', effort: '', permissionMode: 'approval' }, reviewer: { provider: 'codex' }, titles: { enabled: false, provider: 'claude', model: 'claude-haiku-4-5' }, steward: { provider: 'codex', model: '', effort: '', briefTime: '08:00' }, claude: { model: '', effort: '', permissionMode: 'approval' }, codex: { model: '', effort: '', permissionMode: 'approval', customInstructions: '' }, deepseek: { model: 'deepseek-flash', effort: '', permissionMode: 'approval', baseUrl: 'https://api.deepseek.com/anthropic', apiKeyConfigured: false } };
   function settings(): Settings {
     const stored = store.getSettings();
     // 补 permissionMode 这种后加的字段：旧库存的 JSON 里没有，兜底成安全默认值，不然老装置升级后直接 undefined
@@ -191,6 +192,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       titles: { ...emptyDefaults.titles, ...stored?.titles },
       reviewer: stored?.reviewer ?? emptyDefaults.reviewer,
       steward: { ...emptyDefaults.steward, ...stored?.steward },
+      gemini: { ...emptyDefaults.gemini, ...stored?.gemini },
       claude: { ...emptyDefaults.claude, ...stored?.claude },
       codex: { ...emptyDefaults.codex, ...stored?.codex },
       deepseek: { ...emptyDefaults.deepseek, ...stored?.deepseek, apiKeyConfigured: !!store.getDeepseekApiKey() },
@@ -351,7 +353,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     const session = getSession(sessionId);
     const tokens = contextTokens.get(sessionId);
     // 管家靠换会话控制上下文（steward.ts），不让用户看到压缩
-    if (session.provider === 'codex' || session.steward || tokens === undefined || tokens < compactHintTokens || background.has(sessionId)) return;
+    if (session.provider === 'codex' || session.provider === 'gemini' || session.steward || tokens === undefined || tokens < compactHintTokens || background.has(sessionId)) return;
     compactHinted.add(sessionId);
     sendMessage(sessionId, `[MinDeck] Your context is ${Math.round(tokens / 1000)}K tokens. Call compact_after_turn now with instructions on what to keep for whatever comes next in this session, then end your turn without doing anything else. Pass continueWith only if you stopped with unfinished steps to resume on your own.`, [], 'agent');
     quietTurns.add(sessionId);
@@ -402,6 +404,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     }
     if (files.length && session.provider === 'deepseek' && session.model === 'deepseek-v4-pro') throw new HubError(400, 'DeepSeek Pro 不支持图片，请新建 Flash 会话');
     if (isCompactCommand(text)) {
+      if (session.provider === 'gemini') throw new HubError(400, 'Gemini sessions do not support /compact in MinDeck');
       // 压缩是独占的一轮：插进进行中的轮次在两边都没有明确语义
       if (session.status === 'running' || session.status === 'waiting_user') throw new HubError(409, "Can't compact while a turn is running");
       if (isEmptySession(session)) throw new HubError(409, 'Nothing to compact yet');
@@ -500,10 +503,11 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
 
     settings,
     updateSettings(next: UpdateSettingsBody) {
-      for (const provider of ['claude', 'codex', 'deepseek'] as const) {
-        const model = next[provider].model.trim();
-        const effort = next[provider].effort.trim();
-        const permissionMode = next[provider].permissionMode;
+      const defaults = { ...next, gemini: next.gemini ?? settings().gemini };
+      for (const provider of providerIds) {
+        const model = defaults[provider].model.trim();
+        const effort = defaults[provider].effort.trim();
+        const permissionMode = defaults[provider].permissionMode;
         if (model && !modelOptions[provider].some((o) => o.value === model)) throw new HubError(400, `${provider} does not support model ${model}`);
         if (effort && !getEffortOptions(provider, model).some((o) => o.value === effort)) throw new HubError(400, `${provider} model ${model ?? 'Default'} does not support effort ${effort}`);
         if (!permissionModeOptions.some((o) => o.value === permissionMode)) throw new HubError(400, `Unsupported permission mode ${permissionMode}`);
@@ -511,7 +515,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       const titles = next.titles ?? settings().titles;
       const reviewer = next.reviewer ?? settings().reviewer;
       if (!Object.hasOwn(modelOptions, reviewer.provider)) throw new HubError(400, 'Invalid review provider');
-      if (typeof titles.enabled !== 'boolean' || !Object.hasOwn(modelOptions, titles.provider) || !modelOptions[titles.provider].some((o) => o.value === titles.model)) throw new HubError(400, 'Invalid title provider or model');
+      if (titles.provider === 'gemini' || typeof titles.enabled !== 'boolean' || !Object.hasOwn(modelOptions, titles.provider) || !modelOptions[titles.provider].some((o) => o.value === titles.model)) throw new HubError(400, 'Invalid title provider or model');
       if (titles.enabled && titles.provider === 'deepseek' && !(next.deepseek.apiKey === undefined ? store.getDeepseekApiKey() : next.deepseek.apiKey.trim())) throw new HubError(400, '请先配置 DeepSeek API Key');
       const steward = next.steward ?? settings().steward;
       if (!Object.hasOwn(modelOptions, steward.provider)) throw new HubError(400, 'Invalid steward provider');
@@ -524,7 +528,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       const { apiKey, ...deepseek } = next.deepseek;
       if (apiKey !== undefined) store.setDeepseekApiKey(apiKey.trim());
       const codex = { ...next.codex, customInstructions: next.codex.customInstructions?.trim() ?? settings().codex.customInstructions };
-      store.setSettings({ titles, reviewer, steward: { provider: steward.provider, model: stewardConfig.model ?? '', effort: stewardConfig.effort ?? '', briefTime: steward.briefTime }, claude: next.claude, codex, deepseek: { ...deepseek, baseUrl, model: deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() } });
+      store.setSettings({ titles, reviewer, steward: { provider: steward.provider, model: stewardConfig.model ?? '', effort: stewardConfig.effort ?? '', briefTime: steward.briefTime }, claude: next.claude, gemini: defaults.gemini, codex, deepseek: { ...deepseek, baseUrl, model: deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() } });
     },
 
     getSession: (id: string) => withBackground(getSession(id)),
@@ -593,6 +597,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       const lastEnd = kept.findLast((e) => e.type === 'turn.completed' || e.type === 'turn.failed');
       let providerSessionId: string | null = null;
       if (lastStart) {
+        if (source.provider === 'gemini') throw new HubError(409, 'Antigravity does not provide a fork point for this turn');
         const anchor = lastEnd && lastEnd.seq > lastStart.seq ? lastEnd.payload.anchor : undefined;
         if (!anchor || !source.providerSessionId) throw new HubError(409, 'Cannot fork here: the previous turn has no fork point (it ran before forking was supported, or was cut short by a Hub restart)');
         providerSessionId = await forks[source.provider](source.providerSessionId, anchor, source.cwd);
@@ -704,6 +709,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
 
     /** 当前轮结束后压缩上下文；Codex 的 /compact 不接受压缩指示，不支持 */
     compactAfterTurn(sessionId: string, instructions: string, continueWith?: string) {
+      if (getSession(sessionId).provider === 'gemini') throw new HubError(400, 'Gemini sessions do not support /compact in MinDeck');
       if (getSession(sessionId).provider === 'codex') throw new HubError(400, 'Codex sessions do not support compaction instructions');
       pendingCompacts.set(sessionId, { instructions, continueWith });
     },

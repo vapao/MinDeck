@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A self-hosted console for Claude Code, Codex and DeepSeek. It runs on your Mac and you use it in the browser: send messages, share screenshots, watch streaming output and handle approvals. Agents can also work on a schedule and send whatever needs your decision or attention to an Inbox.
+A self-hosted console for Claude Code, Codex, DeepSeek and Gemini. It runs on your Mac and you use it in the browser: send messages, share screenshots, watch streaming output and handle approvals. Agents can also work on a schedule and send whatever needs your decision or attention to an Inbox.
 
 One Mac is all you need. With Tailscale you can also reach it from your phone or another computer, for example keeping agents on an always-on Mac mini and driving them from a laptop.
 
@@ -17,7 +17,7 @@ Single user, self-hosted. Not a SaaS, no accounts.
 
 ## Features
 
-- Parallel sessions with Claude, Codex and DeepSeek in one UI; switch providers mid-session
+- Parallel sessions with Claude, Codex, DeepSeek and Gemini in one UI; switch providers mid-session
 - Approval and question cards; sessions ask for approval by default and can be switched to bypass individually
 - Inbox: agents ask, report, schedule their own wake-ups and add todos through the MCP tools `ask_user`, `report_to_user`, `wake_later` and `add_todo`; idle sessions that look unfinished get a reminder
 - Scheduled tasks (Automations) and lightweight todos
@@ -34,6 +34,7 @@ Single user, self-hosted. Not a SaaS, no accounts.
 | Claude | Logged in to Claude Code on this machine (log in with `claude` once; the SDK ships its own executable). `ANTHROPIC_API_KEY` is not used |
 | Codex (optional) | `codex` CLI on `PATH` and logged in |
 | DeepSeek (optional) | API key entered in Settings |
+| Gemini (optional) | Install Antigravity CLI and run `agy acp --login` with the macOS account that runs the Hub |
 | Remote access (optional) | [Tailscale](https://tailscale.com/), for HTTPS access from other devices |
 
 MinDeck drives Claude Code and Codex with your own local login. It is meant for personal self-hosting; make sure your use complies with Anthropic's and OpenAI's terms.
