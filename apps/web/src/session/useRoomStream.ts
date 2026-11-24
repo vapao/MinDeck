@@ -1,7 +1,7 @@
 import { useEffect, useReducer } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { roomProviders, type RoomEntry, type RoomPage, type RoomResponse, type RoomServerMessage, type RoomState, type RoomSummary, type ServerMessage, type Session } from '@mindeck/shared'
-import { api } from '../api'
+import { api, fileTargetUrl } from '../api'
 import type { StreamState } from './useSessionStream'
 
 export const roomBusy = (s?: Session) => s?.status === 'running' || s?.status === 'waiting_user'
@@ -109,6 +109,14 @@ export function useRoomStream(roomId: string) {
         }
         if (msg.type === 'room.entry') {
           if (msg.entry.roomId !== roomId || msg.entry.seq <= latest) return
+          if (msg.entry.kind === 'task.started' || msg.entry.kind === 'task.completed') {
+            void client.invalidateQueries({ queryKey: ['roomTasks', roomId] })
+            if (msg.entry.kind === 'task.completed') {
+              const target = { workspaceId: roomId }
+              void client.invalidateQueries({ queryKey: ['changes', target] })
+              void client.invalidateQueries({ queryKey: ['projectFiles', fileTargetUrl(target)] })
+            }
+          }
           latest = msg.entry.seq
           if (disconnected) replayed++
         } else if (msg.type === 'room.delta') {

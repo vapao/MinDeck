@@ -119,12 +119,14 @@ Todos（`/todos`）：版式同 Automations，内容列最大 760；顶栏标题
 
 Automations（`/schedules`）：顶栏标题 + New task（描边按钮）；内容列最大 960 居中。Scheduled tasks 段：每个任务一张 `--surface` 卡片——名称（14px 600）+ On/Off 小胶囊（On 用 `--ok-bg` / `--ok`）+ 右侧图标按钮（Run now / 开关 / 编辑 / 删除）；两行 12px `--text-3` 元信息（项目、等宽 Provider · 模型、周期、权限模式；等宽 Next / Last）；错误另起一行；底部分隔线下是 Recent runs 芯片（等宽 11px、`--surface-3` 底、6px 状态点）。Upcoming wake-ups 段：每行等宽琥珀时间 + note + 会话标题 + 取消。停用的任务名称与元信息 0.55 透明度。选中项底 `--surface-3`。
 
+Room 桌面右栏沿用会话侧栏的拖拽把手，默认 380px，范围 280–720px。Room 单独记住宽度和显隐。项目 Room 的页签为 Changes、Files、Services、Tasks，Services 用运行点，Tasks 显示未结算任务数。Global 仅显示 Tasks。宽度低于 1024px 时隐藏右栏及顶栏开关。
+
 ### 移动（< 1024，按 390 设计）
 
 - 抽屉品牌栏和页面顶栏统一高 60px（另加安全区），顶层页标题 16px。列表首次请求尚未完成时显示 `Loading sessions…`，后台刷新不替换已有列表；加载组件与详情共用。首次进入详情、尚无消息且连接未就绪时，显示旋转图标和 `Loading conversation…`，减少动态效果偏好下不旋转。
 - 输入框状态栏使用模型显示名（如 `Opus-5`、`GPT-6 Astra`）和首字母大写的思考等级，保留原始模型 ID 用于 Provider 请求；手机已有会话隐藏独立的 Provider 名称，空会话保留 Agent / 模型切换入口。手机底部操作栏依次为上传、快捷指令、可收缩的模型信息、新开会话、发送 / 中断：上传和快捷指令按钮为 32×32px，图标保持 16px，上传图标左边缘与输入文字对齐；上传图标到快捷指令图标、快捷指令图标到模型文字的视觉间距均为 16px（含空会话切换入口）；右侧图标按钮保留 40px 点击区域，按钮间不额外留间距；中间文字过长时截尾，切换箭头保持可见，右侧按钮始终留在输入框内。上传、排队等状态提示独占下一行并允许换行。
 - 顶层页左上角的菜单图标和当前页标题共用一个至少 44px 高的按钮，点击打开左侧抽屉。Inbox 或 Room 有待处理事项时，菜单图标右上角显示琥珀圆点。Room 的活跃状态文字与右侧 Lead 选择器独立于此按钮。
-- 手机顶栏沿用无底部分隔线的样式。抽屉顶部显示与桌面共用的品牌 logo（28px）、MinDeck 和关闭按钮。主导航依次为 Room、Steward、Inbox、Todos、Sessions、Automations，高亮当前页。Room 优先显示待处理数，运行中显示活动点；Steward 提示新简报；Inbox 显示待处理数；Todos 显示未完成数；Automations 显示下次运行时间。底部固定全局额度条，其下为 Projects 和 Settings。
+- 手机顶栏沿用无底部分隔线的样式。抽屉顶部显示与桌面共用的品牌 logo（28px）、MinDeck 和关闭按钮。主导航依次为 Steward、Inbox、Todos、Sessions、Automations、Room，高亮当前页。Room 下方固定展开项目子项，每个 Room 优先显示自己的待处理数，运行中显示活动点；Steward 提示新简报；Inbox 显示待处理数；Todos 显示未完成数；Automations 显示下次运行时间。底部固定全局额度条，其下为 Projects 和 Settings。
 - 切换顶层页替换当前历史记录。关闭按钮、遮罩、Escape 和路由切换均会收起抽屉。Session 详情、Inbox 详情、Projects、Settings 保留返回入口，回到最近的顶层页。底部输入区、列表和抽屉底部为系统安全区留白。
 - Inbox 顶栏右侧保留新建会话，下面是横向滚动的筛选芯片和事项列表（每项最小高 64px）。详情页顶栏含返回、类型和 Open session，正文同桌面。
 - Sessions 顶栏右侧是新建会话快捷按钮（图标 24px、触控区 44px），下方分组会话列表独立滚动。详情返回箭头 32px，向左偏移 7px 抵消 SVG 内部留白；删除图标 22px，触控区 44px，会话标题 16px。

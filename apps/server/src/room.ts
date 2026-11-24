@@ -273,6 +273,10 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       wakeLead(latestResult());
     },
     state, config,
+    taskList: () => [
+      ...[...tasks.values()].reverse().map((start) => ({ start, sessionAvailable: true })),
+      ...store.recentRoomTasks(roomId),
+    ],
     reset() {
       if (store.roomMembers(roomId).some((m) => busy(hub.getSession(m.sessionId)))) throw new HubError(409, 'Room members are busy');
       deferred.clear();

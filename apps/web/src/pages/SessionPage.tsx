@@ -14,6 +14,7 @@ import { groupTools, layout, type Entry } from '../session/layout'
 import { useMediaQuery } from '../session/useMediaQuery'
 import { useAutoHideScrollbar } from '../session/useAutoHideScrollbar'
 import { confirmDeleteSession, leaveSession, useSessions } from '../session/useSessions'
+import { useSidebarToggle } from '../components/ProjectSidebar'
 import { ChangesPanel } from '../components/ChangesPanel'
 import { WorkflowCard } from '../components/WorkflowCard'
 import { UserMessage } from '../components/UserMessage'
@@ -148,13 +149,7 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
   // 改动侧栏只在桌面端；开关记在 localStorage，默认开
   const desktop = useMediaQuery('(min-width: 1024px)')
   const page = useChatViewport(desktop)
-  const [showChanges, setShowChanges] = useState(() => localStorage.getItem('changesPanel') !== 'off')
-  const toggleChanges = () => {
-    setShowChanges((v) => {
-      localStorage.setItem('changesPanel', v ? 'off' : 'on')
-      return !v
-    })
-  }
+  const [showChanges, toggleChanges] = useSidebarToggle('changesPanel')
   const stream = useRef<HTMLElement>(null)
   useAutoHideScrollbar(stream)
   const column = useRef<HTMLDivElement>(null)
@@ -467,7 +462,7 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
             </div>
           </footer>
         </div>
-        {desktop && showChanges && <ChangesPanel key={sessionId} sessionId={sessionId} cwd={info?.cwd ?? ''} version={changesVersion} onReview={workflowDisabledReason ? undefined : () => workflows.current?.open('code')} busy={status === 'running' || status === 'waiting_user' || (info?.backgroundTasks ?? 0) > 0} />}
+        {desktop && showChanges && <ChangesPanel key={sessionId} target={{ sessionId }} cwd={info?.cwd ?? ''} version={changesVersion} onReview={workflowDisabledReason ? undefined : () => workflows.current?.open('code')} busy={status === 'running' || status === 'waiting_user' || (info?.backgroundTasks ?? 0) > 0} />}
       </div>
     </div>
   )

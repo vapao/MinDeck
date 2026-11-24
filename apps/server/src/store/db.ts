@@ -490,6 +490,15 @@ export function openStore(path: string) {
         (SELECT 1 FROM room_entries e WHERE e.kind='task.completed' AND json_extract(e.payload,'$.startedSeq')=s.seq) ORDER BY s.seq`)
         .all(roomId).map((r) => roomEntry(r) as RoomEntry<'task.started'>);
     },
+    recentRoomTasks(roomId: string) {
+      const ends = db.prepare("SELECT * FROM room_entries WHERE room_id=? AND kind='task.completed' ORDER BY seq DESC LIMIT 20").all(roomId);
+      const startBySeq = db.prepare("SELECT * FROM room_entries WHERE room_id=? AND seq=? AND kind='task.started'");
+      return ends.map((row) => {
+        const end = roomEntry(row) as RoomEntry<'task.completed'>;
+        const start = roomEntry(startBySeq.get(roomId, end.payload.startedSeq)!) as RoomEntry<'task.started'>;
+        return { start, end, sessionAvailable: !!selectSession.get(start.sessionId!) };
+      });
+    },
     linkRoomTask(id: string, seq: number) {
       db.prepare('UPDATE sessions SET room_started_seq=? WHERE id=?').run(seq, id);
     },

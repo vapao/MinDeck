@@ -3,37 +3,38 @@ import { flushSync } from 'react-dom'
 import { useQuery, useQueryClient, useIsFetching } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, File, FilePlus, Folder, FolderPlus, RefreshCw, Search, Trash2, X } from 'lucide-react'
 import type { DeleteProjectEntryBody as Entry } from '@mindeck/shared'
-import { api } from '../api'
+import { api, fileTargetUrl, type FileTarget } from '../api'
 import { showFile, usePreviewPath } from './FilePreview'
 import { dialog } from './Dialog'
 import styles from './ChangesPanel.module.css'
 
 type Actions = { disabled?: string; onCreate: (parent: string, dir: boolean) => void; onDelete: (entry: Entry) => void }
-type Props = { sessionId: string; active: boolean; version: number; busy: boolean; activity?: string }
+type Props = { target: FileTarget; active: boolean; version: number; busy: boolean; activity?: string }
 
-export function FilesPanel({ sessionId, active, version, busy, activity }: Props) {
+export function FilesPanel({ target, active, version, busy, activity }: Props) {
   const client = useQueryClient()
-  const previewing = usePreviewPath(sessionId)
+  const targetUrl = fileTargetUrl(target)
+  const previewing = usePreviewPath(target)
   const [hidden, setHidden] = useState(() => localStorage.getItem('files:showHidden') === 'true')
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [writing, setWriting] = useState(false)
-  const rootFiles = useQuery({ queryKey: ['projectFiles', sessionId, 'dir', '', hidden], queryFn: () => api.listProjectFiles(sessionId, '', '', hidden), enabled: active })
+  const rootFiles = useQuery({ queryKey: ['projectFiles', targetUrl, 'dir', '', hidden], queryFn: () => api.listProjectFiles(target, '', '', hidden), enabled: active })
   const disabled = busy ? 'Wait for the current task to finish' : writing ? 'File operation in progress' : rootFiles.data?.writeDisabled ?? (!rootFiles.data || rootFiles.error ? 'Refresh files before making changes' : undefined)
-  const fetching = useIsFetching({ queryKey: ['projectFiles', sessionId] }) > 0
-  const refresh = () => client.invalidateQueries({ queryKey: ['projectFiles', sessionId] })
+  const fetching = useIsFetching({ queryKey: ['projectFiles', targetUrl] }) > 0
+  const refresh = () => client.invalidateQueries({ queryKey: ['projectFiles', targetUrl] })
   useEffect(() => {
     const timer = setTimeout(() => setQuery(search.trim()), 250)
     return () => clearTimeout(timer)
   }, [search])
   useEffect(() => {
-    const timer = setTimeout(() => { void client.invalidateQueries({ queryKey: ['projectFiles', sessionId] }) }, 1500)
+    const timer = setTimeout(() => { void client.invalidateQueries({ queryKey: ['projectFiles', targetUrl] }) }, 1500)
     return () => clearTimeout(timer)
-  }, [version, busy, activity, sessionId, client])
+  }, [version, busy, activity, targetUrl, client])
   const results = useQuery({
-    queryKey: ['projectFiles', sessionId, 'search', query, hidden],
-    queryFn: () => api.listProjectFiles(sessionId, '', query, hidden),
+    queryKey: ['projectFiles', targetUrl, 'search', query, hidden],
+    queryFn: () => api.listProjectFiles(target, '', query, hidden),
     enabled: active && !!query,
   })
   const searching = !!search.trim()
@@ -46,7 +47,7 @@ export function FilesPanel({ sessionId, active, version, busy, activity }: Props
       if (value === null) return
       const name = value.trim()
       if (!name || name.includes('/') || name === '.' || name === '..' || name.toLowerCase() === '.git') throw new Error('Enter a single file or folder name, without slashes. Git metadata is protected.')
-      await api.createProjectEntry(sessionId, { path: parent ? `${parent}/${name}` : name, dir })
+      await api.createProjectEntry(target, { path: parent ? `${parent}/${name}` : name, dir })
       setSearch('')
       setQuery('')
       if (parent) setExpanded((prev) => new Set([...prev, parent]))
@@ -66,7 +67,7 @@ export function FilesPanel({ sessionId, active, version, busy, activity }: Props
         message: `${entry.path}\n\n${entry.dir ? 'Permanently delete this folder and everything inside, including hidden, ignored and untracked files.' : 'Permanently delete this file. If this entry is a symbolic link, only the link is deleted.'}\n\nThis does not move anything to Trash. Uncommitted content may not be recoverable with Git.`,
         ok: entry.dir ? 'Delete folder' : 'Delete file', danger: true,
       })) return
-      await api.deleteProjectEntry(sessionId, { path: entry.path, dir: entry.dir })
+      await api.deleteProjectEntry(target, { path: entry.path, dir: entry.dir })
       // 先卸载已删除目录的查询，再刷新缓存，避免请求已经不存在的目录。
       flushSync(() => setExpanded((prev) => new Set([...prev].filter((path) => path !== entry.path && !path.startsWith(entry.path + '/')))))
     } catch (err) {
@@ -92,13 +93,14 @@ export function FilesPanel({ sessionId, active, version, busy, activity }: Props
         </span>
       </div>
     </div>
+    {'workspaceId' in target && rootFiles.data?.writeDisabled && <p className={styles.lockNotice}>{rootFiles.data.writeDisabled}</p>}
     <div className={styles.body} hidden={searching}>
-      <Directory sessionId={sessionId} path="" depth={0} hidden={hidden} active={active && !searching} expanded={expanded} actions={actions} toggle={(path) => setExpanded((prev) => { const next = new Set(prev); if (next.has(path)) next.delete(path); else next.add(path); return next })} />
+      <Directory target={target} path="" depth={0} hidden={hidden} active={active && !searching} expanded={expanded} actions={actions} toggle={(path) => setExpanded((prev) => { const next = new Set(prev); if (next.has(path)) next.delete(path); else next.add(path); return next })} />
     </div>
     {searching && <div className={styles.body}>
       {query !== search.trim() || results.isPending ? <div className={styles.empty}>Searching…</div> : results.error ? <div className={styles.empty}>{results.error.message}</div> : <>
         {results.data.entries.map((file) => <div key={file.path} className={styles.fileRow}>
-          <button type="button" className={`${styles.file} ${styles.searchResult}`} data-active={previewing === file.path || undefined} title={file.path} onClick={() => showFile(sessionId, file.path)}>
+          <button type="button" className={`${styles.file} ${styles.searchResult}`} data-active={previewing === file.path || undefined} title={file.path} onClick={() => showFile(target, file.path)}>
             <File size={14} /><span className={styles.resultText}><span>{file.name}</span><span className={styles.resultPath}>{file.path}</span></span>
           </button>
           <EntryActions {...file} {...actions} />
@@ -120,21 +122,21 @@ function EntryActions({ path, dir, disabled, onCreate, onDelete }: { path: strin
   </span>
 }
 
-type DirectoryProps = { sessionId: string; path: string; depth: number; hidden: boolean; active: boolean; expanded: Set<string>; toggle: (path: string) => void; actions: Actions }
-function Directory({ sessionId, path, depth, hidden, active, expanded, toggle, actions }: DirectoryProps) {
-  const previewing = usePreviewPath(sessionId)
-  const q = useQuery({ queryKey: ['projectFiles', sessionId, 'dir', path, hidden], queryFn: () => api.listProjectFiles(sessionId, path, '', hidden), enabled: active })
+type DirectoryProps = { target: FileTarget; path: string; depth: number; hidden: boolean; active: boolean; expanded: Set<string>; toggle: (path: string) => void; actions: Actions }
+function Directory({ target, path, depth, hidden, active, expanded, toggle, actions }: DirectoryProps) {
+  const previewing = usePreviewPath(target)
+  const q = useQuery({ queryKey: ['projectFiles', fileTargetUrl(target), 'dir', path, hidden], queryFn: () => api.listProjectFiles(target, path, '', hidden), enabled: active })
   if (q.error) return <div className={styles.empty}>{q.error.message}</div>
   if (!q.data) return <div className={styles.empty}>Loading…</div>
   if (!q.data.entries.length) return <div className={styles.empty}>Empty folder</div>
   return <>{q.data.entries.map((file) => <div key={file.path}>
     <div className={styles.fileRow}>
-      <button type="button" className={styles.file} data-active={previewing === file.path || undefined} style={{ paddingLeft: 8 + depth * 14 }} title={file.path} aria-expanded={file.dir ? expanded.has(file.path) : undefined} onClick={() => file.dir ? toggle(file.path) : showFile(sessionId, file.path)}>
+      <button type="button" className={styles.file} data-active={previewing === file.path || undefined} style={{ paddingLeft: 8 + depth * 14 }} title={file.path} aria-expanded={file.dir ? expanded.has(file.path) : undefined} onClick={() => file.dir ? toggle(file.path) : showFile(target, file.path)}>
         {file.dir ? <>{expanded.has(file.path) ? <ChevronDown size={12} /> : <ChevronRight size={12} />}<Folder size={14} /></> : <File size={14} style={{ marginLeft: 20 }} />}
         <span className={styles.fileName}>{file.name}</span>
       </button>
       <EntryActions {...file} {...actions} />
     </div>
-    {file.dir && expanded.has(file.path) && <Directory sessionId={sessionId} path={file.path} depth={depth + 1} hidden={hidden} active={active} expanded={expanded} toggle={toggle} actions={actions} />}
+    {file.dir && expanded.has(file.path) && <Directory target={target} path={file.path} depth={depth + 1} hidden={hidden} active={active} expanded={expanded} toggle={toggle} actions={actions} />}
   </div>)}</>
 }

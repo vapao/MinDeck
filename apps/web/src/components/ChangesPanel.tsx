@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, FileDiff, Folder, RefreshCw, Server } from 'lucide-react'
 import type { ChangedFile } from '@mindeck/shared'
 import { showDiff } from './FilePreview'
 import { FilesPanel } from './FilesPanel'
 import { ServicesPanel, useServices } from './ServicesPanel'
-import { api } from '../api'
-import { useResizable } from './Resizer'
+import { api, type FileTarget } from '../api'
+import { ProjectSidebar, TasksTab } from './ProjectSidebar'
 import { dialog } from './Dialog'
 import { useSessions } from '../session/useSessions'
 import styles from './ChangesPanel.module.css'
@@ -14,7 +14,7 @@ import styles from './ChangesPanel.module.css'
 // 项目侧栏（桌面端）：改动 diff、文件管理与项目服务。
 // version 在一轮结束 / 工具完成时递增，面板据此节流刷新，不轮询。
 
-type Props = { sessionId: string; cwd: string; version: number; busy: boolean; onReview?: () => void }
+type Props = { target: FileTarget; cwd: string; version?: number; busy?: boolean; onReview?: () => void; tasks?: ReactNode; taskCount?: number }
 
 // 目录树：只含有改动的路径；只有一个子目录的目录链压成一行（apps/web/src）
 type TreeNode = { name: string; dirs: TreeNode[]; files: ChangedFile[] }
@@ -79,7 +79,7 @@ function Tree({ node, path, depth, collapsed, toggle, onSelect }: TreeProps) {
   )
 }
 
-export function useDiscardChange(sessionId: string, files: ChangedFile[], busy: boolean) {
+export function useDiscardChange(target: FileTarget, files: ChangedFile[], busy: boolean) {
   const client = useQueryClient()
   // diff 弹窗打开期间列表可能刷新：丢弃时按路径取最新的 Git 状态和忙碌状态
   const latest = useRef({ files, busy })
@@ -94,11 +94,11 @@ export function useDiscardChange(sessionId: string, files: ChangedFile[], busy: 
     try {
       const confirmed = await dialog.confirm({
         title: file.discard === 'delete' ? 'Delete added file?' : 'Discard changes?',
-        message: `${file.path}\n\n${file.discard === 'delete' ? 'This file is not in the last commit. It will be deleted and removed from staging.' : 'Restore this file to the last commit (HEAD), discarding both staged and unstaged changes.'}\n\nThis affects all uncommitted changes to this file, including changes made before this session. This cannot be undone here.`,
+        message: `${file.path}\n\n${file.discard === 'delete' ? 'This file is not in the last commit. It will be deleted and removed from staging.' : 'Restore this file to the last commit (HEAD), discarding both staged and unstaged changes.'}\n\nThis affects all uncommitted changes to this file, including changes made by other tasks or editors. This cannot be undone here.`,
         ok: file.discard === 'delete' ? 'Delete file' : 'Discard changes', danger: true,
       })
       if (!confirmed) return false
-      await api.discardChange(sessionId, { path: file.path, base: file.base, discard: file.discard })
+      await api.discardChange(target, { path: file.path, base: file.base, discard: file.discard })
       return true
     } catch (err) {
       await dialog.alert({ title: 'Could not discard changes', message: (err as Error).message })
@@ -109,12 +109,21 @@ export function useDiscardChange(sessionId: string, files: ChangedFile[], busy: 
   }
 }
 
-export function ChangesPanel({ sessionId, cwd, version, busy, onReview }: Props) {
-  const changes = useQuery({ queryKey: ['changes', sessionId], queryFn: () => api.listChanges(sessionId) })
+export function ChangesPanel({ target, cwd, version = 0, busy = false, onReview, tasks, taskCount = 0 }: Props) {
+  const changes = useQuery({ queryKey: ['changes', target], queryFn: () => api.listChanges(target) })
   const sessions = useSessions()
   const activeSessions = sessions.data?.filter((s) => s.status === 'running' || s.status === 'waiting_user' || (s.backgroundTasks ?? 0) > 0).map((s) => s.id).sort().join(',')
   const [discarding, setDiscarding] = useState(false)
-  const [tab, setTab] = useState<'changes' | 'files' | 'services'>('changes')
+  const tabKey = 'workspaceId' in target ? 'roomTab:' + target.workspaceId : null
+  const [tab, setTab] = useState(() => {
+    const saved = tabKey && sessionStorage.getItem(tabKey)
+    return saved && ['files', 'services', 'tasks'].includes(saved) ? saved : 'changes'
+  })
+  const selectTab = (next: string) => {
+    if (tabKey) sessionStorage.setItem(tabKey, next)
+    if (next === 'changes') void changes.refetch()
+    setTab(next)
+  }
   // 记折叠的目录而非展开的：新出现的改动目录默认展开
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   // 事件密集时（一轮里连着几十次 Edit）合并成 1.5s 一次
@@ -123,25 +132,23 @@ export function ChangesPanel({ sessionId, cwd, version, busy, onReview }: Props)
     const t = setTimeout(() => refetch(), 1500)
     return () => clearTimeout(t)
   }, [version, busy, activeSessions, refetch])
-  const { width, handle } = useResizable('changes', 380, 280, 720, 'right')
   const services = useServices()
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
-  const workspaceId = workspaces.data?.find((w) => w.path === cwd)?.id
+  const workspaceId = 'workspaceId' in target ? target.workspaceId : workspaces.data?.find((w) => w.path === cwd)?.id
 
   const files = changes.data?.files ?? []
-  const discardFile = useDiscardChange(sessionId, files, busy)
+  const discardFile = useDiscardChange(target, files, busy)
   const discard = async (path: string) => {
     setDiscarding(true)
     try { return await discardFile(path) } finally { setDiscarding(false) }
   }
   return (
-    <aside className={styles.panel} style={{ width }}>
-      <div {...handle} />
-      <header className={styles.head}>
-        <button type="button" className={styles.tab} aria-pressed={tab === 'changes'} onClick={() => setTab('changes')}><FileDiff size={14} />Changes{changes.data?.git && <code className={styles.count}>{files.length}</code>}</button>
-        <button type="button" className={styles.tab} aria-pressed={tab === 'files'} onClick={() => setTab('files')}><Folder size={14} />Files</button>
-        <button type="button" className={styles.tab} aria-pressed={tab === 'services'} onClick={() => setTab('services')}><Server size={14} />Services{services.data?.some((s) => s.running && workspaceId === s.workspaceId) && <span className={styles.runningDot} />}</button>
-      </header>
+    <ProjectSidebar room={!!tasks} tabs={<>
+        <button type="button" className={styles.tab} aria-pressed={tab === 'changes'} onClick={() => selectTab('changes')}><FileDiff size={14} />Changes{changes.data?.git && <code className={styles.count}>{files.length}</code>}</button>
+        <button type="button" className={styles.tab} aria-pressed={tab === 'files'} onClick={() => selectTab('files')}><Folder size={14} />Files</button>
+        <button type="button" className={styles.tab} aria-pressed={tab === 'services'} onClick={() => selectTab('services')}><Server size={14} />Services{services.data?.some((s) => s.running && workspaceId === s.workspaceId) && <span className={styles.runningDot} />}</button>
+        {tasks && <TasksTab count={taskCount} active={tab === 'tasks'} onClick={() => selectTab('tasks')} />}
+      </>}>
       <section className={styles.filesPane} style={{ display: tab === 'changes' ? 'flex' : 'none' }}>
       <div className={styles.sectionHead}>
         <span>Working tree</span>
@@ -158,12 +165,13 @@ export function ChangesPanel({ sessionId, cwd, version, busy, onReview }: Props)
         ) : files.length === 0 ? (
           <div className={styles.empty}>{changes.data ? 'Working tree clean' : '…'}</div>
         ) : (
-          <Tree node={buildTree(files)} path="" depth={0} collapsed={collapsed} toggle={(path) => setCollapsed((prev) => { const next = new Set(prev); if (next.has(path)) next.delete(path); else next.add(path); return next })} onSelect={(path) => showDiff(sessionId, path, discard)} />
+          <Tree node={buildTree(files)} path="" depth={0} collapsed={collapsed} toggle={(path) => setCollapsed((prev) => { const next = new Set(prev); if (next.has(path)) next.delete(path); else next.add(path); return next })} onSelect={(path) => showDiff(target, path, discard)} />
         )}
       </div>
       </section>
-      <FilesPanel key={sessionId} sessionId={sessionId} active={tab === 'files'} version={version} busy={busy || discarding} activity={activeSessions} />
+      <FilesPanel target={target} active={tab === 'files'} version={version} busy={busy || discarding} activity={activeSessions} />
       <ServicesPanel key={cwd} cwd={cwd} active={tab === 'services'} />
-    </aside>
+      {tab === 'tasks' && tasks}
+    </ProjectSidebar>
   )
 }

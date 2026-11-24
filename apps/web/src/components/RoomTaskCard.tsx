@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight, FileDiff, Search, Terminal } from 'lucide-react'
 import type { RoomEntry, Session } from '@mindeck/shared'
+import { formatTime } from '../format'
 import { api } from '../api'
 import { navigate } from '../router'
 import { useDiscardChange } from './ChangesPanel'
@@ -11,19 +12,20 @@ import { AssistantMessage } from './AssistantMessage'
 import { roomBusy } from '../session/useRoomStream'
 import styles from '../pages/RoomPage.module.css'
 
-type Props = { draftKey: string; start?: RoomEntry<'task.started'>; end?: RoomEntry<'task.completed'>; worker?: Session; pending: boolean }
+type Props = { draftKey: string; start?: RoomEntry<'task.started'>; end?: RoomEntry<'task.completed'>; worker?: Session; pending: boolean; sidebar?: boolean; sessionAvailable?: boolean }
 
-export function RoomTaskCard({ draftKey, start, end, worker, pending }: Props) {
+export function RoomTaskCard({ draftKey, start, end, worker, pending, sidebar = false, sessionAvailable = true }: Props) {
   const entry = start ?? end!
   const id = entry.sessionId!
   const scout = entry.payload.mode === 'scout'
   const [open, setOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const changes = useQuery({ queryKey: ['changes', id], queryFn: () => api.listChanges(id), refetchInterval: roomBusy(worker) ? 10_000 : false })
+  const target = { sessionId: id }
+  const changes = useQuery({ enabled: sessionAvailable && (!sidebar || open), queryKey: ['changes', target], queryFn: () => api.listChanges(target), refetchInterval: roomBusy(worker) ? 10_000 : false })
   const { refetch } = changes
-  useEffect(() => { if (end) void refetch() }, [end, refetch])
+  useEffect(() => { if (end && !sidebar) void refetch() }, [end, sidebar, refetch])
   const files = changes.data?.files ?? []
-  const discard = useDiscardChange(id, files, roomBusy(worker))
+  const discard = useDiscardChange(target, files, roomBusy(worker))
   const status = end?.payload.outcome ?? (pending || worker?.status === 'waiting_user' ? 'waiting' : 'running')
   const label = { completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted', waiting: 'Waiting for you', running: 'Running' }[status]
   const title = start?.payload.title
@@ -45,17 +47,18 @@ export function RoomTaskCard({ draftKey, start, end, worker, pending }: Props) {
       {expanded && detailGoal && <p>{detailGoal}</p>}
       {expanded && summary && <AssistantMessage sessionId={id} draftKey={draftKey} text={summary} streaming={false} />}
     </div>
+    {sidebar && <time className={styles.taskTime} dateTime={(end ?? entry).createdAt} title={(end ?? entry).createdAt}>{formatTime((end ?? entry).createdAt)}</time>}
     <div className={styles.actions}>
       {(summary || detailGoal) && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {summary ? (expanded ? 'Hide report' : 'Report') : (expanded ? 'Hide details' : 'Details')}
       </button>}
-      <button onClick={() => setOpen(true)}><FileDiff size={14} />Changes ({changes.data ? files.length : '…'})</button>
-      <button onClick={() => navigate('/s/' + id)}>Open session <ArrowUpRight size={14} /></button>
+      <button disabled={!sessionAvailable} onClick={() => setOpen(true)}><FileDiff size={14} />Changes{!sidebar && ` (${changes.data ? files.length : '…'})`}</button>
+      <button disabled={!sessionAvailable} title={sessionAvailable ? undefined : 'Session deleted'} onClick={() => navigate('/s/' + id)}>Open session <ArrowUpRight size={14} /></button>
     </div>
     {open && <ContentDialog title={`Changes · ${entry.payload.alias}`} onClose={() => setOpen(false)}>
       <div className={styles.changedFiles}>
         {changes.error ? changes.error.message : !changes.data ? 'Loading changes…' : !changes.data.git ? 'Not a Git repository' : !files.length ? 'Working tree clean' :
-          files.map((f) => <button key={f.path} onClick={() => showDiff(id, f.path, discard)}><code>{f.path}</code><small>{f.status}</small></button>)}
+          files.map((f) => <button key={f.path} onClick={() => showDiff(target, f.path, discard)}><code>{f.path}</code><small>{f.status}</small></button>)}
       </div>
     </ContentDialog>}
   </article>

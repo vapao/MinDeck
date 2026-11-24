@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { ChangedFile, DiffResponse, DiscardChangeBody, EntriesResponse, FileResponse, ListChangesResponse } from '@mindeck/shared';
 import { HubError } from './hub';
-import { workspaceWritePath } from './files';
+import { workspaceReadPath, workspaceWritePath } from './files';
 
 // 改动侧栏（切片 10）：查看工作区差异；单文件丢弃同时还原 index 和 worktree。
 // 大仓库 git status 慢就慢，超时返回错误，不影响会话主流程。
@@ -36,21 +36,6 @@ async function isGitRepo(cwd: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/** 客户端给的相对路径必须落在 cwd 内（含 symlink 解析后） */
-async function insideCwd(cwd: string, rel: string): Promise<string> {
-  const abs = resolve(cwd, rel);
-  const root = await realpath(cwd);
-  let real: string;
-  try {
-    real = await realpath(abs);
-  } catch {
-    // 文件不存在（已删除的文件看 diff 时）：按字面路径判断
-    real = abs;
-  }
-  if (real !== root && !real.startsWith(root + sep) && abs !== root && !abs.startsWith(root + sep)) throw new HubError(400, 'Path is outside the workspace');
-  return abs;
 }
 
 export async function listChanges(cwd: string, busyReason: (root: string) => string | undefined = () => undefined): Promise<ListChangesResponse> {
@@ -181,7 +166,8 @@ function parseNumstat(out: string): Map<string, { additions: number | null; dele
 }
 
 export async function fileDiff(cwd: string, rel: string): Promise<DiffResponse> {
-  const abs = await insideCwd(cwd, rel);
+  const abs = await workspaceReadPath(cwd, rel, true);
+  if (abs === cwd) throw new HubError(400, 'Select a file inside the workspace');
   // 从文件所在目录往上找最近的仓库根（不出 cwd）；cwd 自身是仓库时就是 cwd。
   let root = dirname(abs);
   while (root !== cwd && !(await exists(join(root, '.git')))) root = dirname(root);
@@ -189,7 +175,7 @@ export async function fileDiff(cwd: string, rel: string): Promise<DiffResponse> 
   // 前端用两份全文做 unified 合并视图；base 中没有（未跟踪、新加入暂存区）时原文为空，已删除时现文为空
   const base = await baseRef(root);
   const inBase = (await git(root, ['ls-tree', '--name-only', base, '--', path])) !== '';
-  const original = inBase ? (await run('git', ['cat-file', 'blob', `${base}:${path}`], { cwd: root, timeout: gitTimeoutMs, maxBuffer: 8 * 1024 * 1024, encoding: 'buffer' })).stdout : Buffer.alloc(0);
+  const original = inBase ? (await run('git', ['cat-file', 'blob', `${base}:./${path}`], { cwd: root, timeout: gitTimeoutMs, maxBuffer: 8 * 1024 * 1024, encoding: 'buffer' })).stdout : Buffer.alloc(0);
   const current = (await exists(abs)) ? await readFile(abs) : Buffer.alloc(0);
   const binary = original.subarray(0, 8000).includes(0) || current.subarray(0, 8000).includes(0);
   const tooLarge = original.length > maxFileBytes || current.length > maxFileBytes;
@@ -198,7 +184,7 @@ export async function fileDiff(cwd: string, rel: string): Promise<DiffResponse> 
 }
 
 export async function readWorkspaceFile(cwd: string, rel: string): Promise<FileResponse> {
-  const abs = await insideCwd(cwd, rel);
+  const abs = await workspaceReadPath(cwd, rel);
   let buf: Buffer;
   try {
     buf = await readFile(abs);

@@ -1,10 +1,10 @@
 import { useChatViewport } from '../session/useChatViewport'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
-import { MessageSquarePlus, MessagesSquare, Square } from 'lucide-react'
-import { globalRoomId, roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
+import { MessagesSquare, PanelRight, Square } from 'lucide-react'
+import { globalRoomId, roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
 import { api } from '../api'
-import { navigate, roomPath } from '../router'
+import { navigate } from '../router'
 import { formatModel, formatTime, providerName } from '../format'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { AssistantMessage, CopyMessage } from '../components/AssistantMessage'
@@ -13,6 +13,10 @@ import { UserMessage } from '../components/UserMessage'
 import { ConnectionBanner } from '../components/ConnectionBanner'
 import { ErrorCard } from '../components/ErrorCard'
 import { Loading } from '../components/Loading'
+import { ChangesPanel } from '../components/ChangesPanel'
+import { ProjectSidebar, TasksTab, useSidebarToggle } from '../components/ProjectSidebar'
+import { RoomTasksPanel } from '../components/RoomTasksPanel'
+import panelStyles from '../components/ChangesPanel.module.css'
 import { RoomTaskCard } from '../components/RoomTaskCard'
 import { RoomComposer } from '../components/RoomComposer'
 import { Select } from '../components/Select'
@@ -62,7 +66,7 @@ function PendingCard({ request, session, alias }: { request: PendingRequest; ses
   </section>
 }
 
-export function RoomPage({ roomId, rooms, onState }: { roomId: string; rooms: UseQueryResult<RoomSummary[]>; onState: (room?: RoomState) => void }) {
+export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryResult<RoomSummary[]> }) {
   const client = useQueryClient()
   const { state, snapshot, prepend, notFound } = useRoomStream(roomId)
   const listed = rooms.data?.some((r) => r.roomId === roomId)
@@ -74,10 +78,9 @@ export function RoomPage({ roomId, rooms, onState }: { roomId: string; rooms: Us
   const draftKey = roomId === globalRoomId ? 'room' : 'room:' + roomId
   const { room, items } = state
   const connected = state.connection === 'open'
-  useEffect(() => { onState(connected ? room : undefined) }, [room, connected, onState])
-  useEffect(() => () => onState(undefined), [onState])
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces, enabled: !!room?.pendingRequests.length })
   const desktop = useMediaQuery('(min-width: 1024px)')
+  const [showPanel, togglePanel] = useSidebarToggle('roomPanel')
   const pageRef = useChatViewport(desktop)
   const viewport = useRef<HTMLDivElement>(null)
   const column = useRef<HTMLDivElement>(null)
@@ -141,26 +144,19 @@ export function RoomPage({ roomId, rooms, onState }: { roomId: string; rooms: Us
   const refreshRooms = () => { void client.invalidateQueries({ queryKey: ['rooms'] }) }
   const reset = useMutation({ mutationFn: () => api.resetRoom(roomId), onSuccess: refreshRooms })
   const roomName = roomId === globalRoomId ? 'Global' : rooms.data?.find((r) => r.roomId === roomId)?.workspace?.alias ?? room?.workspace?.alias
+  const tasks = room && <RoomTasksPanel room={room} draftKey={draftKey} />
   return <div ref={pageRef} className={styles.page}>
     <header className={styles.topbar}>
-      {desktop && <MessagesSquare size={18} />}<h1><NavigationTitle>Room</NavigationTitle></h1>
-      <div className={styles.switcher}>
-        <Select ariaLabel="Switch Room" value={roomId} placeholder={roomName ?? 'Select Room'}
-          options={(rooms.data ?? []).map((r) => ({ value: r.roomId, label: r.workspace?.alias ?? 'Global',
-            hint: r.pendingCount ? `${r.pendingCount} pending` : r.running ? 'Running' : undefined }))}
-          disabled={!rooms.data?.length} onChange={(id) => { if (id !== roomId) navigate(roomPath(id), { replace: !desktop }) }} />
-      </div>
+      {desktop && <MessagesSquare size={18} />}<h1><NavigationTitle>{roomName ?? 'Room'}</NavigationTitle></h1>
       <span className={styles.activity}>{status || (room ? 'Idle' : '')}</span>
       {room && <div className={styles.lead}>Lead
         <Select ariaLabel="Room lead" value={room.config.lead ?? ''} placeholder="No available lead"
           options={available.map((p) => ({ value: p, label: providerName[p] }))}
           disabled={!available.length || !connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
       </div>}
-      <button type="button" className={`${styles.control} ${styles.newTopic}`} disabled={!connected || active.length > 0 || reset.isPending}
-        title={active.length ? 'Wait for Room members to finish' : 'Start a new topic in this Room'} onClick={() => reset.mutate()}>
-        <MessageSquarePlus size={14} />New topic
-      </button>
+      {desktop && room && <button type="button" className={panelStyles.iconButton} data-active={showPanel || undefined} aria-label="Room panel" aria-expanded={showPanel} onClick={togglePanel} title="Show / hide Room panel"><PanelRight size={16} /></button>}
     </header>
+    <div className={styles.body}><div className={styles.chat}>
     <ConnectionBanner connection={state.connection} replay={state.replay} />
     <div className={styles.viewport} ref={viewport} onScroll={(e) => {
       const el = e.currentTarget
@@ -207,7 +203,13 @@ export function RoomPage({ roomId, rooms, onState }: { roomId: string; rooms: Us
       <RoomComposer roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} deepseek={settings.data?.deepseek} configuring={configure.isPending}
         onToggle={(p) => configure.mutate({ enabled: room.config.enabled.includes(p) ? room.config.enabled.filter((m) => m !== p) : [...room.config.enabled, p] })}
         connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
+        onNewTopic={() => reset.mutate()} resetting={reset.isPending}
         onSent={() => { refreshRooms(); pinned.current = true; if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }} />
     </div></footer>}
+    </div>
+    {desktop && showPanel && room && (room.workspace
+      ? <ChangesPanel target={{ workspaceId: room.workspace.id }} cwd={room.workspace.path} tasks={tasks} taskCount={room.tasks.length} />
+      : <ProjectSidebar room tabs={<TasksTab active count={room.tasks.length} />}>{tasks}</ProjectSidebar>)}
+    </div>
   </div>
 }

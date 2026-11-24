@@ -172,7 +172,7 @@ test('advisor receives new task result after speaking during the scout, includin
 });
 
 test('Room sessions are hidden from ordinary MCP and unfinished review but retained for idle updates and repository locks', async (t) => {
-  const { room, store, hub, project, reply, connect } = fixture(t);
+  const { room, store, hub, project, reply, connect, live } = fixture(t);
   const ordinary = hub.createSession('codex', project);
   await room.send({ text: 'start' });
   const lead = room.state().members.codex!;
@@ -184,6 +184,9 @@ test('Room sessions are hidden from ordinary MCP and unfinished review but retai
   const result = await client.callTool({ name: 'list_sessions', arguments: {} });
   assert.deepEqual(JSON.parse((result.content as { text: string }[])[0].text).map((s: { id: string }) => s.id), [ordinary.id]);
   const leadClient = await connect(lead.id);
+  const { autoApprove } = live.get(lead.id)!.options.mindeckMcp;
+  assert.ok(autoApprove.includes('send_message'));
+  assert.ok(autoApprove.includes('interrupt'));
   assert.deepEqual((await leadClient.listTools()).tools.map((t) => t.name).sort(),
     ['add_todo', 'forget', 'get_service_log', 'get_session', 'interrupt', 'list_services', 'list_workspaces', 'remember', 'room_dispatch', 'search_room_history', 'send_message']);
   reply(worker.sessionId, 'done');

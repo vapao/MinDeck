@@ -173,7 +173,7 @@ sequenceDiagram
 
 ### 5.3 手动开启新话题
 
-点击顶栏 `New topic` 即追加一条 `topic.reset`，时间线保留分隔线两侧的消息和任务卡。成员处于 `running` 或 `waiting_user` 时按钮禁用，服务端也会返回 409。后台 Worker 可继续运行，仍可在原卡查看结果、处理审批。
+点击输入框底栏的 `New topic` 即追加一条 `topic.reset`，时间线保留分隔线两侧的消息和任务卡。成员处于 `running` 或 `waiting_user` 时按钮禁用，服务端也会返回 409。后台 Worker 可继续运行，仍可在原卡查看结果、处理审批。
 
 最近一条分隔线的 `seq` 是本 Room 自动补课的下界。若任务的 `task.started` 早于分隔线，其后抵达的完成记录仍会落库、更新原卡；该结果和运行提示均排除在新话题上下文之外，完成或重启恢复时也不会唤醒新话题 Lead。
 
@@ -214,6 +214,7 @@ sequenceDiagram
 | `GET /api/rooms` | 返回 `RoomSummary[]`，包含 `roomId`、`workspace`（Global 为 `null`）、`running`、`pendingCount`、`lastEntryAt`。列出 Global 和所有已注册项目，包括空 Room。 |
 | `GET /api/rooms/:roomId` | 返回 `RoomResponse`，含 `roomId`、绑定工作区、配置、可用成员、成员与后台任务状态、待处理请求，以及最近一页条目（默认 80 条）和 `hasMore`。无效或已移除的项目返回 404。 |
 | `GET /api/rooms/:roomId/entries?beforeSeq=&limit=` | 返回该 Room 的 `{ entries, hasMore }`。客户端按 `startedSeq` 合并已经加载的任务开始与结束条目。 |
+| `GET /api/rooms/:roomId/tasks` | 按派工发起 Room 返回全部未结算任务和最近 20 个已结算任务。每项包含开始记录、可选的结束记录及子会话是否仍可打开。聊天分页和话题重置均不影响任务列表。 |
 | `PATCH /api/rooms/:roomId/config` | 更新本 Room 的 `lead` 或 `enabled`，返回 `RoomConfig`。 |
 | `POST /api/rooms/:roomId/messages` | 接受 `{ text, attachmentIds?, speakers? }`，以 202 返回 `{ seq, speakers }`。 |
 | `POST /api/rooms/:roomId/interrupt` | 接受 `{ provider? }`，中断指定成员或本 Room 的全部发言成员，返回 `{ ok: true }`。 |
@@ -232,11 +233,13 @@ WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, afterSeq }`。省�
 严格遵循 `docs/ui-design-spec.md` 的深色单强调色（琥珀 `#E0A25F`）与紧凑排版约定：
 
 1. **导航栏**：
-   - 桌面主导航与移动抽屉的 `Room` 入口回到 Global。在任一 Room 都高亮，角标汇总所有 Room 的待处理审批和提问；无待处理时，任一 Room 的运行中成员或任务都会点亮运行提示。
+   - 桌面主导航与移动抽屉在 Automations 下方列出 `Room`（Global），其下固定展开所有项目别名。仅当前 Room 高亮。每行优先显示该 Room 的待处理数，其次显示运行点。
    - 已注册项目在会话列表分组头和 Projects 页都有进入项目 Room 的快捷按钮。移动端从详情返回最近停留的 Room。
 2. **顶栏**：
-   - `Room` 标题在手机上打开导航抽屉；旁边的切换器列出 Global 与项目别名，有待处理事项或运行任务时在选项旁提示。
-   - `Lead` 和运行摘要属于当前 Room。`New topic` 直接开启新话题，等待连接、成员忙碌或请求进行中时禁用。
+   - 标题显示 `Global` 或当前项目别名，手机上点击标题打开导航抽屉。
+   - `Lead` 和运行摘要属于当前 Room。
+   - 桌面右上角可展开或收起侧栏。项目 Room 默认打开 Changes，另有 Files、Services 和 Tasks。前三项使用绑定项目，Tasks 按派工来源列出跨项目任务。Global 只显示 Tasks。返回项目 Room 时恢复该项目在当前浏览器标签页选中的页签。
+   - Tasks 将活跃派工置顶，显示等待或运行状态，历史派工按结束时间倒序。任务卡显示项目别名、模式、Provider、标题、时间与结果，可展开目标或报告、查看工作区当前改动及进入子会话。
 3. **消息流（居中 880px 列）**：
    - 用户消息沿用靠右 `UserMessage` 气泡，`@claude` 等模型点名芯片使用高亮标签样式；
    - 助手回复采用无边框纯聊天流（不套卡片外框），与 `UserMessage` 对称在正文上方展示轻量单行署名栏（Provider 名 · 模型简称 · 时间 / 耗时 + `Copy`，流式回复中显示蓝点 `Replying…` 与无边框 `Stop`），正文复用 `AssistantMessage`；
@@ -246,6 +249,7 @@ WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, afterSeq }`。省�
 4. **底部输入区**：
    - 待处理审批/提问区（仅在后台任务 `waiting_user` 时固定浮现，内嵌原 `ApprovalCard` / `QuestionCard`）；
    - 成员出场栏（单行轻量无边框开关，选中用 `--accent-bg-2` / `--accent` 浅底高亮，展示 Lead 星标与实时额度百分比，`@` 输入支持键盘补全模型名）；
+   - 输入框底栏左侧是附件，右侧是 `New topic` 和一个共用按钮位。有非空白文字或附件时显示 Send，运行中也可以发送追加消息；草稿为空时，运行中显示 Stop，空闲时显示禁用的 Send。`New topic` 直接开启新话题，等待连接、成员忙碌或重置请求进行中时禁用。
    - 文字草稿、已上传附件和消息引用填充按 Room 隔离。Global 沿用 `draft:room` 和 `draft:room:attachments`，项目使用 `draft:room:<roomId>` 和 `draft:room:<roomId>:attachments`。
 
 ---

@@ -68,3 +68,5 @@
 :global(.tok-heading), :global(.tok-strong) { font-weight: 600; }
 :global(.tok-emphasis) { font-style: italic; }
 :global(.tok-link) { text-decoration: underline; }
+
+.writeDisabled { margin: 0; padding: 6px 16px; color: var(--text-2); font-size: 12px; }

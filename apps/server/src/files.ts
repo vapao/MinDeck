@@ -1,7 +1,28 @@
 import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { CreateProjectEntryBody, DeleteProjectEntryBody, ProjectFilesResponse, SaveProjectFileBody } from '@mindeck/shared';
+import { fileContentConflict } from '@mindeck/shared';
 import { HubError } from './hub';
+
+/** 已删除的文件仍可看 Git diff，检查最近的现存祖先以保留工作区边界。 */
+export async function workspaceReadPath(cwd: string, input: string, allowMissing = false) {
+  if (input.includes('\0')) throw new HubError(400, 'Invalid path');
+  const root = await realpath(cwd);
+  const abs = resolve(cwd, input);
+  if (abs !== cwd && !abs.startsWith(cwd + sep)) throw new HubError(400, 'Path is outside the workspace');
+  let ancestor = abs;
+  while (true) {
+    try {
+      const real = await realpath(ancestor);
+      if (real !== root && !real.startsWith(root + sep)) throw new HubError(400, 'Path is outside the workspace');
+      return abs;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      if (!allowMissing || ancestor === cwd) throw new HubError(404, 'File not found');
+      ancestor = dirname(ancestor);
+    }
+  }
+}
 
 export async function listProjectFiles(cwd: string, path: string, query: string, hidden: boolean): Promise<ProjectFilesResponse> {
   const root = await realpath(cwd);
@@ -95,7 +116,7 @@ export async function saveProjectFile(cwd: string, body: SaveProjectFileBody): P
   if (!info?.isFile()) throw new HubError(404, 'File no longer exists or is not a regular file');
   // 与预览读取（output-files）同样用 TextDecoder 解码，BOM 处理一致，否则带 BOM 的文件永远判为冲突
   if (body.expected !== undefined && new TextDecoder().decode(await readFile(abs)) !== body.expected) {
-    throw new HubError(409, 'This file changed on disk since you started editing');
+    throw new HubError(409, fileContentConflict);
   }
   await writeFile(abs, body.content);
 }

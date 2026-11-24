@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
+import { fileContentConflict } from '@mindeck/shared'
 import { flushSync } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronLeft, ChevronRight, Copy, Download } from 'lucide-react'
 import Markdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { api, type OutputFile } from '../api'
+import { api, fileTargetUrl, type FileTarget, type OutputFile } from '../api'
 import { navigate } from '../router'
 import { dialog } from './Dialog'
 import { PreviewCode } from './PreviewCode'
@@ -13,7 +14,7 @@ import styles from './FilePreview.module.css'
 import modal from './Dialog.module.css'
 
 // 从 Changes 打开时传入 discard；返回 true 表示已丢弃。
-type Selected = { sessionId: string; path: string; line?: number; attachmentId?: string; image?: { url: string; name: string; downloadUrl?: string }; discard?: (path: string) => Promise<boolean> }
+type Selected = { target: FileTarget; path: string; line?: number; attachmentId?: string; image?: { url: string; name: string; downloadUrl?: string }; discard?: (path: string) => Promise<boolean> }
 let state: { selected: Selected | null } = { selected: null }
 const listeners = new Set<() => void>()
 function update(next: Partial<typeof state>) {
@@ -21,7 +22,7 @@ function update(next: Partial<typeof state>) {
   listeners.forEach((l) => l())
 }
 const usePreviewState = () => useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l) } }, () => state)
-const previewKey = (s: Selected) => `${s.attachmentId ?? s.sessionId}:${s.path}:${s.line}:${!!s.discard}`
+const previewKey = (s: Selected) => `${s.attachmentId ?? fileTargetUrl(s.target)}:${s.path}:${s.line}:${!!s.discard}`
 // 当前预览有未保存的编辑时，切到别的文件前先确认放弃
 let confirmLeave: (() => Promise<boolean>) | null = null
 async function select(next: Selected) {
@@ -30,23 +31,23 @@ async function select(next: Selected) {
   if (confirmLeave && !(await confirmLeave())) return
   update({ selected: next })
 }
-export function showFile(sessionId: string, path: string, line?: number) {
-  void select({ sessionId, path, line })
+export function showFile(target: FileTarget, path: string, line?: number) {
+  void select({ target, path, line })
 }
-export function showDiff(sessionId: string, path: string, discard: (path: string) => Promise<boolean>) {
-  void select({ sessionId, path, discard })
+export function showDiff(target: FileTarget, path: string, discard: (path: string) => Promise<boolean>) {
+  void select({ target, path, discard })
 }
 // 不属于会话输出目录的图片（聊天附件、待发送草稿）：直接给 URL，不走 output 接口
 export function showImage(url: string, name: string, downloadUrl?: string) {
-  void select({ sessionId: '', path: url, image: { url, name, downloadUrl } })
+  void select({ target: { sessionId: '' }, path: url, image: { url, name, downloadUrl } })
 }
 export function showAttachment(id: string, name: string) {
-  void select({ sessionId: '', path: name, attachmentId: id })
+  void select({ target: { sessionId: '' }, path: name, attachmentId: id })
 }
 /** 正在预览的路径，供文件树高亮 */
-export function usePreviewPath(sessionId: string) {
+export function usePreviewPath(target: FileTarget) {
   const { selected } = usePreviewState()
-  return selected?.sessionId === sessionId ? selected.path : undefined
+  return selected && fileTargetUrl(selected.target) === fileTargetUrl(target) ? selected.path : undefined
 }
 export function fileReference(href: string) {
   if (!href || href.startsWith('#') || href.startsWith('//')) return null
@@ -147,7 +148,7 @@ function formatJson(text: string): string | null {
     return token
   }).join('')
 }
-function Preview({ sessionId, path, line, attachmentId, image, discard, onDismiss, navigation }: Selected & { onDismiss?: () => void; navigation?: ImageNavigation }) {
+function Preview({ target, path, line, attachmentId, image, discard, onDismiss, navigation }: Selected & { onDismiss?: () => void; navigation?: ImageNavigation }) {
   const ref = useRef<HTMLDialogElement>(null)
   const [selectedMode, setMode] = useState<'diff' | 'file'>()
   const [source, setSource] = useState(!!line)
@@ -192,7 +193,14 @@ function Preview({ sessionId, path, line, attachmentId, image, discard, onDismis
   const base = useRef('')
   const [saving, setSaving] = useState(false)
   const client = useQueryClient()
-  const q = useQuery({ queryKey: attachmentId ? ['attachment', attachmentId] : ['output', sessionId, path], queryFn: () => attachmentId ? api.attachmentPreview(attachmentId) : api.outputFile(sessionId, path), staleTime: 0, retry: false, enabled: !image })
+  const q = useQuery({ queryKey: attachmentId ? ['attachment', attachmentId] : ['output', target, path], queryFn: () => attachmentId ? api.attachmentPreview(attachmentId) : api.outputFile(target, path), staleTime: 0, retry: false, enabled: !image })
+  const hiddenFiles = localStorage.getItem('files:showHidden') === 'true'
+  const projectFiles = useQuery({
+    queryKey: ['projectFiles', fileTargetUrl(target), 'dir', '', hiddenFiles],
+    queryFn: () => api.listProjectFiles(target, '', '', hiddenFiles),
+    enabled: 'workspaceId' in target && !!q.data?.editable,
+  })
+  const writeDisabled = 'workspaceId' in target ? projectFiles.data?.writeDisabled : undefined
   const mode = selectedMode ?? (discard && !q.isPending && (q.isError || q.data?.kind !== 'image') ? 'diff' : 'file')
   useEffect(() => { ref.current!.showModal() }, [])
   useEffect(() => {
@@ -332,17 +340,17 @@ function Preview({ sessionId, path, line, attachmentId, image, discard, onDismis
   }, [onDismiss])
   const requestClose = async () => { if (await confirmDiscard()) dismiss() }
   const save = async () => {
-    if (draft === null || saving) return
+    if (draft === null || saving || writeDisabled) return
     setSaving(true)
     try {
       // 编辑器内统一为 LF，按原文件换行写回，避免整份文件出现在 diff 里。
       const body = { path: q.data!.path, content: base.current.includes('\r\n') ? draft.replace(/\n/g, '\r\n') : draft }
       try {
-        await api.saveProjectFile(sessionId, { ...body, expected: base.current })
+        await api.saveProjectFile(target, { ...body, expected: base.current })
       } catch (err) {
-        if ((err as { status?: number }).status !== 409) throw err
+        if (!(err instanceof Error) || err.message !== fileContentConflict) throw err
         if (!await dialog.confirm({ title: 'File changed on disk', message: 'It was modified after you started editing, possibly by the agent. Overwrite it with your version?', ok: 'Overwrite', danger: true })) return
-        await api.saveProjectFile(sessionId, body)
+        await api.saveProjectFile(target, body)
       }
       await Promise.all(['projectFiles', 'changes', 'diff', 'file', 'output'].map((key) => client.invalidateQueries({ queryKey: [key] })))
       setDraft(null)
@@ -356,10 +364,10 @@ function Preview({ sessionId, path, line, attachmentId, image, discard, onDismis
   const html = !attachmentId && file?.kind === 'text' && /\.html?$/i.test(file.name)
   const json = useMemo(() => file?.kind === 'text' && (/\.json$/i.test(file.name) || /(?:[/+]json)$/.test(file.mime)) && !file.truncated && content !== undefined
     ? formatJson(content) : null, [file?.kind, file?.name, file?.mime, file?.truncated, content])
-  const htmlUrl = html ? api.previewUrl(sessionId, file!.path) : undefined
+  const htmlUrl = html ? api.previewUrl(target, file!.path) : undefined
   const local = file && !attachmentId && !image && mappedPath(file.path)
-  const url = attachmentId ? api.attachmentUrl(attachmentId) : image?.url ?? api.outputUrl(sessionId, path)
-  const downloadUrl = attachmentId ? api.attachmentUrl(attachmentId, true) : image?.downloadUrl ?? image?.url ?? api.outputUrl(sessionId, path, true)
+  const url = attachmentId ? api.attachmentUrl(attachmentId) : image?.url ?? api.outputUrl(target, path)
+  const downloadUrl = attachmentId ? api.attachmentUrl(attachmentId, true) : image?.downloadUrl ?? image?.url ?? api.outputUrl(target, path, true)
   const relativeToFile = (target: string) => target.startsWith('/') || target.startsWith('~/') ? target : `${file!.path.slice(0, file!.path.lastIndexOf('/') + 1)}${target}`
   const bindHtmlImages = (frame: HTMLIFrameElement) => {
     const doc = frame.contentDocument
@@ -409,7 +417,7 @@ function Preview({ sessionId, path, line, attachmentId, image, discard, onDismis
       <button className={modal.close} onClick={() => void requestClose()} aria-label="Close">×</button>
     </header>
     {mode === 'diff' && <>
-      <div className={styles.content}><DiffBody sessionId={sessionId} path={path} /></div>
+      <div className={styles.content}><DiffBody target={target} path={path} /></div>
       <footer className={`${modal.actions} ${styles.footer}`}>
         {discardButton}
       </footer>
@@ -427,15 +435,16 @@ function Preview({ sessionId, path, line, attachmentId, image, discard, onDismis
           {file.kind === 'markdown' && !source && !dirty ? <div className={styles.markdown}><Markdown remarkPlugins={[remarkGfm]} urlTransform={(value) => fileReference(value) ? (attachmentId ? '' : value) : defaultUrlTransform(value)} components={{ code: ({ className, children }) => {
             const language = /language-([^\s]+)/.exec(className ?? '')?.[1]
             return language ? <PreviewCode text={String(children)} language={language} /> : <code className={className}>{children}</code>
-          }, table: ({ node: _, ...props }) => <div className={styles.table}><table {...props} /></div>, img: ({ src, alt }) => { const f = fileReference(src ?? ''); return <img src={!attachmentId && f ? api.outputUrl(sessionId, relativeToFile(f.path)) : src || undefined} alt={alt} loading="lazy" /> }, a: ({ href, children }) => <a href={href || undefined} onClick={(e) => { const f = fileReference(href ?? ''); if (!attachmentId && f) { e.preventDefault(); showFile(sessionId, relativeToFile(f.path), f.line) } }} target="_blank" rel="noreferrer">{children}</a> }}>{file.content}</Markdown></div> : json !== null && !source && !dirty ? <CodeView key="json-preview" className={styles.code} text={json} path={file.name} mime={file.mime} /> : <CodeView key="source" className={styles.code} text={content!} path={file.name} mime={file.mime} line={line} editable={!!file.editable} dirty={dirty} onChange={edit} onSave={() => void save()} />}
+          }, table: ({ node: _, ...props }) => <div className={styles.table}><table {...props} /></div>, img: ({ src, alt }) => { const f = fileReference(src ?? ''); return <img src={!attachmentId && f ? api.outputUrl(target, relativeToFile(f.path)) : src || undefined} alt={alt} loading="lazy" /> }, a: ({ href, children }) => <a href={href || undefined} onClick={(e) => { const f = fileReference(href ?? ''); if (!attachmentId && f) { e.preventDefault(); showFile(target, relativeToFile(f.path), f.line) } }} target="_blank" rel="noreferrer">{children}</a> }}>{file.content}</Markdown></div> : json !== null && !source && !dirty ? <CodeView key="json-preview" className={styles.code} text={json} path={file.name} mime={file.mime} /> : <CodeView key="source" className={styles.code} text={content!} path={file.name} mime={file.mime} line={line} editable={!!file.editable && !writeDisabled} dirty={dirty} onChange={edit} onSave={() => void save()} />}
           {file.truncated && <p>Showing the first 512 KiB. Download for the complete file.</p>}
         </>}
         {file.kind === 'binary' && <p>{attachmentId ? 'No inline preview for this file. Download a copy to open it.' : 'No inline preview for this file. Open its location in Finder or download a copy.'}</p>}
       </>}
     </div>
+    {file?.editable && writeDisabled && <p className={styles.writeDisabled}>{writeDisabled}</p>}
     {file && dirty && <footer className={`${modal.actions} ${styles.footer}`}>
       <button className={modal.secondary} onClick={() => { void confirmDiscard().then((ok) => { if (ok) { setDraft(null); void q.refetch() } }) }}>Cancel</button>
-      <button className={modal.primary} onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
+      <button className={modal.primary} onClick={() => void save()} disabled={saving || !!writeDisabled}>{saving ? 'Saving…' : 'Save'}</button>
     </footer>}
     {file && !dirty && <footer className={`${modal.actions} ${styles.footer}`}>
       {file.kind === 'image' && discardButton}
@@ -451,7 +460,7 @@ function Preview({ sessionId, path, line, attachmentId, image, discard, onDismis
       e.preventDefault()
       navigation.step(e.key === 'ArrowLeft' ? -1 : 1)
     }} aria-label={navigation ? 'Image preview' : 'File preview'}>{body}</dialog>
-  return <>{preview}{gallery && <Preview key={gallery.images[gallery.index].url} sessionId="" path={gallery.images[gallery.index].url} image={gallery.images[gallery.index]} onDismiss={() => {
+  return <>{preview}{gallery && <Preview key={gallery.images[gallery.index].url} target={{ sessionId: '' }} path={gallery.images[gallery.index].url} image={gallery.images[gallery.index]} onDismiss={() => {
     setGallery(null)
     // Android Chrome：图片弹窗 showModal 期间报告 iframe 为 inert，关闭后 iframe 的滚动命中区域不刷新，滑动落到外层页面（下拉触发整页刷新）。
     // 等图片弹窗从 DOM 移除后把 iframe 隐藏两帧再恢复，迫使重建；在 close 当下做或只隐藏一帧，真机验证均无效
@@ -467,8 +476,8 @@ function Preview({ sessionId, path, line, attachmentId, image, discard, onDismis
   }} />}</>
 }
 
-function DiffBody({ sessionId, path }: { sessionId: string; path: string }) {
-  const q = useQuery({ queryKey: ['diff', sessionId, path], queryFn: () => api.fileDiff(sessionId, path), staleTime: 0, retry: false })
+function DiffBody({ target, path }: { target: FileTarget; path: string }) {
+  const q = useQuery({ queryKey: ['diff', target, path], queryFn: () => api.fileDiff(target, path), staleTime: 0, retry: false })
   if (q.error) return <p role="alert">{q.error.message}</p>
   if (!q.data) return <p>Loading…</p>
   if (q.data.binary) return <p>Binary file; no inline diff.</p>

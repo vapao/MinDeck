@@ -499,6 +499,7 @@ export type CreateProjectEntryBody = { path: string; dir: boolean };
 export type DeleteProjectEntryBody = { path: string; dir: boolean };
 /** PUT /api/sessions/:id/files/content；path 为预览返回的绝对路径，只覆盖 cwd 内已存在的 UTF-8 文本文件。
  * expected 为开始编辑时读到的内容，磁盘内容已不同则 409；省略表示确认覆盖 */
+export const fileContentConflict = 'This file changed on disk since you started editing';
 export type SaveProjectFileBody = { path: string; content: string; expected?: string };
 
 
@@ -586,6 +587,7 @@ export type RoomPayloads = {
 export type RoomEntry<K extends keyof RoomPayloads = keyof RoomPayloads> = {
   [P in K]: { roomId: string; seq: number; kind: P; provider: ProviderId | null; model: string | null; sessionId: string | null; payload: RoomPayloads[P]; createdAt: string }
 }[K];
+export type RoomTaskRecord = { start: RoomEntry<'task.started'>; end?: RoomEntry<'task.completed'>; sessionAvailable: boolean };
 export type RoomSummary = { roomId: string; workspace: Workspace | null; running: boolean; pendingCount: number; lastEntryAt: string | null };
 export type RoomState = {
   roomId: string;

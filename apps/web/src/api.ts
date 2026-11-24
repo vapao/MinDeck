@@ -1,6 +1,6 @@
 import type { ProjectFilesResponse, CreateServiceBody, ListServicesResponse, Service, ServiceLogResponse, UpdateServiceBody, CreateSessionBody, CreateSessionResponse, CreateWorkspaceBody, DeleteSessionResponse, DiffResponse, EntriesResponse, ForkSessionBody, ForkSessionResponse, FileResponse, InterruptResponse, ListChangesResponse, ListDirsResponse, ListSessionsResponse, ListWorkspacesResponse, ResolvePendingBody, ResolvePendingResponse, SendMessageBody, SendMessageResponse, SettingsResponse, SkillsResponse, UpdateSessionBody, UpdateSessionResponse, UpdateSettingsBody, UpdateWorkspaceBody, UploadAttachmentResponse, UsageResponse, Workspace } from '@mindeck/shared'
 import type { CreateTodoBody, InboxResponse, ListTodosResponse, Todo, TodoDraftResponse, UpdateTodoBody, ListSchedulesResponse, ListWakeupsResponse, RunScheduleResponse, Schedule, ScheduleConfig, UpdateStatusResponse } from '@mindeck/shared'
-import type { RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomSummary } from '@mindeck/shared'
+import type { RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomTaskRecord, RoomSummary } from '@mindeck/shared'
 import type { StewardMessageBody, StewardMessageResponse, StewardMemory, StewardResponse } from '@mindeck/shared'
 import type { StartReviewBody, StartReviewResponse } from '@mindeck/shared'
 import type { SaveSecretBody, Secret, SecretValueResponse, UpdateSecretBody } from '@mindeck/shared'
@@ -18,11 +18,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export type OutputFile = { path: string; name: string; size: number; mime: string; kind: string; content: string | null; truncated: boolean; editable?: boolean }
+export type FileTarget = { sessionId: string } | { workspaceId: string }
+export const fileTargetUrl = (target: FileTarget) => 'sessionId' in target
+  ? '/api/sessions/' + encodeURIComponent(target.sessionId)
+  : '/api/workspaces/' + encodeURIComponent(target.workspaceId)
 const roomUrl = (roomId: string) => '/api/rooms/' + encodeURIComponent(roomId)
 export const api = {
   listRooms: () => request<RoomSummary[]>('/api/rooms'),
   resetRoom: (roomId: string) => request<{ seq: number }>(roomUrl(roomId) + '/reset', { method: 'POST' }),
   room: (roomId: string) => request<RoomResponse>(roomUrl(roomId)),
+  roomTasks: (roomId: string) => request<RoomTaskRecord[]>(roomUrl(roomId) + '/tasks'),
   roomEntries: (roomId: string, before: number) => request<RoomPage>(`${roomUrl(roomId)}/entries?beforeSeq=${before}&limit=80`),
   configureRoom: (roomId: string, body: UpdateRoomConfigBody) => request<RoomConfig>(roomUrl(roomId) + '/config', { method: 'PATCH', body: JSON.stringify(body) }),
   roomMessage: (roomId: string, body: RoomMessageBody) => request<RoomMessageResponse>(roomUrl(roomId) + '/messages', { method: 'POST', body: JSON.stringify(body) }),
@@ -33,9 +38,9 @@ export const api = {
     return request<UploadAttachmentResponse>('/api/room/attachments', { method: 'POST', body: form })
   },
   updateStatus: () => request<UpdateStatusResponse>('/api/update-status'),
-  outputFile: (id: string, path: string) => request<OutputFile>(`/api/sessions/${id}/output?path=${encodeURIComponent(path)}`),
-  outputUrl: (id: string, path: string, download = false) => `/api/sessions/${id}/output/content?path=${encodeURIComponent(path)}${download ? '&download=1' : ''}`,
-  previewUrl: (id: string, path: string) => `/api/sessions/${id}/preview${path.split('/').map(encodeURIComponent).join('/')}`,
+  outputFile: (target: FileTarget, path: string) => request<OutputFile>(`${fileTargetUrl(target)}/output?path=${encodeURIComponent(path)}`),
+  outputUrl: (target: FileTarget, path: string, download = false) => `${fileTargetUrl(target)}/output/content?path=${encodeURIComponent(path)}${download ? '&download=1' : ''}`,
+  previewUrl: (target: FileTarget, path: string) => `${fileTargetUrl(target)}/preview${path.split('/').map(encodeURIComponent).join('/')}`,
   listWorkspaces: () => request<ListWorkspacesResponse>('/api/workspaces'),
   createWorkspace: (body: CreateWorkspaceBody) => request<Workspace>('/api/workspaces', { method: 'POST', body: JSON.stringify(body) }),
   updateWorkspace: (id: string, body: UpdateWorkspaceBody) => request<Workspace>(`/api/workspaces/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
@@ -66,14 +71,14 @@ export const api = {
   listSessions: () => request<ListSessionsResponse>('/api/sessions'),
   listEntries: (sessionId: string, q: string) => request<EntriesResponse>(`/api/sessions/${sessionId}/entries?q=${encodeURIComponent(q)}`),
   listSkills: (sessionId: string) => request<SkillsResponse>(`/api/sessions/${sessionId}/skills`),
-  listProjectFiles: (id: string, path: string, q: string, hidden: boolean) => request<ProjectFilesResponse>(`/api/sessions/${id}/files?${new URLSearchParams({ path, q, hidden: String(hidden) })}`),
-  createProjectEntry: (id: string, body: CreateProjectEntryBody) => request<{ ok: true }>(`/api/sessions/${id}/files`, { method: 'POST', body: JSON.stringify(body) }),
-  deleteProjectEntry: (id: string, body: DeleteProjectEntryBody) => request<{ ok: true }>(`/api/sessions/${id}/files`, { method: 'DELETE', body: JSON.stringify(body) }),
-  saveProjectFile: (id: string, body: SaveProjectFileBody) => request<{ ok: true }>(`/api/sessions/${id}/files/content`, { method: 'PUT', body: JSON.stringify(body) }),
-  listChanges: (sessionId: string) => request<ListChangesResponse>(`/api/sessions/${sessionId}/changes`),
-  discardChange: (sessionId: string, body: DiscardChangeBody) => request<{ ok: true }>(`/api/sessions/${sessionId}/changes/discard`, { method: 'POST', body: JSON.stringify(body) }),
-  fileDiff: (sessionId: string, path: string) => request<DiffResponse>(`/api/sessions/${sessionId}/diff?path=${encodeURIComponent(path)}`),
-  readFile: (sessionId: string, path: string) => request<FileResponse>(`/api/sessions/${sessionId}/file?path=${encodeURIComponent(path)}`),
+  listProjectFiles: (target: FileTarget, path: string, q: string, hidden: boolean) => request<ProjectFilesResponse>(`${fileTargetUrl(target)}/files?${new URLSearchParams({ path, q, hidden: String(hidden) })}`),
+  createProjectEntry: (target: FileTarget, body: CreateProjectEntryBody) => request<{ ok: true }>(`${fileTargetUrl(target)}/files`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteProjectEntry: (target: FileTarget, body: DeleteProjectEntryBody) => request<{ ok: true }>(`${fileTargetUrl(target)}/files`, { method: 'DELETE', body: JSON.stringify(body) }),
+  saveProjectFile: (target: FileTarget, body: SaveProjectFileBody) => request<{ ok: true }>(`${fileTargetUrl(target)}/files/content`, { method: 'PUT', body: JSON.stringify(body) }),
+  listChanges: (target: FileTarget) => request<ListChangesResponse>(`${fileTargetUrl(target)}/changes`),
+  discardChange: (target: FileTarget, body: DiscardChangeBody) => request<{ ok: true }>(`${fileTargetUrl(target)}/changes/discard`, { method: 'POST', body: JSON.stringify(body) }),
+  fileDiff: (target: FileTarget, path: string) => request<DiffResponse>(`${fileTargetUrl(target)}/diff?path=${encodeURIComponent(path)}`),
+  readFile: (target: FileTarget, path: string) => request<FileResponse>(`${fileTargetUrl(target)}/file?path=${encodeURIComponent(path)}`),
   updateSession: (sessionId: string, body: UpdateSessionBody) => request<UpdateSessionResponse>(`/api/sessions/${sessionId}`, { method: 'PATCH', body: JSON.stringify(body) }),
   forkSession: (sessionId: string, body: ForkSessionBody) => request<ForkSessionResponse>(`/api/sessions/${sessionId}/fork`, { method: 'POST', body: JSON.stringify(body) }),
   startReview: (sessionId: string, body: StartReviewBody) => request<StartReviewResponse>(`/api/sessions/${sessionId}/reviews`, { method: 'POST', body: JSON.stringify(body) }),

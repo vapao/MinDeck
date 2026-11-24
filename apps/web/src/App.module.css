@@ -117,7 +117,14 @@
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
 }
+.sidebar .primary {
+  flex: 0 1 auto;
+  max-height: 50%;
+  overflow-y: auto;
+}
 .primaryItem {
+  flex-shrink: 0;
+  text-decoration: none;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -129,6 +136,11 @@
   color: var(--text-2);
   font-weight: 500;
   cursor: pointer;
+}
+.primaryItem[data-project] {
+  margin-left: 24px;
+  padding-left: 20px;
+  font-size: 13px;
 }
 .primaryItem:hover {
   background: var(--hover);
@@ -142,6 +154,9 @@
 .primaryLabel {
   flex: 1;
   text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .badge {
   min-width: 20px;

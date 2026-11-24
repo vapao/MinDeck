@@ -1,7 +1,7 @@
 import { outputFile } from './output-files';
-import { createProjectEntry, deleteProjectEntry, editablePath, listProjectFiles, saveProjectFile } from './files';
+import { registerProjectRoutes, workspaceOutputFile } from './project-routes';
 import { randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 import Fastify from 'fastify';
@@ -20,8 +20,7 @@ import { coordinateConfigSchema } from './review';
 import { listClaudeSkills, verifyDeepseekConnection } from './providers/claude';
 import { listGeminiSkills } from './providers/gemini/skills';
 import { listCodexSkills } from './providers/codex';
-import { discardChange, fileDiff, listChanges, listEntries, readWorkspaceFile } from './changes';
-import type { CreateProjectEntryBody, DeleteProjectEntryBody, DiscardChangeBody, SaveProjectFileBody } from '@mindeck/shared';
+import { listEntries } from './changes';
 import { createServices } from './services';
 import { mindeckMcpFor, registerMcpRoute } from './mcp';
 import { readUpdateStatus } from './update-status';
@@ -281,44 +280,12 @@ app.post<{ Params: { id: string }; Body: StartReviewBody }>('/api/sessions/:id/r
   return reply.code(session.id === req.params.id ? 202 : 201).send(session);
 });
 
-app.get<{ Params: { id: string } }>('/api/sessions/:id/changes', (req) => listChanges(hub.getSession(req.params.id).cwd, hub.repositoryBusyReason));
-app.post<{ Params: { id: string }; Body: DiscardChangeBody }>('/api/sessions/:id/changes/discard', {
-  schema: { body: { type: 'object', additionalProperties: false, required: ['path', 'base', 'discard'], properties: {
-    path: { type: 'string', minLength: 1 }, base: { type: 'string', pattern: '^[a-f0-9]{40,64}$' }, discard: { enum: ['restore', 'delete'] },
-  } } },
-}, async (req) => {
-  await discardChange(hub.getSession(req.params.id).cwd, req.body, hub.withIdleRepository);
-  return { ok: true };
-});
-
-const pathQuery = { schema: { querystring: { type: 'object', required: ['path'], properties: { path: { type: 'string', minLength: 1 } } } } };
-app.get<{ Params: { id: string }; Querystring: { path: string } }>('/api/sessions/:id/diff', pathQuery, (req) => fileDiff(hub.getSession(req.params.id).cwd, req.query.path));
-app.get<{ Params: { id: string }; Querystring: { path: string } }>('/api/sessions/:id/file', pathQuery, (req) => readWorkspaceFile(hub.getSession(req.params.id).cwd, req.query.path));
-
-app.get<{ Params: { id: string }; Querystring: { path: string } }>('/api/sessions/:id/output', pathQuery, async (req, reply) => {
-  reply.header('cache-control', 'no-store');
-  const cwd = hub.getSession(req.params.id).cwd;
-  const file = await outputFile(cwd, req.query.path);
-  // 截断的内容保存会丢掉后半段，只允许完整读取的文本进入编辑。
-  return { ...file, editable: file.content !== null && !file.truncated && await editablePath(cwd, file.path) !== null };
-});
-app.get<{ Params: { id: string }; Querystring: { path: string; download?: string } }>('/api/sessions/:id/output/content', pathQuery, async (req, reply) => {
-  const file = await outputFile(hub.getSession(req.params.id).cwd, req.query.path, false);
-  if (file.kind === 'directory') throw new HubError(400, 'Directories cannot be downloaded');
-  const inline = ['image', 'pdf', 'audio', 'video'].includes(file.kind) && req.query.download !== '1';
-  reply.header('cache-control', 'no-store').header('x-content-type-options', 'nosniff')
-    .header('content-security-policy', "sandbox; default-src 'none'")
-    .header('content-disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.name).replace(/'/g, '%27')}`);
-  return reply.type(inline ? file.mime : 'application/octet-stream').send(createReadStream(file.path));
-});
-
-// URL 保留绝对路径的目录层级，让 HTML、CSS 和 JS 中的相对资源引用由浏览器自然解析。
-app.get<{ Params: { id: string; '*': string } }>('/api/sessions/:id/preview/*', async (req, reply) => {
-  const file = await outputFile(hub.getSession(req.params.id).cwd, `/${req.params['*']}`, false);
-  if (file.kind === 'directory') throw new HubError(400, 'Directories cannot be previewed');
-  reply.header('cache-control', 'no-store').header('x-content-type-options', 'nosniff');
-  return reply.sendFile(file.name, dirname(file.path), { cacheControl: false, etag: false, lastModified: false });
-});
+registerProjectRoutes(app, '/api/sessions/:id', (id) => hub.getSession(id).cwd, outputFile, hub);
+registerProjectRoutes(app, '/api/workspaces/:id', (id) => {
+  const workspace = store.getWorkspace(id);
+  if (!workspace) throw new HubError(404, 'Workspace not found');
+  return workspace.path;
+}, workspaceOutputFile, hub);
 
 app.get<{ Params: { id: string }; Querystring: { q?: string } }>('/api/sessions/:id/entries', (req) => listEntries(hub.getSession(req.params.id).cwd, req.query.q ?? ''));
 
@@ -329,36 +296,6 @@ app.get<{ Params: { id: string } }>('/api/sessions/:id/skills', async (req): Pro
   // Codex 内置（system）和插件带的 skill 不进补全列表；只是不显示，Agent 照样能用，手打 $name 也照样生效
   const skills = provider === 'codex' ? (await listCodexSkills(cwd)).filter((s) => s.scope !== 'system' && !s.pluginId) : await listClaudeSkills(cwd);
   return { skills: skills.map(({ name, description }) => ({ name, description })) };
-});
-
-app.get<{ Params: { id: string }; Querystring: { path?: string; q?: string; hidden?: boolean } }>('/api/sessions/:id/files', {
-  schema: { querystring: { type: 'object', properties: { path: { type: 'string' }, q: { type: 'string' }, hidden: { type: 'boolean' } } } },
-}, async (req) => {
-  const cwd = hub.getSession(req.params.id).cwd;
-  return { ...await listProjectFiles(cwd, req.query.path ?? '', req.query.q ?? '', req.query.hidden ?? false), writeDisabled: hub.repositoryBusyReason(cwd) };
-});
-
-const projectEntryBody = { schema: { body: { type: 'object', additionalProperties: false, required: ['path', 'dir'], properties: {
-  path: { type: 'string', minLength: 1 }, dir: { type: 'boolean' },
-} } } };
-app.post<{ Params: { id: string }; Body: CreateProjectEntryBody }>('/api/sessions/:id/files', projectEntryBody, async (req) => {
-  const cwd = hub.getSession(req.params.id).cwd;
-  await hub.withIdleRepository(cwd, () => createProjectEntry(cwd, req.body), 'Creating a file or folder');
-  return { ok: true };
-});
-app.delete<{ Params: { id: string }; Body: DeleteProjectEntryBody }>('/api/sessions/:id/files', projectEntryBody, async (req) => {
-  const cwd = hub.getSession(req.params.id).cwd;
-  await hub.withIdleRepository(cwd, () => deleteProjectEntry(cwd, req.body), 'Deleting a file or folder');
-  return { ok: true };
-});
-
-app.put<{ Params: { id: string }; Body: SaveProjectFileBody }>('/api/sessions/:id/files/content', {
-  bodyLimit: 4 * 1024 * 1024,
-  schema: { body: { type: 'object', additionalProperties: false, required: ['path', 'content'], properties: { path: { type: 'string', minLength: 1 }, content: { type: 'string' }, expected: { type: 'string' } } } },
-}, async (req) => {
-  const cwd = hub.getSession(req.params.id).cwd;
-  await hub.withIdleRepository(cwd, () => saveProjectFile(cwd, req.body), 'Saving a file');
-  return { ok: true };
 });
 
 app.patch<{ Params: { id: string }; Body: UpdateSessionBody }>(
@@ -455,6 +392,8 @@ for (const base of ['/api/room', '/api/rooms/:roomId']) {
     const room = rooms.get(req.params.roomId);
     return reply.header('cache-control', 'no-store').send({ ...room.state(), ...room.page() });
   });
+  app.get<{ Params: RoomParams }>(`${base}/tasks`, (req, reply) =>
+    reply.header('cache-control', 'no-store').send(rooms.get(req.params.roomId).taskList()));
   app.get<{ Params: RoomParams; Querystring: { beforeSeq?: number; limit?: number } }>(`${base}/entries`, {
     schema: { querystring: { type: 'object', properties: { beforeSeq: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1, maximum: 200 } } } },
   }, (req) => rooms.get(req.params.roomId).page(req.query.beforeSeq, req.query.limit));

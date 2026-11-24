@@ -11,7 +11,7 @@ export function NavigationTitle({ children }: { children: string }) {
     <button type="button" className={styles.trigger} aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded={nav.open}
       aria-label={`${children}, open navigation${nav.pending ? ', items need attention' : ''}`} onClick={nav.show}>
       <span className={styles.icon}><Menu size={20} />{nav.pending && <i className={styles.dot} />}</span>
-      {children}
+      <span className={styles.title}>{children}</span>
     </button>
   )
 }

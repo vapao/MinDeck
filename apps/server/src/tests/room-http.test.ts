@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { on, once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -61,6 +61,7 @@ test('Room HTTP and WS preserve running sessions and replay task completion by i
   const view = await (await fetch(url + '/api/room')).json();
   assert.deepEqual(view.config, { lead: 'codex', enabled: ['codex'] });
   assert.deepEqual(view.entries, [start, end]);
+  assert.deepEqual(await (await fetch(url + '/api/rooms/global/tasks')).json(), [{ start, end, sessionAvailable: true }]);
   const invalid = await fetch(url + '/api/room/messages', json('POST', { text: 'check', attachmentIds: ['missing'] }));
   assert.equal(invalid.status, 400);
   assert.deepEqual(store.roomPage('global', Number.MAX_SAFE_INTEGER, 80).entries, [start, end]);
@@ -172,4 +173,35 @@ test('Room HTTP summaries, reset conflicts and WS replay and live events stay sc
     const error = await next();
     assert.ok(error.type === 'error' && error.code === 'not_found');
   } finally { await messages.return!(); ws.close(); }
+});
+
+test('workspace file routes enforce registration, preview boundaries and overlapping Room worker locks', { timeout: 15_000 }, async (t) => {
+  const { store, root, url } = await fixture(t);
+  const project = join(root, 'project');
+  const child = join(project, 'child');
+  mkdirSync(child, { recursive: true });
+  writeFileSync(join(root, 'outside.txt'), 'outside');
+  symlinkSync(join(root, 'outside.txt'), join(project, 'linked.txt'));
+  const now = new Date().toISOString();
+  store.createWorkspace({ id: 'project', path: project, alias: 'Project', createdAt: now });
+  const base = url + '/api/workspaces/project';
+  assert.equal((await fetch(url + '/api/workspaces/missing/files')).status, 404);
+  for (const endpoint of ['/file', '/diff', '/output', '/output/content']) {
+    for (const path of ['../outside.txt', 'linked.txt']) {
+      assert.equal((await fetch(base + endpoint + '?path=' + encodeURIComponent(path))).status, 400);
+    }
+  }
+  assert.equal((await fetch(base + '/preview' + project + '/linked.txt')).status, 400);
+  const entry = { path: 'note.txt', dir: false };
+  assert.equal((await fetch(base + '/files', json('POST', entry))).status, 200);
+  store.createSession({ id: 'child-worker', provider: 'codex', cwd: child, roomKind: 'execute', roomId: 'global', parentId: null,
+    providerSessionId: null, status: 'waiting_user', model: null, effort: null, permissionMode: 'approval', title: null, archivedAt: null, createdAt: now, updatedAt: now });
+  assert.ok((await (await fetch(base + '/files')).json()).writeDisabled);
+  assert.equal((await fetch(base + '/files/content', json('PUT', { path: join(project, entry.path), content: 'edited' }))).status, 409);
+  assert.equal((await fetch(base + '/files', json('DELETE', entry))).status, 409);
+  assert.equal((await (await fetch(base + '/output/content?path=note.txt')).text()), '');
+  store.setSessionStatus('child-worker', 'idle');
+  assert.equal((await fetch(base + '/files', json('DELETE', entry))).status, 200);
+  store.deleteWorkspace('project');
+  assert.equal((await fetch(base + '/changes')).status, 404);
 });

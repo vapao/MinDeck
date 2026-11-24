@@ -1,11 +1,11 @@
-import { useRef, useState, type ReactNode } from 'react'
-import type { RoomState } from '@mindeck/shared'
+import { useRef, type ReactNode } from 'react'
+import { globalRoomId, type RoomSummary } from '@mindeck/shared'
 import { useQuery } from '@tanstack/react-query'
 import { Bell, CalendarClock, LockKeyhole, ConciergeBell, FolderOpen, Inbox, ListTodo, MessageSquare, MessagesSquare, Plus, Settings } from 'lucide-react'
 import { api } from './api'
 import { formatTime } from './format'
 import { useAutoHideScrollbar } from './session/useAutoHideScrollbar'
-import { isTabPath, navigate, roomIdFromPath, usePathname } from './router'
+import { isTabPath, navigate, roomIdFromPath, roomPath, usePathname } from './router'
 import { useMediaQuery } from './session/useMediaQuery'
 import { useSessions } from './session/useSessions'
 import { inboxCount, useInbox } from './session/useInbox'
@@ -45,15 +45,10 @@ export default function App() {
   const screenLock = useScreenLock()
   usePresence(screenLock.locked)
 
-  const [roomState, setRoomState] = useState<RoomState>()
   const rooms = useQuery({ queryKey: ['rooms'], queryFn: api.listRooms, refetchInterval: 10_000 })
-  const live = roomState?.roomId === roomId ? roomState : undefined
-  const others = rooms.data?.filter((r) => r.roomId !== live?.roomId) ?? []
-  const roomPending = others.reduce((sum, r) => sum + r.pendingCount, live?.pendingRequests.length ?? 0)
-  const roomBusy = others.some((r) => r.running) || !!live && [...Object.values(live.members), ...live.tasks].some((s) => s.status === 'running' || s.status === 'waiting_user')
   const pending = inboxCount(inbox.data)
-  const primary = <PrimaryNavigation pathname={pathname} mobile={!desktop} pending={pending} roomPending={roomPending} roomBusy={roomBusy} />
-  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} onState={setRoomState} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/steward' ? <StewardPage /> : pathname === '/sessions' && !desktop ? <SessionListPage /> : <InboxPage />
+  const primary = <PrimaryNavigation pathname={pathname} mobile={!desktop} pending={pending} rooms={rooms.data} />
+  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/steward' ? <StewardPage /> : pathname === '/sessions' && !desktop ? <SessionListPage /> : <InboxPage />
 
   return (
     <>
@@ -63,7 +58,7 @@ export default function App() {
           <main className={styles.main} data-chat={sessionId || roomId ? '' : undefined}>{page}</main>
         </div>
       ) : (
-        <MobileNavigation pending={pending > 0 || roomPending > 0} menu={topLevel && <>{primary}<NavigationFooter /></>}>
+        <MobileNavigation pending={pending > 0 || !!rooms.data?.some((r) => r.pendingCount > 0)} menu={topLevel && <>{primary}<NavigationFooter /></>}>
           {page}
         </MobileNavigation>
       )}
@@ -117,30 +112,46 @@ function Sidebar({ activeId, screenLock, primary }: { activeId?: string; screenL
   )
 }
 
-function PrimaryNavigation({ pathname, mobile, pending, roomPending, roomBusy }: {
-  pathname: string; mobile: boolean; pending: number; roomPending: number; roomBusy: boolean
+function PrimaryNavigation({ pathname, mobile, pending, rooms }: {
+  pathname: string; mobile: boolean; pending: number; rooms?: RoomSummary[]
 }) {
   const unseenBrief = hasUnseenBrief(useSteward().data)
   const todos = useTodos(false).data?.length ?? 0
   const schedules = useQuery({ queryKey: ['schedules'], queryFn: api.listSchedules, refetchInterval: 30_000 })
   const nextRun = schedules.data?.map((s) => (s.enabled ? s.nextRunAt : null)).filter((at): at is string => !!at).sort()[0]
   const items = [
-    { path: '/room', label: 'Room', Icon: MessagesSquare, status: roomPending ? <span className={styles.badge}>{roomPending}</span> : roomBusy && <span className={styles.roomRunning} title="Room active" /> },
     { path: '/steward', label: 'Steward', Icon: ConciergeBell, status: unseenBrief && pathname !== '/steward' && <span className={styles.dot} title="New brief" /> },
     { path: '/', label: 'Inbox', Icon: Inbox, status: pending > 0 && <span className={styles.badge}>{pending}</span> },
     { path: '/todos', label: 'Todos', Icon: ListTodo, status: todos > 0 && <span className={styles.hint}>{todos} open</span> },
     ...(mobile ? [{ path: '/sessions', label: 'Sessions', Icon: MessageSquare, status: null }] : []),
     { path: '/schedules', label: 'Automations', Icon: CalendarClock, status: nextRun && <span className={styles.hint} title={new Date(nextRun).toLocaleString('en-GB')}>next {new Date(nextRun).toDateString() === new Date().toDateString() ? formatTime(nextRun) : new Date(nextRun).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit' })}</span> },
   ]
+  function roomLink(id: string, label: string, summary?: RoomSummary) {
+    const path = roomPath(id)
+    const current = pathname === path
+    return <a key={id} href={path} className={styles.primaryItem} data-project={id !== globalRoomId || undefined}
+      data-on={current || undefined} aria-current={current ? 'page' : undefined} onClick={(e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+        e.preventDefault()
+        navigate(path, { replace: mobile })
+      }}>
+      {id === globalRoomId && <MessagesSquare size={mobile ? 18 : 14} />}
+      <span className={styles.primaryLabel} title={label}>{label}</span>
+      {summary && (summary.pendingCount > 0 ? <span className={styles.badge}>{summary.pendingCount}</span> :
+        summary.running && <span className={styles.roomRunning} title="Room active" />)}
+    </a>
+  }
   return (
     <nav className={styles.primary} aria-label="Main navigation">
       {items.map(({ path, label, Icon, status }) => {
-        const current = pathname === path || (path === '/room' && !!roomIdFromPath(pathname)) || (path === '/' && pathname.startsWith('/inbox/'))
+        const current = pathname === path || (path === '/' && pathname.startsWith('/inbox/'))
         return <button key={path} type="button" className={styles.primaryItem} data-on={current || undefined} aria-current={current ? 'page' : undefined}
           onClick={() => navigate(path, { replace: mobile })}>
           <Icon size={mobile ? 18 : 14} /><span className={styles.primaryLabel}>{label}</span>{status}
         </button>
       })}
+      {roomLink(globalRoomId, 'Room', rooms?.find((r) => r.roomId === globalRoomId))}
+      {rooms?.map((r) => r.workspace && roomLink(r.roomId, r.workspace.alias, r))}
     </nav>
   )
 }

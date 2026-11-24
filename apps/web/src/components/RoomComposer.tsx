@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, File, LoaderCircle, Paperclip, Square, Star, X } from 'lucide-react'
+import { ArrowUp, File, LoaderCircle, MessageSquarePlus, Paperclip, Square, Star, X } from 'lucide-react'
 import { maxAttachmentBytes, maxAttachmentsPerMessage, roomMention, isAcpProvider, roomSpeakers, type Attachment, type RoomConfig, type RoomProvider, type RoomState, type Settings } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
@@ -16,9 +16,9 @@ function savedFiles(filesKey: string): DraftFile[] {
   return files.map((a) => ({ key: a.id, name: a.name, mimeType: a.mimeType, attachment: a }))
 }
 
-export function RoomComposer({ roomId, roomName, draftKey, config, available, members, deepseek, configuring, onToggle, connected, running, onStop, stopping, onSent }: {
+export function RoomComposer({ roomId, roomName, draftKey, config, available, members, deepseek, configuring, onToggle, connected, running, onStop, stopping, onNewTopic, resetting, onSent }: {
   roomId: string; roomName: string; draftKey: string; config: RoomConfig; available: RoomProvider[]; members: RoomState['members']; deepseek?: Settings['deepseek']; configuring: boolean; onToggle: (p: RoomProvider) => void
-  connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onSent: () => void
+  connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onNewTopic: () => void; resetting: boolean; onSent: () => void
 }) {
   const filesKey = `draft:${draftKey}:attachments`
   const [text, setText] = useState(() => readDraft(draftKey))
@@ -73,8 +73,9 @@ export function RoomComposer({ roomId, roomName, draftKey, config, available, me
   const unavailable = [...speakers].find((p) => !available.includes(p))
   const preflight = unavailable ? providerName[unavailable] + ' is unavailable in Settings.' : imageConflict ? 'DeepSeek Pro does not accept images. Remove the image or deselect DeepSeek.' : ''
   const waitingForSettings = !deepseek && (speakers.has('deepseek') || mentions.some((m) => m.toLowerCase() === '@all'))
+  const hasDraft = text.trim() !== '' || files.length > 0
   const eligible = !!config.lead && connected && !sending && !configuring && !preflight && !waitingForSettings && speakers.size > 0 &&
-    files.every((f) => f.attachment) && (!!text.trim() || files.length > 0)
+    files.every((f) => f.attachment) && hasDraft
   async function send() {
     if (!eligible || locked.current) return
     locked.current = true
@@ -142,17 +143,22 @@ export function RoomComposer({ roomId, roomName, draftKey, config, available, me
       <div className={composer.box} data-dragging={dragging || undefined}
         onDragOver={(e) => { e.preventDefault(); setDragging(e.dataTransfer.types.includes('Files')) }}
         onDragLeave={() => setDragging(false)} onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files) }}>
-        <textarea ref={input} className={composer.input} rows={1} value={text} readOnly={sending} placeholder={`Message ${roomName} Room or @mention…`} aria-label={`Message ${roomName} Room`}
+        <textarea ref={input} className={composer.input} rows={1} value={text} readOnly={sending} placeholder="Message Room or @mention…" aria-label={`Message ${roomName} Room`}
           aria-controls={options.length ? 'room-mentions' : undefined} aria-activedescendant={options.length ? 'mention-' + options[index] : undefined}
           onChange={(e) => { setText(e.target.value); syncMention(e.target) }} onKeyDown={keyDown} onBlur={() => setMention(null)}
           onClick={(e) => syncMention(e.currentTarget)} onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) syncMention(e.currentTarget) }}
           onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files) } }} />
         <div className={`${composer.bar} ${styles.composeBar}`}>
           <input ref={picker} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
-          <button className={composer.attach} title="Attach files" aria-label="Attach files" disabled={sending || files.length >= maxAttachmentsPerMessage} onClick={() => picker.current?.click()}><Paperclip size={16} /></button>
-          <span className={styles.grow} />
-          {running && <button className={composer.stop} aria-label="Stop all replies" title="Stop all replies" disabled={!connected || stopping} onClick={onStop}><Square size={12} /></button>}
-          <button className={composer.send} aria-label="Send" title="Send" disabled={!eligible} onClick={() => void send()}>{sending ? <LoaderCircle size={16} className={composer.spinner} /> : <ArrowUp size={16} />}</button>
+          <button className={composer.attach} title="Attach files" aria-label="Attach files" disabled={sending || files.length >= maxAttachmentsPerMessage} onClick={() => picker.current?.click()}><Paperclip size={15} /></button>
+          <button type="button" className={composer.fresh} aria-label="New topic"
+            title={running ? 'Wait for Room members to finish' : 'Start a new topic in this Room'} disabled={!connected || running || resetting}
+            onClick={onNewTopic}><MessageSquarePlus size={16} /></button>
+          {running && !hasDraft ? (
+            <button className={composer.stop} aria-label="Stop all replies" title="Stop all replies" disabled={!connected || stopping} onClick={onStop}><Square size={12} /></button>
+          ) : (
+            <button className={composer.send} aria-label="Send" title="Send" disabled={!eligible} onClick={() => void send()}>{sending ? <LoaderCircle size={16} className={composer.spinner} /> : <ArrowUp size={16} />}</button>
+          )}
         </div>
       </div>
     </div>

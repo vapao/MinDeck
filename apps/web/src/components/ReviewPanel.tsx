@@ -29,7 +29,7 @@ type Props = {
 
 export function ReviewPanel({ page, sessionId, provider, empty, spawnGranted, disabledReason, onSelect, onClose, onStarted }: Props) {
   const client = useQueryClient()
-  const changes = useQuery({ queryKey: ['changes', sessionId], queryFn: () => api.listChanges(sessionId), enabled: page === 'menu' })
+  const changes = useQuery({ queryKey: ['changes', { sessionId }], queryFn: () => api.listChanges({ sessionId }), enabled: page === 'menu' })
   const count = changes.data?.files.length ?? 0
   const inline = page === 'inline-simplify'
   const kind = page === 'inline-simplify' ? 'simplify' : page
