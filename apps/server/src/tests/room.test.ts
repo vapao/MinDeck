@@ -85,6 +85,51 @@ test('a completed Room message is published before dispatch and is not duplicate
   stop();
 });
 
+test('an advisor ending after a failed tool call publishes a Room error and rotates on its next turn', async (t) => {
+  const { room, live } = fixture(t);
+  room.configure({ enabled: ['claude'] });
+  await room.send({ text: 'Inspect the notes' });
+  const advisor = room.state().members.claude!;
+  const { onEvent } = live.get(advisor.id)!.options;
+  onEvent({ type: 'tool.started', payload: { toolUseId: 'read', name: 'read_file', summary: 'notes' } });
+  onEvent({ type: 'tool.completed', payload: { toolUseId: 'read', isError: true } });
+  onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 10, costUsd: 0 } });
+  const errors = room.page().entries.filter((e) => e.kind === 'error');
+  assert.deepEqual(errors.map((e) => [e.sessionId, e.payload.message]), [[advisor.id, 'Stopped without replying after a blocked or failed tool call.']]);
+  await room.send({ text: 'Continue' });
+  assert.notEqual(room.state().members.claude!.id, advisor.id);
+});
+
+test('a silent lead reuses its thread after dispatch, but an earlier dispatch does not excuse the next empty turn', async (t) => {
+  const { room, live, project } = fixture(t);
+  await room.send({ text: 'Inspect the project' });
+  const lead = room.state().members.codex!;
+  const { onEvent } = live.get(lead.id)!.options;
+  room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'Inspect' });
+  const finish = () => onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 10, costUsd: 0 } });
+  finish();
+  assert.ok(!room.page().entries.some((e) => e.kind === 'error'));
+  await room.send({ text: 'Discuss another idea' });
+  assert.equal(room.state().members.codex!.id, lead.id);
+  finish();
+  assert.deepEqual(room.page().entries.filter((e) => e.kind === 'error').map((e) => e.payload.message), ['Stopped without replying.']);
+  await room.send({ text: 'Continue' });
+  assert.notEqual(room.state().members.codex!.id, lead.id);
+});
+
+test('a pre-upgrade Gemini advisor with an empty last turn rotates without a prior Room error entry', async (t) => {
+  const { room, hub, store, root, live } = fixture(t);
+  const old = hub.createSession('gemini', join(root, 'room/advisors/gemini'), { roomKind: 'advisor' });
+  store.setProviderSessionId(old.id, 'previous-native-session');
+  store.syncRoomMember('gemini', old.id, 0);
+  store.appendEvent(old.id, { type: 'turn.started', payload: {} });
+  store.appendEvent(old.id, { type: 'turn.completed', payload: { reason: 'completed', durationMs: 1, costUsd: 0 } });
+  await room.send({ text: '@gemini continue' });
+  const next = room.state().members.gemini!;
+  assert.notEqual(next.id, old.id);
+  assert.match(live.get(next.id)!.sent[0].text, /read_file/);
+});
+
 test('advisor receives new task result after speaking during the scout, including on replay and across pages', async (t) => {
   const { room, hub, live, project, reply, store, attachments } = fixture(t);
   const file = attachments.save('room', 'capture.png', 'image/png', Buffer.from('capture'));

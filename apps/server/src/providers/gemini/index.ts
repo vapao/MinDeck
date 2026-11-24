@@ -115,7 +115,11 @@ export function startGeminiSession({ cwd, roomKind, resume, model, effort, permi
     // allow_always 可能写进个人 CLI 配置；Hub 的单次授权只回传 allow_once。
     const once = options.find((o) => o.kind === 'allow_once');
     const allowed = geminiRoomPermission(roomKind, toolCall.name);
-    if (allowed === false || signal.aborted || turn.signal.aborted) return { outcome: { outcome: 'cancelled' } };
+    if (signal.aborted || turn.signal.aborted) return { outcome: { outcome: 'cancelled' } };
+    if (allowed === false) {
+      const reject = options.find((o) => o.kind === 'reject_once');
+      return { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } };
+    }
     const autoApprove = roomKind === 'scout' || mindeckMcp.autoApprove.some((name) => toolCall.name === `mcp_mindeck_${name}`);
     if (once && autoApprove) {
       return { outcome: { outcome: 'selected', optionId: once.optionId } };

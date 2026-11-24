@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { maxAttachmentsPerMessage, roomProviders, type EventPayloads, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type RoomProvider, type RoomServerMessage, type RoomState, type Session } from '@mindeck/shared';
+import { maxAttachmentsPerMessage, roomProviders, type AgentEvent, type EventPayloads, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type RoomProvider, type RoomServerMessage, type RoomState, type Session } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import { sharedMemoryList } from './steward';
 import type { Store } from './store/db';
@@ -14,9 +14,11 @@ const busy = (s: Session) => s.status === 'running' || s.status === 'waiting_use
 const noRepeat = '以自己的身份独立发言。已有其他模型发言时，跳过共识，只补充遗漏、反例或替代方案。';
 function role(provider: RoomProvider, kind: 'lead' | 'advisor') {
   const name = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', deepseek: 'DeepSeek' }[provider];
-  return `你是 MinDeck Room 的 ${name} ` + (kind === 'lead'
-    ? '主力。具体项目的调查与修改都通过 room_dispatch 派到已注册项目。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
-    : '参谋。根据群聊、附件与探路摘要讨论方案。');
+  const identity = kind === 'lead' ? '主力' : '参谋';
+  const boundary = '你没有本地文件读写、终端或联网权限。严禁调用 read_file 等本地工具、执行命令或访问网络，即使工具列表中出现了这些工具。';
+  return `你是 MinDeck Room 的 ${name} ${identity}。${boundary}` + (kind === 'lead'
+    ? '所有项目调查与修改都通过 room_dispatch 派到已注册项目。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
+    : '仅根据群聊、已传入的附件内容与探路摘要讨论。回溯群聊只用 search_room_history；需要查看项目代码时，建议主力派 scout。');
 }
 
 function context(entries: Iterable<RoomEntry>, maxCount?: number, ownSessionId?: string) {
@@ -70,6 +72,26 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     publish(store.appendRoomEntry('error', { message: error instanceof Error ? error.message : String(error) }, session, actualModel(session)));
   }
 
+  function lastTurn(id: string) {
+    const start = store.latestEvent(id, 'turn.started');
+    return start ? store.eventsAfter(id, start.seq - 1) : [];
+  }
+
+  function emptyTurnError(s: Session, events: AgentEvent[]) {
+    if (!events.some((e) => e.type === 'turn.completed' && e.payload.reason === 'completed') ||
+        events.some((e) => e.type === 'message.completed')) return;
+    if (s.roomKind === 'lead') {
+      const last = store.getState<{ sessionId: string; turnSeq: number }>(`room.lastDispatch.${s.provider}`);
+      if (last?.sessionId === s.id && last.turnSeq === events[0].seq) return;
+      // 升级前没有派工回执。按 toolUseId 配对，失败的派工或同轮其他工具成功都不算。
+      const dispatchIds = new Set(events.flatMap((e) => e.type === 'tool.started' &&
+        ['mindeck/room_dispatch', 'mcp_mindeck_room_dispatch', 'mcp__mindeck__room_dispatch'].includes(e.payload.name) ? [e.payload.toolUseId] : []));
+      if (events.some((e) => e.type === 'tool.completed' && !e.payload.isError && dispatchIds.has(e.payload.toolUseId))) return;
+    }
+    return events.some((e) => e.type === 'tool.completed' && e.payload.isError)
+      ? 'Stopped without replying after a blocked or failed tool call.' : 'Stopped without replying.';
+  }
+
   function shouldRotate(s: Session, overflow: boolean, kind: 'lead' | 'advisor') {
     const defaults = hub.resolveSessionConfig(s.provider, {});
     const active = new Date(s.updatedAt);
@@ -77,7 +99,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     return s.roomKind !== kind || !s.providerSessionId || s.status === 'error' || overflow || s.model !== defaults.model || s.effort !== defaults.effort ||
       now.getTime() - active.getTime() > 6 * 3600_000 || now.toDateString() !== active.toDateString() ||
       (hub.contextTokens(s.id) ?? store.latestEvent(s.id, 'context.updated')?.payload.tokens ?? 0) >= 80_000 ||
-      store.latestEvent(s.id, 'turn.completed')?.payload.reason === 'interrupted';
+      store.latestEvent(s.id, 'turn.completed')?.payload.reason === 'interrupted' ||
+      (!busy(s) && !!emptyTurnError(s, lastTurn(s.id)));
   }
 
   function speak(provider: RoomProvider, through: number, user?: RoomEntry<'user'>, fileText = '') {
@@ -162,11 +185,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     publish(store.appendRoomEntry('assistant', { ...message, durationMs: stats?.durationMs ?? null, costUsd: stats?.costUsd ?? null }, s, actualModel(s)));
   }
 
-  function publishReplies(s: Session) {
+  function publishReplies(s: Session, events = lastTurn(s.id)) {
     // message.completed 已在 Hub 落库。Room 漏收实时事件时，从同一轮幂等补齐。
-    const from = store.latestEvent(s.id, 'turn.started')?.seq;
-    if (from === undefined) return;
-    const events = store.eventsAfter(s.id, from);
     const replies = events.filter((e) => e.type === 'message.completed');
     const end = events.findLast((e) => e.type === 'turn.completed');
     for (const reply of replies) {
@@ -185,8 +205,13 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       const e = msg.event;
       if (member && e.type === 'message.completed') publishReply(s, e.payload);
       if (member && (e.type === 'turn.completed' || e.type === 'turn.failed' || e.type === 'error')) {
-        publishReplies(s);
+        const events = lastTurn(s.id);
+        publishReplies(s, events);
         if (e.type !== 'turn.completed') errorEntry(s, e.payload.message);
+        else if (e.payload.reason === 'completed') {
+          const reason = emptyTurnError(s, events);
+          if (reason) errorEntry(s, reason);
+        }
       }
       if (e.type === 'session.status' || e.type.startsWith('approval.') || e.type.startsWith('user_input.')) {
         const task = tasks.get(s.id);
@@ -287,6 +312,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       const project = store.getWorkspaceByPath(workspace);
       if (!project) throw new HubError(400, 'Select a registered workspace');
       requireAvailable(provider);
+      const turnSeq = store.latestEvent(caller, 'turn.started')?.seq;
       const start = store.transaction(() => {
         const session = hub.createSession(provider, workspace, { parentId: caller, roomKind: mode, ...(mode === 'scout' && { permissionMode: 'approval' }) });
         const label = title?.trim() || goal.slice(0, 80);
@@ -308,6 +334,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         hub.failRoomStart(session.id, error);
         throw error;
       }
+      if (turnSeq !== undefined) store.setState(`room.lastDispatch.${lead.provider}`, { sessionId: caller, turnSeq });
       return { sessionId: session.id, startedSeq: start.seq };
     },
     subscribe(afterSeq: number, send: (msg: RoomServerMessage) => void) {
