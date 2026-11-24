@@ -141,12 +141,12 @@ test('advisor receives new task result after speaking during the scout, includin
   assert.ok(hub.repositoryBusyReason(project));
   reply(lead.id, 'investigating');
   const next = await room.send({ text: 'look @CLAUDE', attachmentIds: [file.id] });
-  assert.deepEqual(next.speakers, ['codex', 'claude']);
+  assert.deepEqual(next.speakers, ['claude']);
+  assert.equal(live.get(lead.id)!.sent.length, 1);
   const advisor = room.state().members.claude!;
   assert.equal(live.get(advisor.id)!.sent.at(-1)!.images[0].path, attachments.pathOf(file));
   assert.match(live.get(advisor.id)!.sent.at(-1)!.text, /任务 #\d+ 进行中/);
   reply(advisor.id, 'waiting for evidence');
-  reply(lead.id, 'waiting');
   const before = store.roomMembers().find((m) => m.provider === 'claude')!.lastSyncedSeq;
   reply(started.sessionId, 'See src/router.ts:71');
   const end = room.page().entries.find((e) => e.kind === 'task.completed')!;
@@ -191,6 +191,47 @@ test('Room sessions are hidden from ordinary MCP and unfinished review but retai
   assert.equal(store.nextSessionToReview('9999-01-01')?.id, ordinary.id);
 });
 
+test('explicit Room recipients override chips for one turn and all selected members receive the roster', async (t) => {
+  const { room, live, store } = fixture(t);
+  room.configure({ lead: 'gemini', enabled: ['codex'] });
+  const selected = await room.send({ text: 'Discuss @CLAUDE @gemini', speakers: ['claude', 'gemini'] });
+  assert.deepEqual(selected.speakers, ['gemini', 'claude']);
+  const { gemini, claude, codex } = room.state().members;
+  assert.equal(codex, undefined);
+  for (const member of [gemini!, claude!]) {
+    assert.match(live.get(member.id)!.sent[0].text, /本轮同时发言的成员有 gemini、claude。/);
+  }
+  const leadPrompt = live.get(gemini!.id)!.sent[0].text;
+  assert.match(leadPrompt, /room_dispatch 仅用于派发已注册项目的代码调查或修改，不要用它代替其他成员/);
+  assert.match(leadPrompt, /scout.*默认优先使用 codex/);
+  assert.deepEqual((await room.send({ text: '@claude', speakers: ['gemini'] })).speakers, ['gemini', 'claude']);
+  assert.deepEqual((await room.send({ text: 'Just you', speakers: ['claude'] })).speakers, ['claude']);
+  assert.doesNotMatch(live.get(claude!.id)!.sent.at(-1)!.text, /本轮同时发言的成员/);
+  assert.deepEqual(store.getState('room.enabled'), ['codex']);
+  assert.deepEqual((await room.send({ text: '@unknown', speakers: [] })).speakers, ['codex']);
+});
+
+test('workers ending without a visible final reply return a failed task and its reason to the lead', async (t) => {
+  const { room, live, project, reply } = fixture(t);
+  await room.send({ text: 'inspect' });
+  const lead = room.state().members.codex!;
+  for (const toolFailed of [false, true]) {
+    const worker = room.dispatch(lead.id, { workspace: project, mode: 'scout', goal: 'inspect' });
+    const { onEvent } = live.get(worker.sessionId)!.options;
+    if (toolFailed) {
+      onEvent({ type: 'tool.completed', payload: { toolUseId: 'read', isError: true } });
+      reply(worker.sessionId, ' \n ');
+    } else {
+      onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 1, costUsd: 0 } });
+    }
+    const end = room.page().entries.find((e) => e.kind === 'task.completed' && e.payload.startedSeq === worker.startedSeq);
+    assert.ok(end?.kind === 'task.completed');
+    assert.equal(end.payload.outcome, 'failed');
+    assert.equal(end.payload.summary, toolFailed ? 'Stopped without replying after a blocked or failed tool call.' : 'Stopped without replying.');
+    assert.ok(live.get(lead.id)!.sent.at(-1)!.text.includes(end.payload.summary));
+  }
+});
+
 test('advisor disables SDK tools and inherited MCP, scout refuses writable sandbox and permission requests', () => {
   const mcp = mindeckMcpFor('http://localhost:0/mcp', 'id');
   const advisor = claudeToolOptions('advisor', mcp);
@@ -224,7 +265,7 @@ test('pending worker decisions survive Room recovery and settle only their origi
   assert.equal(room.state().pendingRequests.length, 0);
 
   const filed = hub.fileQuestion(worker.sessionId, { question: 'which check?', options: [], multiSelect: false });
-  reply(worker.sessionId, 'waiting for a decision');
+  reply(worker.sessionId, '');
   assert.ok(!room.page().entries.some((e) => e.kind === 'task.completed'));
   live.get(lead.id)!.options.onEvent({ type: 'context.updated', payload: { tokens: 80_000 } });
   reply(lead.id, 'waiting for the worker');
@@ -254,15 +295,16 @@ test('a busy member rotates before consuming another input that exceeds the cont
   await room.send({ text: 'first' });
   const old = room.state().members.codex!;
   live.get(old.id)!.options.onEvent({ type: 'context.updated', payload: { tokens: 80_000 } });
-  const next = await room.send({ text: 'second' });
+  const next = await room.send({ text: '@codex @gemini second' });
   assert.equal(live.get(old.id)!.sent.length, 1);
-  assert.ok(store.roomMembers()[0].lastSyncedSeq < next.seq);
+  assert.ok(store.roomMembers().find((m) => m.provider === 'codex')!.lastSyncedSeq < next.seq);
   reply(old.id, 'first reply');
   await setImmediate();
   const current = room.state().members.codex!;
   assert.notEqual(current.id, old.id);
   assert.match(live.get(current.id)!.sent[0].text, /second/);
-  assert.equal(store.roomMembers()[0].lastSyncedSeq, next.seq);
+  assert.match(live.get(current.id)!.sent[0].text, /本轮同时发言的成员有 codex、gemini。/);
+  assert.equal(store.roomMembers().find((m) => m.provider === 'codex')!.lastSyncedSeq, next.seq);
 });
 
 test('a hot member excludes its own long reply from catch-up while a replacement receives its recent reply', async (t) => {
@@ -317,7 +359,7 @@ test('Room history backfills R1 and indexes new entries atomically, with literal
 
 test('advisor MCP exposes only literal history search and verbatim seq neighborhoods', async (t) => {
   const { room, project, connect } = fixture(t);
-  await room.send({ text: '@claude 历史搜索' });
+  await room.send({ text: '@codex @claude 历史搜索' });
   const { claude, codex } = room.state().members;
   const advisor = await connect(claude!.id);
   assert.deepEqual((await advisor.listTools()).tools.map((x) => x.name), ['search_room_history']);
@@ -345,7 +387,7 @@ test('advisor MCP exposes only literal history search and verbatim seq neighborh
 
 test('changing lead rotates both roles and routes outstanding scout results to the new lead', async (t) => {
   const { room, live, project, reply } = fixture(t);
-  await room.send({ text: 'start @claude' });
+  await room.send({ text: 'start @codex @claude' });
   const old = room.state().members;
   const task = room.dispatch(old.codex!.id, { mode: 'scout', workspace: project, provider: 'claude', goal: 'inspect' });
   room.configure({ lead: 'claude', enabled: ['codex', 'claude'] });
@@ -403,7 +445,7 @@ test('Claude and DeepSeek SDK restrict tools and MCP per Room role', () => {
 });
 
 test('DeepSeek availability and image constraints are enforced before appending a user entry', async (t) => {
-  const { room, attachments, store, hub, project } = fixture(t);
+  const { room, attachments, store, hub, project, live } = fixture(t);
   assert.deepEqual((await room.send({ text: 'hi @ALL' })).speakers, ['codex', 'claude', 'gemini']);
   const lead = room.state().members.codex!;
   assert.deepEqual((await room.send({ text: 'mail@DeepSeek @deepseek-test' })).speakers, ['codex']);
@@ -418,12 +460,19 @@ test('DeepSeek availability and image constraints are enforced before appending 
   const file = attachments.save('room', 'photo.png', 'image/png', Buffer.from('test'));
   await assert.rejects(room.send({ text: '@all', attachmentIds: [file.id] }), { statusCode: 400, message: /Remove the image or deselect/ });
   assert.deepEqual(room.page().entries, before);
+  assert.deepEqual((await room.send({ text: '@gemini', attachmentIds: [file.id] })).speakers, ['gemini']);
   assert.deepEqual((await room.send({ text: '@all' })).speakers, ['deepseek', 'codex', 'claude', 'gemini']);
   for (const provider of ['codex', 'claude', 'gemini', 'deepseek'] as const) {
     const task = room.dispatch(room.state().members.deepseek!.id, { mode: 'scout', provider, workspace: project, goal: 'inspect' });
     assert.equal(hub.getSession(task.sessionId).provider, provider);
     assert.equal(hub.getSession(task.sessionId).permissionMode, 'approval');
+    const prompt = live.get(task.sessionId)!.sent[0].text;
+    if (provider === 'codex') assert.doesNotMatch(prompt, /没有终端命令执行权限/);
+    else assert.match(prompt, /没有终端命令执行权限。严禁调用 run_command、Bash/);
+    if (provider === 'gemini') assert.match(prompt, /仅可用 read_file 读取已知路径/);
   }
+  const execute = room.dispatch(room.state().members.deepseek!.id, { mode: 'execute', provider: 'gemini', workspace: project, goal: 'implement' });
+  assert.doesNotMatch(live.get(execute.sessionId)!.sent[0].text, /没有终端命令执行权限|仅可用 read_file/);
   store.setDeepseekApiKey('');
   assert.deepEqual(room.state().config, { lead: 'codex', enabled: ['claude'] });
 });
@@ -432,7 +481,8 @@ test('Room and Steward share remembered facts, edits and deletions with cold and
   const { room, steward, live, connect } = fixture(t);
   const first = steward.remember('use metric units', true);
   const stewardId = steward.send('hello').sessionId;
-  await room.send({ text: '@claude hello' });
+  room.configure({ enabled: ['codex', 'claude'] });
+  await room.send({ text: 'hello' });
   const { codex, claude } = room.state().members;
   const last = (id: string) => live.get(id)!.sent.at(-1)!.text;
   for (const member of [codex!, claude!]) assert.match(last(member.id), /use metric units/);
@@ -441,13 +491,13 @@ test('Room and Steward share remembered facts, edits and deletions with cold and
   const { id } = JSON.parse((added.content as { text: string }[])[0].text);
   steward.send('continue');
   assert.match(last(stewardId), /prefer pnpm/);
-  await room.send({ text: '@claude continue' });
+  await room.send({ text: 'continue' });
   for (const member of [codex!, claude!]) assert.match(last(member.id), /prefer pnpm/);
   await room.send({ text: '@claude again' });
   assert.doesNotMatch(last(claude!.id), /prefer pnpm/);
   steward.updateMemory(first.id, 'use SI units');
   await client.callTool({ name: 'forget', arguments: { id } });
-  await room.send({ text: '@claude edited' });
+  await room.send({ text: 'edited' });
   for (const member of [codex!, claude!]) {
     assert.match(last(member.id), /use SI units/);
     assert.doesNotMatch(last(member.id), /prefer pnpm|use metric units/);

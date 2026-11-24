@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { maxAttachmentsPerMessage, roomProviders, type AgentEvent, type EventPayloads, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type RoomProvider, type RoomServerMessage, type RoomState, type Session } from '@mindeck/shared';
+import { maxAttachmentsPerMessage, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type RoomProvider, type RoomServerMessage, type RoomState, type Session } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import { sharedMemoryList } from './steward';
 import type { Store } from './store/db';
@@ -17,7 +17,7 @@ function role(provider: RoomProvider, kind: 'lead' | 'advisor') {
   const identity = kind === 'lead' ? '主力' : '参谋';
   const boundary = '你没有本地文件读写、终端或联网权限。严禁调用 read_file 等本地工具、执行命令或访问网络，即使工具列表中出现了这些工具。';
   return `你是 MinDeck Room 的 ${name} ${identity}。${boundary}` + (kind === 'lead'
-    ? '所有项目调查与修改都通过 room_dispatch 派到已注册项目。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
+    ? 'room_dispatch 仅用于派发已注册项目的代码调查或修改，不要用它代替其他成员在群聊中发言。只读仓库调查（scout）默认优先使用 codex。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
     : '仅根据群聊、已传入的附件内容与探路摘要讨论。回溯群聊只用 search_room_history；需要查看项目代码时，建议主力派 scout。');
 }
 
@@ -77,6 +77,11 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     return start ? store.eventsAfter(id, start.seq - 1) : [];
   }
 
+  function emptyReplySummary(events: AgentEvent[]) {
+    return events.some((e) => e.type === 'tool.completed' && e.payload.isError)
+      ? 'Stopped without replying after a blocked or failed tool call.' : 'Stopped without replying.';
+  }
+
   function emptyTurnError(s: Session, events: AgentEvent[]) {
     if (!events.some((e) => e.type === 'turn.completed' && e.payload.reason === 'completed') ||
         events.some((e) => e.type === 'message.completed')) return;
@@ -88,8 +93,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         ['mindeck/room_dispatch', 'mcp_mindeck_room_dispatch', 'mcp__mindeck__room_dispatch'].includes(e.payload.name) ? [e.payload.toolUseId] : []));
       if (events.some((e) => e.type === 'tool.completed' && !e.payload.isError && dispatchIds.has(e.payload.toolUseId))) return;
     }
-    return events.some((e) => e.type === 'tool.completed' && e.payload.isError)
-      ? 'Stopped without replying after a blocked or failed tool call.' : 'Stopped without replying.';
+    return emptyReplySummary(events);
   }
 
   function shouldRotate(s: Session, overflow: boolean, kind: 'lead' | 'advisor') {
@@ -103,7 +107,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       (!busy(s) && !!emptyTurnError(s, lastTurn(s.id)));
   }
 
-  function speak(provider: RoomProvider, through: number, user?: RoomEntry<'user'>, fileText = '') {
+  function speak(provider: RoomProvider, through: number, user?: RoomEntry<'user'>, fileText = '', speakers: RoomProvider[] = []) {
     const member = store.roomMembers().find((m) => m.provider === provider);
     let session = member && hub.getSession(member.sessionId);
     const previous = member?.lastSyncedSeq ?? 0;
@@ -115,7 +119,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const cold = !session || shouldRotate(session, overflow, kind);
     if (deferred.has(provider) || (session && cold && (busy(session) || hub.pendingRequests(session.id).length))) {
       const pending = deferred.get(provider) ?? [];
-      pending.push(user ? () => speak(provider, through, user, fileText) : () => wakeLead(through));
+      pending.push(user ? () => speak(provider, through, user, fileText, speakers) : () => wakeLead(through));
       deferred.set(provider, pending);
       return;
     }
@@ -138,6 +142,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       noRepeat,
       '以下按序号区分用户发言、模型建议与后台任务结果。', history,
       ...[...tasks.values()].filter((t) => t.seq <= through).map((t) => `[任务 #${t.seq} 进行中] ${t.payload.alias} · ${t.payload.title}`),
+      speakers.length > 1 && `本轮同时发言的成员有 ${speakers.join('、')}。每位成员都会收到这条用户消息并独立回复。`,
       request, fileText,
     ].filter(Boolean).join('\n\n');
     try {
@@ -177,6 +182,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const outcome = end?.type === 'turn.completed' ? end.payload.reason : end ? 'failed' : 'interrupted';
     if (outcome === 'completed' && hub.pendingRequests(session.id).length) return;
     const reply = events.findLast((e) => e.type === 'message.completed')?.payload.text ?? '';
+    if (outcome === 'completed' && !reply.trim()) return finish(start, session, 'failed', emptyReplySummary(events));
     finish(start, session, outcome, end?.type === 'error' || end?.type === 'turn.failed' ? end.payload.message : reply);
   }
 
@@ -282,12 +288,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         }
       }
       const { lead, enabled } = config();
-      const selected = new Set([...enabled, ...(speakers ?? [])]);
-      for (const m of text.matchAll(/(?:^|\s)@(codex|claude|gemini|deepseek|all)(?![a-z0-9_-])/gi)) {
-        const mention = m[1]!.toLowerCase();
-        if (mention === 'all') roomProviders.filter(available).forEach((p) => selected.add(p));
-        else selected.add(mention as RoomProvider);
-      }
+      const selected = roomSpeakers(text.match(roomMention) ?? [], enabled, roomProviders.filter(available), speakers);
       selected.forEach(requireAvailable);
       const ordered = [lead, ...roomProviders.filter((p) => p !== lead)].filter((p) => selected.has(p));
       if (!ordered.length) throw new HubError(400, 'Select or mention a Room member');
@@ -296,7 +297,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       }
       const user = store.appendRoomEntry('user', { text, attachments: files });
       publish(user);
-      for (const p of ordered) speak(p, user.seq, user, excerpts.join('\n\n'));
+      for (const p of ordered) speak(p, user.seq, user, excerpts.join('\n\n'), ordered);
       changed();
       return { seq: user.seq, speakers: ordered };
     },
@@ -328,6 +329,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       try {
         hub.sendMessage(session.id, goal, [], { sessionId: caller }, [goal,
           mode === 'scout' && '只读调查。用不超过 1500 字总结发现，保留文件路径、行号与依据。',
+          mode === 'scout' && provider !== 'codex' && '你没有终端命令执行权限。严禁调用 run_command、Bash 等命令执行工具。',
+          mode === 'scout' && provider === 'gemini' && '仅可用 read_file 读取已知路径的文件。',
           '最终回复自动回到 Room。说明实际结果、验证与未完成项。',
         ].filter(Boolean).join('\n\n'));
       } catch (error) {

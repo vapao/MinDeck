@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, File, LoaderCircle, Paperclip, Square, Star, X } from 'lucide-react'
-import { isImageMime, maxAttachmentBytes, maxAttachmentsPerMessage, roomProviders, type Attachment, type RoomConfig, type RoomProvider, type Settings } from '@mindeck/shared'
+import { maxAttachmentBytes, maxAttachmentsPerMessage, roomMention, roomProviders, roomSpeakers, type Attachment, type RoomConfig, type RoomProvider, type Settings } from '@mindeck/shared'
 import { api } from '../api'
-import { roomMention } from '../refs'
 import { providerName } from '../format'
 import { readDraft, saveDraft } from '../session/drafts'
 import { shownTypes, weekPace } from './RateMeter'
@@ -67,14 +66,9 @@ export function RoomComposer({ config, available, deepseek, configuring, onToggl
       )
     }
   }
-  const speakers = new Set(enabled)
   const mentions = text.match(roomMention) ?? []
-  for (const token of mentions) {
-    const name = token.slice(1).toLowerCase()
-    if (name === 'all') available.forEach((p) => speakers.add(p))
-    else speakers.add(name as RoomProvider)
-  }
-  const hasImage = files.some((f) => isImageMime(f.attachment?.mimeType ?? f.mimeType))
+  const speakers = roomSpeakers(mentions, enabled, available)
+  const hasImage = files.some((f) => (f.attachment?.mimeType ?? f.mimeType).startsWith('image/'))
   const imageConflict = speakers.has('deepseek') && hasImage && deepseek?.model === 'deepseek-v4-pro'
   const preflight = speakers.has('deepseek') && deepseek && !deepseek.apiKeyConfigured ? 'Configure the DeepSeek API key in Settings.'
     : imageConflict ? 'DeepSeek Pro does not accept images. Remove the image or deselect DeepSeek.' : ''

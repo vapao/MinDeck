@@ -534,6 +534,16 @@ export type ResolvePendingResponse = { seq: number };
 
 export const roomProviders = ['codex', 'claude', 'gemini', 'deepseek'] as const;
 export type RoomProvider = typeof roomProviders[number];
+export const roomMention = /((?<=^|\s)@(?:codex|claude|gemini|deepseek|all)(?![a-z0-9_-]))/gi;
+export function roomSpeakers(mentions: string[], enabled: RoomProvider[], available: RoomProvider[], speakers: RoomProvider[] = []) {
+  const selected = new Set(mentions.length || speakers.length ? speakers : enabled);
+  for (const token of mentions) {
+    const name = token.slice(1).toLowerCase();
+    if (name === 'all') available.forEach((p) => selected.add(p));
+    else selected.add(name as RoomProvider);
+  }
+  return selected;
+}
 export type RoomTaskMode = 'scout' | 'execute';
 export type RoomKind = 'lead' | 'advisor' | RoomTaskMode;
 export type RoomConfig = { lead: RoomProvider; enabled: RoomProvider[] };
@@ -558,7 +568,7 @@ export type RoomPage = { entries: RoomEntry[]; hasMore: boolean };
 export type RoomResponse = RoomState & RoomPage;
 export type UpdateRoomConfigBody = Partial<RoomConfig>;
 export type RoomInterruptBody = { provider?: RoomProvider };
-/** speakers 仅追加本轮成员，常驻开关由 PATCH config 单独更新。 */
+/** 本轮取 @ 点名与 speakers 的并集，两者均为空时使用常驻开关。 */
 export type RoomMessageBody = { text: string; attachmentIds?: string[]; speakers?: RoomProvider[] };
 export type RoomMessageResponse = { seq: number; speakers: RoomProvider[] };
 export type RoomDispatchBody = { mode: RoomTaskMode; workspace: string; goal: string; title?: string; provider?: ProviderId };

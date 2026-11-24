@@ -1,10 +1,10 @@
 import { File } from 'lucide-react'
-import { formatAttachmentSize, isImageMime, type Attachment, type InlineWorkflow, type MessageSource } from '@mindeck/shared'
+import { formatAttachmentSize, isImageMime, roomMention, type Attachment, type InlineWorkflow, type MessageSource } from '@mindeck/shared'
 import { api } from '../api'
 import { showAttachment, showImage } from './FilePreview'
 import { CopyMessage } from './AssistantMessage'
 import { coordinateGitLabels, coordinateStopLabels, formatTime, providerName } from '../format'
-import { roomMention, splitRefs } from '../refs'
+import { splitRefs } from '../refs'
 import { navigate } from '../router'
 import styles from './UserMessage.module.css'
 
