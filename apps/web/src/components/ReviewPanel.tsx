@@ -1,60 +1,116 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { X } from 'lucide-react'
-import type { Session, StartReviewBody } from '@mindeck/shared'
+import { ArrowLeft, ChevronRight, X } from 'lucide-react'
+import { defaultReviewer, providerIds, type ProviderId, type SendMessageBody } from '@mindeck/shared'
+import { CoordinateForm } from './CoordinateForm'
 import { api } from '../api'
 import { providerName } from '../format'
-import { Select } from './Select'
 import modal from './Dialog.module.css'
 import styles from './ReviewPanel.module.css'
 
-const scenarios: Record<StartReviewBody['kind'], { label: string; note: string; placeholder: string }> = {
-  clarify: { label: 'Clarify the problem', note: 'Work through your goals and key questions before choosing a direction.', placeholder: 'e.g. I am unsure whether we need a new feature or a simpler process.' },
-  plan: { label: 'Review a plan', note: 'Challenge the current direction or proposal, including documents discussed here.', placeholder: 'e.g. Is the recovery mechanism necessary?' },
-  code: { label: 'Review code changes', note: 'Review current uncommitted changes, including new files.', placeholder: 'e.g. Check whether the changes preserve the agreed behavior.' },
-  simplify: { label: 'Simplify the project', note: 'Survey the whole project, investigate promising areas and relevant history, then propose simplifications for you to choose.', placeholder: 'Optional: a milestone, directories, commits or related conversations to focus on.' },
+export const scenarios = {
+  plan: { label: 'Review plan', chips: ['Simpler alternatives', 'Critical assumptions', 'Counterexamples'] },
+  code: { label: 'Review changes', chips: ['Regression risks', 'Data boundaries', 'Requirement gaps'] },
+  simplify: { label: 'Simplify project', chips: ['Duplicate paths', 'Unused abstractions', 'Recent milestone'] },
+}
+export type ReviewPage = 'menu' | keyof typeof scenarios | 'inline-simplify' | 'coordinate'
+
+type Props = {
+  page: ReviewPage
+  sessionId: string
+  provider: ProviderId
+  empty: boolean
+  spawnGranted: boolean
+  disabledReason: string
+  onSelect: (page: ReviewPage | 'clarify') => void
+  onClose: () => void
+  onStarted: () => void
 }
 
-export function ReviewPanel({ sessionId, disabled, onClose, onStarted }: { sessionId: string; disabled: boolean; onClose: () => void; onStarted: (session: Session) => void }) {
-  const [kind, setKind] = useState<StartReviewBody['kind']>('plan')
-  const [focus, setFocus] = useState('')
-  const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
+export function ReviewPanel({ page, sessionId, provider, empty, spawnGranted, disabledReason, onSelect, onClose, onStarted }: Props) {
   const client = useQueryClient()
+  const changes = useQuery({ queryKey: ['changes', sessionId], queryFn: () => api.listChanges(sessionId), enabled: page === 'menu' })
+  const count = changes.data?.files.length ?? 0
+  const inline = page === 'inline-simplify'
+  const kind = page === 'inline-simplify' ? 'simplify' : page
+  const preference = `workflow:reviewer:${provider}`
+  const [reviewer, setReviewer] = useState<ProviderId>(() => providerIds.find((p) => p !== provider && p === localStorage.getItem(preference)) ?? defaultReviewer(provider))
+  const [focus, setFocus] = useState('')
+  const [autoNotify, setAutoNotify] = useState(kind !== 'simplify')
+  const [includeContext, setIncludeContext] = useState(true)
   const start = useMutation({
-    mutationFn: () => api.startReview(sessionId, { kind, focus: focus.trim() }),
-    onSuccess: (session) => {
+    mutationFn: async (message?: SendMessageBody) => {
+      if (message) return api.sendMessage(sessionId, message)
+      if (kind === 'menu' || kind === 'coordinate') throw new Error('Select a workflow')
+      if (inline) {
+        await api.sendMessage(sessionId, { text: focus.trim(), workflow: { kind: 'simplify' } })
+        return
+      }
+      return api.startReview(sessionId, { kind, focus: focus.trim(), provider: reviewer, autoNotify, ...(kind === 'simplify' && { includeContext }) })
+    },
+    onSuccess: () => {
       client.invalidateQueries({ queryKey: ['sessions'] })
-      onStarted(session)
+      onStarted()
     },
   })
+  const chooseReviewer = (p: ProviderId) => {
+    setReviewer(p)
+    if (p !== provider) localStorage.setItem(preference, p)
+  }
+  const choice = (value: keyof typeof scenarios | 'clarify' | 'coordinate', label: string, files?: number) => (
+    <button type="button" className={styles.choice} disabled={!!disabledReason} onClick={() => onSelect(value)}>
+      {label}{!!files && <span className={styles.count}>{files}</span>}<ChevronRight size={14} />
+    </button>
+  )
   return (
     <section className={styles.panel} role="dialog" aria-label="Workflows">
       <div className={modal.head}>
-        <div className={modal.title}>Workflows{settings.data ? ` · ${providerName[settings.data.reviewer.provider]}` : ''}</div>
+        {kind !== 'menu' && <button type="button" className={modal.close} disabled={start.isPending} onClick={() => onSelect('menu')} aria-label="Back to workflows"><ArrowLeft size={16} /></button>}
+        <div className={modal.title}>{kind === 'menu' ? 'Workflows' : kind === 'coordinate' ? 'Coordinate a task' : scenarios[kind].label}</div>
         <button type="button" className={modal.close} onClick={onClose} aria-label="Close workflows"><X size={16} /></button>
       </div>
-      <div className={styles.body}>
-        <div className={styles.field}>
-          <span>Scenario</span>
-          <Select ariaLabel="Scenario" value={kind} disabled={start.isPending} onChange={(v) => setKind(v as StartReviewBody['kind'])} options={Object.entries(scenarios).map(([value, { label }]) => ({ value, label }))} />
-          <p className={styles.note}>{scenarios[kind].note}</p>
+      {kind === 'menu' ? (
+        <div className={styles.body}>
+          {(!empty || count > 0) && <div role="group" aria-label="Second opinion">
+            <h3>Second opinion</h3>
+            {!empty && choice('plan', scenarios.plan.label)}
+            {choice('code', scenarios.code.label, count)}
+            {!empty && choice('simplify', scenarios.simplify.label)}
+          </div>}
+          <div role="group" aria-label="This session">
+            <h3>This session</h3>
+            {choice('clarify', 'Clarify')}
+            {choice('coordinate', 'Coordinate')}
+            {empty && choice('simplify', scenarios.simplify.label)}
+          </div>
         </div>
-        <div className={styles.field}>
-          <span>Context</span>
-          <div className={styles.value}>This conversation up to the start</div>
-          <p className={styles.note}>Includes agreed trade-offs. Answer questions in the child conversation or Inbox; conclusions return here.</p>
-        </div>
-        <label className={styles.field}>
-          <span>Focus <span className={styles.note}>(optional)</span></span>
-          <textarea className={styles.input} value={focus} onChange={(e) => setFocus(e.target.value)} maxLength={4000} rows={3} disabled={start.isPending} placeholder={scenarios[kind].placeholder} />
-        </label>
-        {(start.error || settings.error) && <div className={styles.error} role="alert">{(start.error ?? settings.error)!.message}</div>}
-        {disabled && <p className={styles.note}>Wait for this session to finish before starting a workflow.</p>}
-      </div>
-      <div className={modal.actions}>
-        <button type="button" className={modal.secondary} onClick={onClose}>Cancel</button>
-        <button type="button" className={modal.primary} disabled={disabled || start.isPending || !settings.data} onClick={() => start.mutate()}>{start.isPending ? 'Starting…' : 'Start workflow'}</button>
-      </div>
+      ) : kind === 'coordinate' ? (
+        <CoordinateForm empty={empty} spawnGranted={spawnGranted} disabledReason={disabledReason}
+          pending={start.isPending} error={start.error?.message} onStart={(message) => start.mutate(message)} />
+      ) : (
+        <form onSubmit={(e) => { e.preventDefault(); if (!disabledReason && !start.isPending) start.mutate() }}>
+          <fieldset className={styles.body} disabled={start.isPending}>
+            {!inline && <div className={styles.field}>
+              <span id="workflow-reviewer">Reviewer</span>
+              <div className={styles.options} role="group" aria-labelledby="workflow-reviewer">
+                {providerIds.map((p) => <button key={p} type="button" aria-pressed={p === reviewer} onClick={() => chooseReviewer(p)}>{providerName[p]}</button>)}
+              </div>
+            </div>}
+            <label className={styles.field}>
+              <span>Focus <span className={styles.note}>(optional)</span></span>
+              <textarea className={styles.input} value={focus} onChange={(e) => setFocus(e.target.value)} maxLength={4000} rows={2} placeholder={kind === 'simplify' ? 'A directory, milestone or area to simplify' : 'What should the reviewer look for?'} />
+            </label>
+            <div className={styles.options}>{scenarios[kind].chips.map((chip) => <button key={chip} type="button" onClick={() => setFocus(chip)}>{chip}</button>)}</div>
+            {!inline && kind === 'simplify' && <label><input type="checkbox" checked={includeContext} onChange={(e) => setIncludeContext(e.target.checked)} /> Include this conversation</label>}
+            {!inline && <label><input type="checkbox" checked={autoNotify} onChange={(e) => setAutoNotify(e.target.checked)} /> Auto-calibrate in this session</label>}
+            {start.error && <div className={styles.error} role="alert">{start.error.message}</div>}
+            {disabledReason && <p className={styles.note}>{disabledReason}</p>}
+          </fieldset>
+          <div className={modal.actions}>
+            <button type="submit" className={modal.primary} disabled={!!disabledReason || start.isPending}>{start.isPending ? 'Starting…' : 'Start workflow'}</button>
+          </div>
+        </form>
+      )}
     </section>
   )
 }

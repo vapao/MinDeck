@@ -34,18 +34,19 @@ export default function App() {
   const desktop = useMediaQuery('(min-width: 1024px)')
   const sessionId = pathname.match(/^\/s\/([^/]+)$/)?.[1]
   const sessions = useSessions()
+  const inbox = useInbox(desktop || !!sessionId)
   const notifications = useNotifications(sessions.data, sessionId)
   useMarkSeen(sessions.data, sessionId)
   const screenLock = useScreenLock()
   usePresence(screenLock.locked)
 
-  const page = sessionId ? <SessionPage sessionId={sessionId} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/steward' ? <StewardPage /> : pathname === '/sessions' && !desktop ? <SessionListPage /> : <InboxPage />
+  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/steward' ? <StewardPage /> : pathname === '/sessions' && !desktop ? <SessionListPage /> : <InboxPage />
 
   return (
     <>
       {desktop ? (
         <div className={styles.shell}>
-          <Sidebar activeId={sessionId} pathname={pathname} screenLock={screenLock} />
+          <Sidebar pending={inboxCount(inbox.data)} activeId={sessionId} pathname={pathname} screenLock={screenLock} />
           <main className={styles.main} data-session={sessionId ? '' : undefined}>{page}</main>
         </div>
       ) : page}
@@ -57,11 +58,10 @@ export default function App() {
   )
 }
 
-function Sidebar({ activeId, pathname, screenLock }: { activeId?: string; pathname: string; screenLock: ReturnType<typeof useScreenLock> }) {
+function Sidebar({ activeId, pathname, screenLock, pending }: { pending: number; activeId?: string; pathname: string; screenLock: ReturnType<typeof useScreenLock> }) {
   const list = useRef<HTMLDivElement>(null)
   useAutoHideScrollbar(list)
   const sessions = useSessions()
-  const pending = inboxCount(useInbox().data)
   const unseenBrief = hasUnseenBrief(useSteward().data)
   const todos = useTodos(false).data?.length ?? 0
   const schedules = useQuery({ queryKey: ['schedules'], queryFn: api.listSchedules, refetchInterval: 30_000 })

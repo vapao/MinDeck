@@ -5,6 +5,7 @@ import { createReadStream, existsSync, mkdirSync, readdirSync, statSync } from '
 import { homedir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 import Fastify from 'fastify';
+import { z } from 'zod';
 import websocket from '@fastify/websocket';
 import { registerAttachmentRoutes } from './attachment-routes';
 import fastifyStatic from '@fastify/static';
@@ -15,6 +16,7 @@ import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBod
 import { openStore } from './store/db';
 import { createAttachmentStore } from './store/attachments';
 import { createHub, HubError } from './hub';
+import { coordinateConfigSchema } from './review';
 import { listClaudeSkills, verifyDeepseekConnection } from './providers/claude';
 import { listGeminiSkills } from './providers/gemini/skills';
 import { listCodexSkills } from './providers/codex';
@@ -245,29 +247,35 @@ app.post<{ Body: CreateSessionBody }>(
     reply.code(201).send(hub.createSession(req.body.provider, req.body.cwd, { model: req.body.model, effort: req.body.effort, permissionMode: req.body.permissionMode })),
 );
 
+const sendMessageSchema = z.object({
+  text: z.string(),
+  attachmentIds: z.array(z.string()).max(maxAttachmentsPerMessage).optional(),
+  workflow: z.discriminatedUnion('kind', [
+    z.object({ kind: z.enum(['clarify', 'simplify']) }),
+    z.strictObject({ kind: z.literal('coordinate'), config: coordinateConfigSchema }),
+  ]).optional(),
+});
 app.post<{ Params: { id: string }; Body: SendMessageBody }>(
   '/api/sessions/:id/messages',
   {
-    schema: {
-      body: {
-        type: 'object',
-        required: ['text'],
-        properties: { text: { type: 'string' }, attachmentIds: { type: 'array', items: { type: 'string' }, maxItems: maxAttachmentsPerMessage } },
-      },
+    schema: { body: sendMessageSchema },
+    validatorCompiler: () => (body) => {
+      const parsed = sendMessageSchema.safeParse(body);
+      return parsed.success ? { value: parsed.data } : { error: parsed.error };
     },
   },
-  (req, reply) => {
-    const { text, attachmentIds = [] } = req.body;
-    if (!text.trim() && attachmentIds.length === 0) throw new HubError(400, 'Message is empty');
-    return reply.code(202).send(hub.sendMessage(req.params.id, text, attachmentIds));
-  },
+  (req, reply) => reply.code(202).send(hub.sendUserMessage(req.params.id, req.body)),
 );
 
 app.post<{ Params: { id: string }; Body: StartReviewBody }>('/api/sessions/:id/reviews', {
   schema: { body: { type: 'object', additionalProperties: false, required: ['kind'], properties: {
+    provider: { enum: providerIds }, autoNotify: { type: 'boolean' }, includeContext: { type: 'boolean' },
     kind: { enum: ['clarify', 'plan', 'code', 'simplify'] }, focus: { type: 'string', maxLength: 4000 },
   } } },
-}, (req, reply) => reply.code(201).send(hub.startReview(req.params.id, req.body)));
+}, (req, reply) => {
+  const session = hub.startReview(req.params.id, req.body);
+  return reply.code(session.id === req.params.id ? 202 : 201).send(session);
+});
 
 app.get<{ Params: { id: string } }>('/api/sessions/:id/changes', (req) => listChanges(hub.getSession(req.params.id).cwd, hub.repositoryBusyReason));
 app.post<{ Params: { id: string }; Body: DiscardChangeBody }>('/api/sessions/:id/changes/discard', {
@@ -505,4 +513,5 @@ app.addHook('onClose', () => {
 
 await app.listen({ port, host: '127.0.0.1' });
 // 监听起来再开始执行：定时会话要连 /mcp
+hub.deliverRecoveredCallbacks();
 const stopScheduler = scheduler.start();

@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type UIEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, CornerLeftUp, GitBranch, ListPlus, Network, Trash2 } from 'lucide-react'
+import { ListTree, MessagesSquare, ChevronLeft, CornerLeftUp, GitBranch, ListPlus, Network, Trash2 } from 'lucide-react'
 import { openTodo } from '../components/TodoDialog'
 import { Loading } from '../components/Loading'
-import { skillToken, type ProviderId, type Resolution, type Session } from '@mindeck/shared'
+import { skillToken, type PendingRequest, type ProviderId, type Resolution, type SendMessageBody, type Session } from '@mindeck/shared'
 import { api } from '../api'
 import { formatEffort, formatModel, formatTokens, providerName } from '../format'
 import { backToTab, navigate } from '../router'
@@ -14,6 +14,7 @@ import { useMediaQuery } from '../session/useMediaQuery'
 import { useAutoHideScrollbar } from '../session/useAutoHideScrollbar'
 import { confirmDeleteSession, leaveSession, useSessions } from '../session/useSessions'
 import { ChangesPanel } from '../components/ChangesPanel'
+import { WorkflowCard } from '../components/WorkflowCard'
 import { UserMessage } from '../components/UserMessage'
 import { AssistantMessage } from '../components/AssistantMessage'
 import { ToolGroup } from '../components/ToolCard'
@@ -24,11 +25,11 @@ import { ConnectionBanner } from '../components/ConnectionBanner'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { QuestionCard } from '../components/QuestionCard'
 import { openProjectFinder, openProjectTerminal } from '../components/FilePreview'
-import { Composer } from '../components/Composer'
+import { Composer, type WorkflowControls } from '../components/Composer'
 import { dialog } from '../components/Dialog'
 import styles from './SessionPage.module.css'
 
-export function SessionPage({ sessionId }: { sessionId: string }) {
+export function SessionPage({ sessionId, requests }: { sessionId: string; requests?: PendingRequest[] }) {
   const { session, status, model, items, connection, replay, context, turnStartedAt, gone, changesVersion } = useSessionStream(sessionId)
   const queryClient = useQueryClient()
   // 标题由首条消息生成、Provider 可在空会话时切换，snapshot 里的 session 不会跟着更新；列表查询在这些操作后会失效重取，优先从它读
@@ -38,7 +39,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
   const title = info?.title ?? 'New session'
   const parent = info?.parentId ? sessions.data?.find((s) => s.id === info.parentId) : undefined
   const send = useMutation({
-    mutationFn: (body: { text: string; attachmentIds: string[] }) => api.sendMessage(sessionId, body),
+    mutationFn: (body: SendMessageBody) => api.sendMessage(sessionId, body),
     // 首条消息决定列表里的标题；归档中的会话发消息后服务端会自动取消归档
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['sessions'] }),
   })
@@ -243,7 +244,15 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
     const token = skillToken(text)
     return token !== undefined && skills.data?.skills.some((s) => s.name === token) ? token : undefined
   }
-  const canSwitchProvider = !!info && items.length === 0 && !info.providerSessionId && status === 'idle' && !send.isPending
+  const workflows = useRef<WorkflowControls>(null)
+  const emptyConversation = !items.some((item) => item.kind === 'user' || item.kind === 'assistant')
+  const workflowDisabledReason = connection !== 'open' || session?.id !== sessionId ? 'Connecting to this conversation'
+    : send.isPending || switchProvider.isPending || switchModel.isPending ? 'Wait for the current request to finish'
+    : status === 'waiting_user' ? 'Answer the pending request first'
+    : status === 'running' ? 'Wait for the current turn to finish'
+    : info?.backgroundTasks ? 'Wait for background tasks to finish' : ''
+  const hasSessionActivity = items.some((it) => it.kind !== 'workflow')
+  const canSwitchProvider = !!info && !hasSessionActivity && !info.providerSessionId && status === 'idle' && !send.isPending
   const mutationError = fresh.error ?? interrupt.error ?? switchProvider.error ?? switchModel.error
   const hint = mutationError
     ? mutationError.message
@@ -321,8 +330,14 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
   }
   const renderItem = (it: StreamItem) => {
     switch (it.kind) {
+      case 'workflow': {
+        const childId = it.started.childSessionId
+        return <WorkflowCard key={`${sessionId}:${it.key}`} item={it} child={sessions.data?.find((s) => s.id === childId)}
+          requests={requests} provider={provider} sessionId={sessionId}
+          sendDisabled={session?.id !== sessionId || connection !== 'open' || status === 'waiting_user' || send.isPending} />
+      }
       case 'user':
-        return <UserMessage key={it.key} text={it.text} attachments={it.attachments} source={it.source} at={it.at} skill={skillOf(it.text)} />
+        return <UserMessage key={it.key} text={it.text} attachments={it.attachments} source={it.source} workflow={it.workflow} at={it.at} skill={skillOf(it.text)} />
       case 'assistant':
         return <AssistantMessage sessionId={sessionId} key={it.key} text={it.text} streaming={it.streaming} />
       case 'error': {
@@ -423,6 +438,11 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
               {connection !== 'open' && entries.length === 0 && (
                 <Loading label="Loading conversation…" />
               )}
+              {emptyConversation && !workflowDisabledReason && <div className={styles.starters}>
+                <button type="button" onClick={() => workflows.current?.open('clarify')}><MessagesSquare size={18} />Clarify an idea</button>
+                <button type="button" onClick={() => workflows.current?.open('coordinate')}><Network size={18} />Coordinate a task</button>
+                <button type="button" onClick={() => workflows.current?.open('simplify')}><ListTree size={18} />Simplify project</button>
+              </div>}
               {renderEntries(entries)}
               {turnStartedAt && running && <WorkingRow since={turnStartedAt} />}
             </div>
@@ -443,8 +463,11 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
                 onFinder={desktop && info?.cwd ? () => openProjectFinder(info.cwd) : undefined}
                 onFresh={session && !fresh.isPending ? onFresh : undefined}
                 // Hub 对运行中 / 等待中 / 空会话的 /compact 回 409，这里提前置灰
-                canCompact={items.length > 0 && (status === 'idle' || status === 'error')}
-                canReview={items.some((item) => item.kind === 'user') && (status === 'idle' || status === 'error') && !(info?.backgroundTasks ?? 0)}
+                canCompact={hasSessionActivity && (status === 'idle' || status === 'error')}
+                workflowRef={workflows}
+                workflowDisabledReason={workflowDisabledReason}
+                emptyConversation={emptyConversation}
+                spawnGranted={info?.spawnGranted}
                 provider={provider}
                 imagesAllowed={provider !== 'deepseek' || info?.model !== 'deepseek-v4-pro'}
                 onSwitchProvider={canSwitchProvider ? (p) => switchProvider.mutate(p) : undefined}
@@ -457,16 +480,16 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
                 upload={(file) => api.uploadAttachment(sessionId, file)}
                 search={(q) => api.listEntries(sessionId, q)}
                 listSkills={() => api.listSkills(sessionId)}
-                onSend={(text, attachmentIds) => {
+                onSend={(text, attachmentIds, workflow) => {
                   // 发消息后总是回到底部看回复，哪怕之前翻上去了
                   follow.current = true
-                  return send.mutateAsync({ text, attachmentIds }).then(() => true, () => false)
+                  return send.mutateAsync({ text, attachmentIds, workflow }).then(() => true, () => false)
                 }}
               />
             </div>
           </footer>
         </div>
-        {desktop && showChanges && <ChangesPanel key={sessionId} sessionId={sessionId} cwd={info?.cwd ?? ''} version={changesVersion} busy={status === 'running' || status === 'waiting_user' || (info?.backgroundTasks ?? 0) > 0} />}
+        {desktop && showChanges && <ChangesPanel key={sessionId} sessionId={sessionId} cwd={info?.cwd ?? ''} version={changesVersion} onReview={workflowDisabledReason ? undefined : () => workflows.current?.open('code')} busy={status === 'running' || status === 'waiting_user' || (info?.backgroundTasks ?? 0) > 0} />}
       </div>
     </div>
   )

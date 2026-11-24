@@ -1,20 +1,25 @@
 import { File } from 'lucide-react'
-import { formatAttachmentSize, isImageMime, type Attachment, type MessageSource } from '@mindeck/shared'
+import { formatAttachmentSize, isImageMime, type Attachment, type InlineWorkflow, type MessageSource } from '@mindeck/shared'
 import { api } from '../api'
 import { showAttachment, showImage } from './FilePreview'
 import { CopyMessage } from './AssistantMessage'
-import { formatTime, providerName } from '../format'
+import { coordinateGitLabels, coordinateStopLabels, formatTime, providerName } from '../format'
 import { splitRefs } from '../refs'
 import { navigate } from '../router'
 import styles from './UserMessage.module.css'
 
 /** skill：开头 $name 已确认是 skill 时传入，渲染成标签 */
-export function UserMessage({ text, attachments, source, at, skill }: { text: string; attachments: Attachment[]; source?: MessageSource; at: string; skill?: string }) {
+export function UserMessage({ text, attachments, source, workflow, at, skill }: { text: string; attachments: Attachment[]; source?: MessageSource; workflow?: InlineWorkflow; at: string; skill?: string }) {
+  const config = workflow?.kind === 'coordinate' ? workflow.config : undefined
+  const label = config
+    ? ['Coordinate', coordinateStopLabels[config.stopAt], config.stopAt === 'execute' && coordinateGitLabels[config.gitPolicy ?? 'keep']].filter(Boolean).join(' · ')
+    : workflow?.kind === 'clarify' ? 'Clarify' : 'Simplify project'
+  const body = config?.constraints ? `${text}\n\nConstraints: ${config.constraints}` : text
   return (
     <div className={styles.row}>
       <div className={styles.meta}>
         <div className={styles.actions}>
-          {text && <CopyMessage text={text} className={styles.copy} />}
+          {body && <CopyMessage text={body} className={styles.copy} />}
         </div>
         {source?.kind === 'session' ? (
           <span className={styles.sender}>
@@ -34,6 +39,7 @@ export function UserMessage({ text, attachments, source, at, skill }: { text: st
         <span className={styles.time}><span className={styles.separator} aria-hidden="true">·</span>{formatTime(at)}</span>
       </div>
       <div className={styles.bubble}>
+        {workflow && <span className={styles.workflow}>{label}</span>}
         {attachments.length > 0 && (
           <div className={styles.images}>
             {attachments.map((a) => isImageMime(a.mimeType) ? (
@@ -47,9 +53,9 @@ export function UserMessage({ text, attachments, source, at, skill }: { text: st
             ))}
           </div>
         )}
-        {text && (
+        {body && (
           <div className={styles.text}>
-            {splitRefs(text, skill).map((s, i) => {
+            {splitRefs(body, skill).map((s, i) => {
               if (s.kind === 'text') return s.text
               if (s.kind === 'session') return (
                 <a

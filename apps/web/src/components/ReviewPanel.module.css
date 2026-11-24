@@ -14,8 +14,11 @@
 .body {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
   padding: 16px;
+  margin: 0;
+  border: 0;
+  min-width: 0;
 }
 .field {
   display: flex;
@@ -24,7 +27,6 @@
   font-size: 12px;
   color: var(--text-2);
 }
-.value { color: var(--text); }
 .note {
   margin: 0;
   font-size: 12px;
@@ -44,4 +46,63 @@
 @media (max-width: 1023px) {
   .panel { width: 100%; }
   .input { font-size: 16px; }
+}
+.body h3 { margin: 0 0 4px; color: var(--text-3); font-size: 10px; text-transform: uppercase; }
+.body label { font-size: 12px; }
+.body input { accent-color: var(--accent); }
+.choice, .options button {
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  text-align: left;
+}
+.choice svg { margin-left: auto; color: var(--text-3); }
+.choice .count { margin-left: auto; }
+.count + svg { margin-left: 0; }
+.count { font: 11px var(--font-mono); color: var(--text-2); }
+.options { display: flex; flex-wrap: wrap; gap: 6px; }
+.options button { min-height: 28px; padding: 2px 8px; border: 1px solid var(--border-2); font-size: 12px; }
+.choice:hover, .options button:hover { background: var(--hover); }
+.options button[aria-pressed='true'] { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-border); }
+.coordinate .body { gap: 10px; }
+.coordinate > :last-child { margin-top: 0; }
+.configRow {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+  font-size: 12px;
+}
+.configRow > span { padding-top: 6px; color: var(--text-2); }
+.configRow small { display: block; color: var(--text-3); }
+.chip { position: relative; cursor: pointer; }
+.chip input { position: absolute; opacity: 0; }
+.chip span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-control);
+}
+.chip input:checked + span { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-border); }
+.chip input:focus-visible + span { outline: 2px solid var(--accent); }
+.roleMode { display: flex; align-items: center; gap: 8px; min-height: 28px; flex-wrap: wrap; }
+.roleMode button, .permissions button { padding: 0; border: 0; background: none; color: var(--ref); font: inherit; cursor: pointer; }
+.permissions { display: grid; gap: 4px; padding: 10px; background: var(--surface-2); border-radius: var(--radius-control); }
+.permissions p { margin: 0; font-size: 12px; line-height: 1.4; color: var(--text-2); }
+@media (max-width: 1023px) {
+  .choice, .options button { min-height: 44px; }
+  .chip span, .roleMode button { min-height: 44px; }
 }

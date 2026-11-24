@@ -15,7 +15,7 @@ import layout from './SettingsPage.module.css'
 // 应用级默认值：新建会话时用；已有会话不受影响。是否生效看会话头部的模型标签。
 
 type SettingsTab = 'providers' | 'features' | 'mac' | 'secrets'
-type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'reviewer' | 'titles' | 'steward'
+type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'titles' | 'steward'
 
 const tabs: readonly { id: SettingsTab; label: string }[] = [
   { id: 'providers', label: 'Providers' },
@@ -656,21 +656,6 @@ export function SettingsPage() {
             ))}
 
           {tab === 'features' && settings && <>
-            <section className={layout.section} aria-labelledby="reviewer-heading">
-              <div className={layout.sectionHead}><h2 id="reviewer-heading">Workflows</h2></div>
-              <div className={`${styles.field} ${layout.field}`}>
-                <span>Provider</span>
-                <Select
-                  ariaLabel="Workflow provider"
-                  value={settings.reviewer.provider}
-                  options={providerIds.map((value) => ({ value, label: providerName[value] }))}
-                  onChange={(v) => void commitServer('reviewer', (base) => ({ ...base, reviewer: { provider: v as ProviderId } }))}
-                />
-              </div>
-              {sectionErrors.reviewer && <div className={layout.connectionInfo}><div className={styles.error}>{sectionErrors.reviewer}</div></div>}
-              <p className={layout.connectionInfo}>Used for clarification, plan and code reviews, and project simplification. Uses this provider’s default model and reasoning effort. Start a workflow from the conversation toolbar.</p>
-            </section>
-
             {settings.titles && (
               <section className={layout.section} aria-labelledby="titles-heading">
                 <div className={layout.sectionHead}><h2 id="titles-heading">AI session titles</h2></div>

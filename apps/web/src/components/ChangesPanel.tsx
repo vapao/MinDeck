@@ -14,7 +14,7 @@ import styles from './ChangesPanel.module.css'
 // 项目侧栏（桌面端）：改动 diff、文件管理与项目服务。
 // version 在一轮结束 / 工具完成时递增，面板据此节流刷新，不轮询。
 
-type Props = { sessionId: string; cwd: string; version: number; busy: boolean }
+type Props = { sessionId: string; cwd: string; version: number; busy: boolean; onReview?: () => void }
 
 // 目录树：只含有改动的路径；只有一个子目录的目录链压成一行（apps/web/src）
 type TreeNode = { name: string; dirs: TreeNode[]; files: ChangedFile[] }
@@ -79,7 +79,7 @@ function Tree({ node, path, depth, collapsed, toggle, onSelect }: TreeProps) {
   )
 }
 
-export function ChangesPanel({ sessionId, cwd, version, busy }: Props) {
+export function ChangesPanel({ sessionId, cwd, version, busy, onReview }: Props) {
   const client = useQueryClient()
   const changes = useQuery({ queryKey: ['changes', sessionId], queryFn: () => api.listChanges(sessionId) })
   const sessions = useSessions()
@@ -139,6 +139,7 @@ export function ChangesPanel({ sessionId, cwd, version, busy }: Props) {
       <section className={styles.filesPane} style={{ display: tab === 'changes' ? 'flex' : 'none' }}>
       <div className={styles.sectionHead}>
         <span>Working tree</span>
+        {changes.data?.git && files.length > 0 && onReview && <button type="button" className={styles.review} onClick={onReview}>Review</button>}
         <button type="button" className={styles.iconButton} onClick={() => refetch()} disabled={changes.isFetching} aria-label="Refresh" title="Refresh changes">
           <RefreshCw size={14} className={changes.isFetching ? styles.spin : undefined} />
         </button>

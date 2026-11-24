@@ -1,16 +1,17 @@
-import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, ChevronUp, Workflow, DollarSign, File, Folder, FoldVertical, FolderOpen, Hash, Paperclip, LoaderCircle, MessageSquare, MessageSquarePlus, Sparkles, Square, SquareSlash, SquareTerminal, X } from 'lucide-react'
-import { baseMimeType, formatAttachmentSize, isImageMime, maxAttachmentBytes, maxAttachmentsPerMessage, getEffortOptions, modelOptions, type Attachment, skillToken, type EntriesResponse, type ProviderId, type Session, type SkillsResponse } from '@mindeck/shared'
+import { baseMimeType, formatAttachmentSize, isImageMime, maxAttachmentBytes, maxAttachmentsPerMessage, getEffortOptions, modelOptions, type Attachment, skillToken, type EntriesResponse, type ProviderId, type InlineWorkflow, type Session, type SkillsResponse } from '@mindeck/shared'
 import { api } from '../api'
 import { Select } from './Select'
-import { ReviewPanel } from './ReviewPanel'
-import { navigate } from '../router'
+import { ReviewPanel, type ReviewPage } from './ReviewPanel'
 import { showAttachment, showImage } from './FilePreview'
 import { providerName } from '../format'
 import { readDraft, saveDraft } from '../session/drafts'
 import { splitRefs } from '../refs'
 import styles from './Composer.module.css'
+
+export type WorkflowControls = { open: (page: 'clarify' | 'simplify' | 'coordinate' | 'code') => void }
 
 type Props = {
   /** 草稿按此 key 存 localStorage，切走再切回来输入内容还在 */
@@ -26,7 +27,10 @@ type Props = {
   /** 一键发 /compact；当前不能压缩（运行中、空会话等）时不传，按钮置灰 */
   /** 会话空闲且有内容时才能压缩 */
   canCompact?: boolean
-  canReview?: boolean
+  workflowRef?: Ref<WorkflowControls>
+  workflowDisabledReason?: string
+  emptyConversation?: boolean
+  spawnGranted?: boolean
   onTerminal?: () => void
   onFinder?: () => void
   provider: ProviderId
@@ -49,7 +53,7 @@ type Props = {
   /** $ 补全：当前会话 Provider 可用的 skill */
   listSkills: () => Promise<SkillsResponse>
   /** true 表示已收到发送成功回执，此时才清空草稿和附件 */
-  onSend: (text: string, attachmentIds: string[]) => Promise<boolean>
+  onSend: (text: string, attachmentIds: string[], workflow?: InlineWorkflow) => Promise<boolean>
 }
 
 type Mention = { kind: '@' | '$' | '#'; start: number; query: string }
@@ -67,7 +71,7 @@ function mentionAt(text: string, caret: number): Mention | null {
 // 选中即上传，发送时只引用服务端返回的 attachmentId（方案 §9.1）
 type Draft = { key: string; file: File; previewUrl?: string } & ({ status: 'uploading' } | { status: 'done'; id: string } | { status: 'error'; message: string })
 
-export function Composer({ draftKey, disabled, sending, running, interrupting, onInterrupt, onFresh, canCompact, canReview, onTerminal, onFinder, provider, uploadsAllowed = true, imagesAllowed = true, onSwitchProvider, switchingPending, modelSelect, meta, hint, hintError, placeholder, upload, search, listSkills, onSend }: Props) {
+export function Composer({ draftKey, disabled, sending, running, interrupting, onInterrupt, onFresh, canCompact, workflowRef, workflowDisabledReason, emptyConversation = false, spawnGranted = false, onTerminal, onFinder, provider, uploadsAllowed = true, imagesAllowed = true, onSwitchProvider, switchingPending, modelSelect, meta, hint, hintError, placeholder, upload, search, listSkills, onSend }: Props) {
   const [text, setText] = useState(() => readDraft(draftKey))
   useEffect(() => {
     saveDraft(draftKey, text)
@@ -97,17 +101,31 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
   // 手机上 $ / # / /compact 不好敲，收进一个按钮弹出的小菜单
   const [commanding, setCommanding] = useState(false)
   const commands = useRef<HTMLSpanElement>(null)
-  const [reviewing, setReviewing] = useState(false)
-  const [reviewSession, setReviewSession] = useState<Session | null>(null)
+  const [reviewing, setReviewing] = useState<ReviewPage | null>(null)
+  const [clarifying, setClarifying] = useState(false)
+  const openWorkflow = (page: ReviewPage | 'clarify') => {
+    if (workflowDisabledReason) return
+    setCommanding(false)
+    setSwitching(false)
+    setMention(null)
+    if (page === 'clarify') {
+      setReviewing(null)
+      setClarifying(true)
+      textarea.current?.focus()
+    } else {
+      setReviewing(page === 'simplify' && emptyConversation ? 'inline-simplify' : page)
+    }
+  }
+  useImperativeHandle(workflowRef, () => ({ open: openWorkflow }))
   const reviewPanel = useRef<HTMLDivElement>(null)
   const reviewButton = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!reviewing) return
     const onDown = (e: MouseEvent) => {
-      if (!reviewPanel.current?.contains(e.target as Node) && !reviewButton.current?.contains(e.target as Node)) setReviewing(false)
+      if (!reviewPanel.current?.contains(e.target as Node) && !reviewButton.current?.contains(e.target as Node)) setReviewing(null)
     }
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') { setReviewing(false); reviewButton.current?.focus() }
+      if (e.key === 'Escape') { setReviewing(null); reviewButton.current?.focus() }
     }
     document.addEventListener('mousedown', onDown, true)
     document.addEventListener('keydown', onKey)
@@ -299,7 +317,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
   const failed = drafts.find((d) => d.status === 'error')
   const ids = drafts.flatMap((d) => (d.status === 'done' ? [d.id] : []))
   const compactNeedsEmptyDraft = provider === 'gemini' && ((text.trim() !== '' && text.trim() !== '/compact') || drafts.length > 0)
-  const canSend = !disabled && !sending && !uploading && !failed && (uploadsAllowed || drafts.length === 0) && (text.trim() !== '' || ids.length > 0)
+  const canSend = !disabled && !sending && !uploading && !failed && (uploadsAllowed || drafts.length === 0) && (!clarifying || !workflowDisabledReason) && (text.trim() !== '' || ids.length > 0 || (clarifying && !emptyConversation))
   // 轮次进行中才提示"会排队"，且只在真的写了东西时——空输入框没必要一直挂着
   const queued = running && (text.trim() !== '' || ids.length > 0)
 
@@ -312,7 +330,8 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
     setSelectionError('')
     setMention(null)
     // 收到成功回执才清空，网络失败时原文、草稿和已上传附件都还在。
-    if (!await onSend(text.trim(), ids)) return
+    if (!await onSend(text.trim(), ids, clarifying ? { kind: 'clarify' } : undefined)) return
+    setClarifying(false)
     drafts.forEach((d) => d.previewUrl && URL.revokeObjectURL(d.previewUrl))
     setText('')
     setDrafts([])
@@ -356,6 +375,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
 
   return (
     <div className={styles.wrap}>
+      {clarifying && <button type="button" className={styles.mode} disabled={sending} onClick={() => { setClarifying(false); textarea.current?.focus() }} aria-label="Cancel Clarify mode">Mode: Clarify <X size={12} /></button>}
       {drafts.length > 0 && (
         <div className={styles.chips}>
           {drafts.map((d) => (
@@ -376,7 +396,10 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
         </div>
       )}
       <div className={styles.boxWrap}>
-        {reviewing && <div ref={reviewPanel}><ReviewPanel sessionId={draftKey} disabled={!canReview || disabled || sending} onClose={() => setReviewing(false)} onStarted={(session) => { setReviewSession(session); setReviewing(false) }} /></div>}
+        {reviewing && <div ref={reviewPanel}>
+          <ReviewPanel key={`${reviewing}:${provider}`} page={reviewing} sessionId={draftKey} provider={provider} empty={emptyConversation} spawnGranted={spawnGranted} disabledReason={workflowDisabledReason ?? ''}
+            onSelect={openWorkflow} onClose={() => setReviewing(null)} onStarted={() => { setClarifying(false); setReviewing(null) }} />
+        </div>}
         {switchable && switching && (
           <div ref={switcher} className={styles.switcher}>
             <div className={styles.switchField}>
@@ -492,7 +515,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
               readOnly={sending}
               aria-busy={sending}
               value={text}
-              placeholder={placeholder}
+              placeholder={clarifying ? (emptyConversation ? 'What idea would you like to clarify?' : 'Add context or press Enter to clarify this conversation') : placeholder}
               onChange={(e) => {
                 setText(e.target.value)
                 syncMention()
@@ -520,10 +543,10 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
               }}
             />
             <button type="button" className={`${styles.attach} ${styles.desktopUpload}`} onClick={() => fileInput.current?.click()} disabled={sending || !uploadsAllowed || drafts.length >= maxAttachmentsPerMessage} aria-label="Attach files" title="Attach files">
-              <Paperclip size={16} />
+              <Paperclip size={15} />
             </button>
             <span ref={commands} className={styles.commands}>
-              <button type="button" className={styles.attach} onClick={() => { setReviewing(false); setCommanding((v) => !v) }} disabled={sending || disabled} aria-expanded={commanding} aria-label="Commands" title="Files, skill, session reference or compact">
+              <button type="button" className={styles.attach} onClick={() => { setReviewing(null); setCommanding((v) => !v) }} disabled={sending || disabled} aria-expanded={commanding} aria-label="Commands" title="Files, skill, session reference or compact">
                 <SquareSlash size={16} />
               </button>
               {commanding && (
@@ -567,7 +590,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
                 {activeHint || 'A turn is running; your message will be delivered at its next step'}
               </span>
             )}
-            {canReview !== undefined && <button ref={reviewButton} type="button" className={`${styles.fresh} ${styles.review}`} onClick={() => { setCommanding(false); setSwitching(false); setReviewing((v) => !v) }} disabled={!canReview || disabled || sending} aria-label="Workflows" title="Workflows" aria-expanded={reviewing}><Workflow size={16} /></button>}
+            {workflowDisabledReason !== undefined && <button ref={reviewButton} type="button" className={`${styles.fresh} ${styles.review}`} onClick={() => { if (reviewing) setReviewing(null); else openWorkflow('menu') }} disabled={!!workflowDisabledReason} aria-label="Workflows" title={workflowDisabledReason || "Workflows"} aria-expanded={!!reviewing}><Workflow size={16} /></button>}
             {onFinder && <button type="button" className={styles.fresh} onClick={onFinder} aria-label="Open in Finder" title="Open this project folder in Finder"><FolderOpen size={16} /></button>}
             {onTerminal && <button type="button" className={styles.fresh} onClick={onTerminal} aria-label="Open in Terminal" title="Open a terminal in this project"><SquareTerminal size={16} /></button>}
             <button type="button" className={styles.fresh} onClick={onFresh} disabled={sending || !onFresh} aria-label="Start fresh" title="Start a new session in the same workspace with a fresh context">
@@ -585,7 +608,6 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
           </div>
         </div>
       </div>
-      {reviewSession && <div className={styles.reviewStatus} role="status">Workflow started · <button type="button" onClick={() => navigate(`/s/${reviewSession.id}`)}>Open {reviewSession.title ?? 'workflow'}</button></div>}
     </div>
   )
 }

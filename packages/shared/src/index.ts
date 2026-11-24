@@ -253,7 +253,13 @@ export type MessageSource =
   | { kind: 'system' }
   | { kind: 'session'; sessionId: string; title: string | null; provider: ProviderId };
 
+export type WorkflowFindingSeverity = 'high' | 'medium' | 'low' | 'question';
+export type WorkflowFinding = { id: string; title: string; severity: WorkflowFindingSeverity; details: string; selected?: boolean };
+export type WorkflowResult = { summary: string; items: WorkflowFinding[] };
+
 export type EventPayloads = {
+  'workflow.started': { childSessionId: string; kind: 'plan' | 'code' | 'simplify'; provider: ProviderId; autoNotify: boolean };
+  'workflow.completed': { childSessionId: string; outcome: 'completed' | 'failed' | 'interrupted'; fallbackReply?: string } & Partial<WorkflowResult>;
   'session.started': { providerSessionId: string; model: string };
   /** Hub 重启后用保存的 providerSessionId 恢复了 Provider 会话 */
   'session.resumed': { providerSessionId: string; model: string };
@@ -267,7 +273,7 @@ export type EventPayloads = {
   'usage.updated': UsageInfo;
   /** 最近一次模型调用的上下文大小（prompt 侧 token 数，含缓存），Composer 状态区展示 */
   'context.updated': { tokens: number };
-  'message.user': { text: string; attachments: Attachment[]; source?: MessageSource };
+  'message.user': { text: string; attachments: Attachment[]; source?: MessageSource; workflow?: InlineWorkflow };
   'message.completed': { messageId: string; text: string };
   /** 工具调用只记"做了什么"：summary 是服务端算好的一行（命令 / 文件路径 / pattern…），完整 input 和输出都不保存 */
   'tool.started': { toolUseId: string; name: string; summary: string };
@@ -308,7 +314,16 @@ export type ProviderOutput = ProviderEvent | MessageDelta | BackgroundChanged;
 export type CreateSessionBody = { provider: ProviderId; cwd: string; model?: string; effort?: string; permissionMode?: PermissionMode };
 export type CreateSessionResponse = Session;
 
-export type StartReviewBody = { kind: 'clarify' | 'plan' | 'code' | 'simplify'; focus?: string };
+export type CoordinateStopAt = 'plan' | 'execute';
+export type CoordinateGitPolicy = 'keep' | 'local_commits';
+export const coordinateRoles = ['implement', 'verify', 'ui', 'research', 'review'] as const;
+export type CoordinateRole = typeof coordinateRoles[number];
+export const maxCoordinateConstraints = 2000;
+export type CoordinateConfig = { stopAt: CoordinateStopAt; gitPolicy?: CoordinateGitPolicy; roles?: CoordinateRole[]; constraints?: string };
+export type InlineWorkflow = { kind: 'clarify' } | { kind: 'simplify' } | { kind: 'coordinate'; config: CoordinateConfig };
+export const defaultReviewer = (provider: ProviderId): ProviderId => provider === 'codex' ? 'claude' : 'codex';
+
+export type StartReviewBody = { kind: 'clarify' | 'plan' | 'code' | 'simplify'; focus?: string; provider?: ProviderId; autoNotify?: boolean; includeContext?: boolean };
 export type StartReviewResponse = Session;
 
 /** 按 updatedAt 倒序 */
@@ -324,8 +339,8 @@ export type UpdateStatus = {
 };
 export type UpdateStatusResponse = { instanceId: string; update: UpdateStatus | null };
 
-/** text 与 attachmentIds 至少有一个非空；附件必须属于同一 session */
-export type SendMessageBody = { text: string; attachmentIds?: string[] };
+/** 普通消息的 text 与 attachmentIds 至少有一个非空；附件必须属于同一 session */
+export type SendMessageBody = { text: string; attachmentIds?: string[]; workflow?: InlineWorkflow };
 /** steered：当前有一轮在跑，消息已插入该轮，Agent 下一步就能看到 */
 export type SendMessageResponse = { seq: number; steered: boolean };
 

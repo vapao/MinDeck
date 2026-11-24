@@ -164,3 +164,6 @@
 .sectionHead > span { color: var(--text-3); font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
 .sectionHead .iconButton { width: 24px; height: 24px; }
 .runningDot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+.sectionHead > span { margin-right: auto; }
+.review { padding: 2px 8px; border: 0; border-radius: var(--radius-control); color: var(--text-2); background: transparent; font-size: 12px; cursor: pointer; }
+.review:hover { color: var(--text-strong); background: var(--hover); }

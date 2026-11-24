@@ -1,0 +1,32 @@
+.card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.card[data-state='waiting'] { border-color: var(--accent-border); background: var(--accent-bg); }
+.head, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.head, .meta { color: var(--text-2); font-size: 12px; }
+.head strong { color: var(--text-strong); font-size: 13px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
+[data-state='running'] > .head .dot { background: var(--running); }
+[data-state='waiting'] > .head .dot { background: var(--accent); }
+[data-state='completed'] > .head .dot { background: var(--ok); }
+[data-state='failed'] > .head .dot { background: var(--danger); }
+.link { margin-left: auto; border: 0; background: none; color: var(--ref); cursor: pointer; }
+.card p { margin: 0; white-space: pre-wrap; line-height: 1.55; }
+.card summary { cursor: pointer; }
+.card details p { margin-top: 6px; color: var(--text-2); }
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { display: flex; align-items: baseline; gap: 8px; padding: 8px 0; border-top: 1px solid var(--border); }
+.list input { accent-color: var(--accent); }
+.chip { display: inline-block; padding: 1px 5px; border-radius: var(--radius-control); background: var(--surface-2); color: var(--text-2); font-size: 11px; }
+.chip[data-severity='high'] { background: var(--danger-bg); color: var(--danger); }
+.chip[data-severity='medium'] { background: var(--accent-bg); color: var(--accent); }
+.chip[data-severity='question'] { background: var(--ref-bg); color: var(--ref); }
+.actions { padding-top: 10px; border-top: 1px solid var(--border); }
+.error { color: var(--danger); }

@@ -182,9 +182,13 @@ Automations（`/schedules`）：顶栏标题 + New task（描边按钮）；内�
 ## 内置工作流入口
 
 - Workflows 使用 Workflow 图标，是整个会话的操作，不附在消息落款上。桌面放在 Composer 底部 Finder 左侧；手机放在 Commands 右侧，同时将上传图片收进 Commands 菜单，桌面保留独立上传图标。
-- 点击向上展开靠右的面板，手机与输入框同宽。头部显示 Settings 选择的 Provider；三个字段为 Scenario（Clarify the problem、Review a plan、Review code changes、Simplify the project）、Context（只读，当前会话截至启动）、Focus（可选多行输入，阶段梳理可补充阶段、目录、提交或相关会话）。场景说明随选择变化，阶段梳理明确默认整个项目、只提出建议。沿用 Select 与 Dialog 的头尾、按钮样式。
-- 面板说明问题在子会话或 Inbox 回答，解决后结论回传。面板外点击、Escape、Cancel 或关闭按钮收起；打开时入口琥珀高亮。空会话和当前会话运行 / 等待 / 有后台任务时入口禁用。开始后保留当前页面，在输入框下显示子会话入口；结果在原会话里继续讨论。
-- Settings → Workflows 只提供 Provider 选择，默认 Codex，模型和思考等级沿用对应 Provider 默认值，选中即保存。
+- 空会话已连接且空闲时，消息区依次显示 Clarify an idea、Coordinate a task、Simplify project 三张起手卡。Clarify an idea 聚焦输入框并显示可取消的 Mode: Clarify 标签；Simplify project 打开只含可选 Focus 的配置。就地消息在用户气泡顶部显示模式，正文保留用户原话。
+- 面板向上展开，手机与输入框同宽。SECOND OPINION 包含 Review plan、带改动文件数的 Review changes、Simplify project；THIS SESSION 包含 Clarify 和 Coordinate。空会话的 Simplify 归入 THIS SESSION，仅有改动时显示 SECOND OPINION 的 Review changes。桌面 Changes 的 Working tree 有改动时可直接进入 Review changes 配置。
+- Coordinate a task 起手卡与菜单的 Coordinate 打开同一个单页表单。空会话自动聚焦必填的 Goal。已有会话默认选 Current discussion，选 New goal 才展开必填输入框。Stop at 默认 Execute & verify，可切换 Plan only。仅执行模式显示 Git changes，默认 Keep uncommitted，另可选 Local commits (no push)。
+- Roles 默认 Auto (coordinator decides)，Customize 展开多选芯片 Implement、Verify、UI、Research、Review。自定义时至少选一项，零选中给出提示，可用 Use auto 切回。Constraints 是可选的两行输入框，最多 2000 字符。
+- 权限区说明当前会话自动派生与结果回调的授权状态，并列出每个 Provider 的默认权限。有 approval 项时提示部分命令可能等待审批。首次用 Start & allow 直接授权，已开启时用 Start coordinating。成功后关闭面板并刷新顶栏授权图标。请求失败保留输入并显示原因。Coordinate 用户气泡顶部用琥珀色标出推进深度和适用的 Git 策略，正文只显示 Goal 或沿用讨论的短句，以及填写的约束。
+- 独立任务配置显示 Reviewer 行内选择、可选 Focus 与场景快捷项、Auto-calibrate in this session；已有会话的 Simplify 额外提供 Include this conversation。支持返回列表、点击外部或 Escape 收起。连接就绪且没有后台任务的 idle / error 会话可发起工作流，其余状态在 tooltip 说明原因。
+- 独立工作流在消息流的发起位置显示卡片。运行中显示蓝点、Reviewer、经过时间及 Open；待答时使用琥珀底与描边，直接展示 Inbox 问题。完成后显示绿点、摘要、可展开详情的发现清单，以及采纳、查看完整审核和收起操作。未提交清单时可展开最后回复。失败用红点，中断用灰点。自动校准开启时在卡片标明。
 
 ## 空闲更新通知
 
@@ -201,6 +205,6 @@ Finder / Terminal 的常规打开与测试直接唤起助手，不弹出打开�
 
 ## 设置页改版：分类页签与自动保存
 
-- 设置页固定顶栏下方增加 4 个横向分类页签：`Providers`（Claude / Codex / DeepSeek / Gemini）、`Features`（Workflows / AI session titles / Steward）、`This Mac`（Finder & Terminal / Finder on this Mac / iTerm2 on this Mac）、`Secrets`；沿用 Inbox / Todos 同款芯片样式，手机端单行横向滚动。通过 `/settings#desktop-helper` 跳转时自动切至 `This Mac` 并定位安装区。
+- 设置页固定顶栏下方增加 4 个横向分类页签：`Providers`（Claude / Codex / DeepSeek / Gemini）、`Features`（AI session titles / Steward）、`This Mac`（Finder & Terminal / Finder on this Mac / iTerm2 on this Mac）、`Secrets`；沿用 Inbox / Todos 同款芯片样式，手机端单行横向滚动。通过 `/settings#desktop-helper` 跳转时自动切至 `This Mac` 并定位安装区。
 - 移除页底全局 `Save changes` 按钮：下拉项选中即保存；`Permissions` 切至 `Bypass approval` 时立即弹危险确认框，确认后保存、取消则保持原值；文本与时间输入在失焦、回车或停止输入防抖后校验保存；`DeepSeek API Key` 保留行内 `Save` 与确认后立即生效的 `Clear`。
 - 顶栏右侧显示轻量保存状态（`Saving…` / 带绿勾的 `Saved`，2 秒后淡出）；各分组校验或请求错误直接在对应字段 / 分组原地显示，互不阻塞其它分组保存。

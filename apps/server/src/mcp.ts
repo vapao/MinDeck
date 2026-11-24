@@ -4,7 +4,8 @@ import type { FastifyInstance } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { providerIds, effortOptions, modelOptions, secretNamePattern, type AgentEvent, type Attachment, type ScheduleConfig } from '@mindeck/shared';
+import { providerIds, effortOptions, modelOptions, secretNamePattern, type ScheduleConfig } from '@mindeck/shared';
+import { toEntry } from './conversation';
 import { HubError, type createHub } from './hub';
 import type { Store } from './store/db';
 import type { Services } from './services';
@@ -36,7 +37,7 @@ const secretCommand = `node ${secretScript} get`;
 const stewardTools = new Set(['work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'list_services', 'get_service_log', 'list_schedules', 'add_todo']);
 
 /** Provider 侧免审批的工具：只读的，create_session 与定时任务写操作（它们由 Hub 自己弹审批卡，不再让 Provider 先审一次），以及只影响自己会话或只是交给用户看的 compact_after_turn / ask_user / report_to_user / wake_later / add_todo / request_secret / list_secrets（不返回值） */
-const autoApprove = ['work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'list_services', 'get_service_log', 'compact_after_turn', 'ask_user', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
+const autoApprove = ['work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'list_services', 'get_service_log', 'compact_after_turn', 'ask_user', 'submit_review_result', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
 
 export function mindeckMcpFor(url: string, sessionId: string): MindeckMcp {
   return { url, headers: { [callerHeader]: sessionId }, timeoutSec: toolTimeoutSec, autoApprove };
@@ -87,6 +88,23 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     signal.throwIfAborted();
   };
   const scheduleView = ({ workspaceId, ...s }: ScheduleConfig & Record<string, unknown>) => ({ ...s, workspace: store.getWorkspace(workspaceId)?.path ?? null, model: s.model || 'Default', effort: s.effort || 'Default' });
+
+  if (hub.isWorkflowSession(callerId)) {
+    tool('submit_review_result', {
+      description: 'Submit the final review summary and findings. Replaces any previous submission for this workflow. Use an empty list for no issues.',
+      inputSchema: {
+        summary: z.string().trim().min(1).max(500),
+        items: z.array(z.object({
+          id: z.string().trim().min(1), title: z.string().trim().min(1),
+          severity: z.enum(['high', 'medium', 'low', 'question']), details: z.string(),
+          selected: z.boolean().optional(),
+        })).max(30).refine((items) => new Set(items.map((item) => item.id)).size === items.length, 'Finding IDs must be unique'),
+      },
+    }, (result) => {
+      hub.submitReviewResult(callerId, result);
+      return json({ submitted: true });
+    });
+  }
 
   tool('list_workspaces', {
     description: 'List MinDeck projects. New sessions can only be created in one of these paths.',
@@ -458,18 +476,6 @@ function localDateTime(text: string): Date {
   const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(text);
   if (!m) throw new HubError(400, 'at must be YYYY-MM-DDTHH:mm');
   return new Date(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!);
-}
-
-// 只给调用方看对话本身：状态切换、额度、审批往返这些 UI 事件不占它的上下文
-function toEntry(e: AgentEvent, attachmentPath: (attachment: Attachment) => string): Record<string, unknown>[] {
-  switch (e.type) {
-    case 'message.user': return [{ seq: e.seq, role: 'user', text: e.payload.text, ...(e.payload.source ? { source: e.payload.source } : {}), ...(e.payload.attachments.length ? { attachments: e.payload.attachments.map((a) => ({ name: a.name, path: attachmentPath(a) })) } : {}) }];
-    case 'message.completed': return [{ seq: e.seq, role: 'assistant', text: e.payload.text }];
-    case 'turn.completed': return e.payload.reason === 'interrupted' ? [{ seq: e.seq, turn: 'interrupted' }] : [];
-    case 'turn.failed':
-    case 'error': return [{ seq: e.seq, error: e.payload.message }];
-    default: return [];
-  }
 }
 
 function waitWhileRunning(hub: Hub, id: string, waitSec: number, signal: AbortSignal): Promise<void> {

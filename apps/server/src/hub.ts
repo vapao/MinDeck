@@ -2,7 +2,7 @@ import { askSideModel, generateTitle } from './providers/title';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
-import { providerIds, isImageMime, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
+import { defaultReviewer, providerIds, isImageMime, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
 import type { Store } from './store/db';
 import type { AttachmentStore } from './store/attachments';
 import type { MindeckMcp, OutgoingMessage, ProviderSession, StartOptions } from './providers/types';
@@ -11,8 +11,8 @@ import { refreshGeminiQuota } from './providers/gemini/quota';
 import { forkClaudeSession, startClaudeSession } from './providers/claude';
 import { forkCodexThread, shutdownCodex, startCodexSession } from './providers/codex';
 import { summarizeToolInput } from './providers/summary';
-import { reviewPrompt, reviewResponseInstructions, reviewTitles } from './review';
-import type { StartReviewBody } from '@mindeck/shared';
+import { coordinateConfigSchema, inlinePrompt, reviewContext, reviewPrompt, reviewResponseInstructions, reviewTitles } from './review';
+import type { EventPayloads, InlineWorkflow, SendMessageBody, StartReviewBody, WorkflowResult } from '@mindeck/shared';
 import type { Push } from './push';
 
 const providers: Record<Session['provider'], (o: StartOptions) => ProviderSession> = { gemini: startGeminiSession, claude: startClaudeSession, codex: startCodexSession, deepseek: startClaudeSession };
@@ -53,7 +53,17 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   const usage: Record<string, UsageInfo> = {};
   const titleJobs = new Map<string, AbortController>();
   // 子会话结束后回调父会话（MCP notify）：子会话 id → 父会话 id → 登记时子会话的 lastSeq。一次性，只在内存里，Hub 重启即丢
-  const watchers = new Map<string, Map<string, { sinceSeq: number; instructions?: string }>>();
+  type Callback = { sinceSeq: number; instructions?: string; workflowReport?: string };
+  const watchers = new Map<string, Map<string, Callback>>();
+  const workflows = new Map<string, { parentId: string; autoNotify: boolean }>();
+  const resultKey = (id: string) => `workflow-result:${id}`;
+  const hasWorkflowQuestion = (id: string) => store.pendingBySession(id).some((p) => p.kind === 'question' && p.filed && !p.secret);
+
+  function watch(childId: string, parentId: string, entry: Callback) {
+    let parents = watchers.get(childId);
+    if (!parents) watchers.set(childId, (parents = new Map()));
+    parents.set(parentId, entry);
+  }
   // 父会话在用户没插话的情况下被自动回调唤醒的次数：两个 Agent 可能互相派活、来回唤醒，bypass 下没人拦
   const autoWakes = new Map<string, number>();
   const maxAutoWakes = 5;
@@ -102,21 +112,28 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     for (const fn of listeners.get(sessionId) ?? []) fn(output);
   }
 
-  function setStatus(sessionId: string, status: SessionStatus) {
+  function setStatus(sessionId: string, status: SessionStatus, reason?: 'completed' | 'interrupted') {
     const was = store.getSession(sessionId)?.status;
     store.setSessionStatus(sessionId, status);
     emit(sessionId, { type: 'session.status', payload: { status } });
     const housekeeping = (status === 'idle' || status === 'error') && quietTurns.delete(sessionId);
     // 只推一轮"在跑"之后的落点。父会话等着结果的子会话结束时不推（父会话收尾时才推），但等审批要推：父会话代批不了；管家的结果在管家页看。
     // 父会话还在等子会话回报时的 idle 也不推（"已交给 xx 复核"），最后一个回报处理完才推；压缩提示和压缩那几轮的 idle 不推
-    const awaitsChild = [...watchers.values()].some((parents) => parents.has(sessionId));
-    if ((was === 'running' || was === 'waiting_user') && status !== 'running' && status !== was && !(status !== 'waiting_user' && watchers.has(sessionId)) && !(status === 'idle' && (housekeeping || awaitsChild)) && !getSession(sessionId).steward) {
+    const awaitsChild = [...watchers.values()].some((parents) => parents.has(sessionId))
+      || [...workflows.values()].some((w) => w.autoNotify && w.parentId === sessionId);
+    if ((was === 'running' || was === 'waiting_user') && status !== 'running' && status !== was && !(status !== 'waiting_user' && (watchers.has(sessionId) || workflows.get(sessionId)?.autoNotify)) && !(status === 'idle' && (housekeeping || awaitsChild)) && !getSession(sessionId).steward) {
       // 同步处理完再看：一轮结束时可能紧接着发出带续跑的压缩，那就等续跑完的落点再推
       const upTo = store.lastSeq(sessionId);
       setImmediate(() => pushStatus(sessionId, status, upTo));
     }
     // 插入的追加指令处理完才算结束（Provider 只在那时报 turn 结束）；waiting_user 不回调：父会话代批不了，靠用户自己处理
-    if (status === 'idle' || status === 'error') notifyWatchers(sessionId, status);
+    if (status === 'idle' || status === 'error') {
+      const outcome = status === 'error' ? 'failed' : reason;
+      if (!closing && workflows.has(sessionId) && outcome && (outcome !== 'completed' || !hasWorkflowQuestion(sessionId))) {
+        finishWorkflow(sessionId, outcome);
+      }
+      notifyWatchers(sessionId, status);
+    }
   }
 
   function pushStatus(sessionId: string, status: SessionStatus, upTo: number) {
@@ -148,6 +165,24 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     push.send(`❓ ${session.title ?? 'New session'} · ${session.cwd.split('/').pop()}`, pendingText(request), session.id);
   }
 
+  function finishWorkflow(childId: string, outcome: EventPayloads['workflow.completed']['outcome']) {
+    const workflow = workflows.get(childId)!;
+    const result = store.getState<WorkflowResult>(resultKey(childId));
+    const fallbackReply = result ? undefined : store.eventsAfter(childId, 0).findLast((e) => e.type === 'message.completed')?.payload.text;
+    emit(workflow.parentId, { type: 'workflow.completed', payload: { childSessionId: childId, outcome, ...(result ?? { fallbackReply }) } });
+    workflows.delete(childId);
+    if (result) store.deleteState(resultKey(childId));
+    if (workflow.autoNotify) {
+      const child = getSession(childId);
+      const report = result ? [result.summary, ...result.items.map((item) => `- [${item.severity}] ${item.title}`)].join('\n') : fallbackReply;
+      const workflowReport = [
+        `[MinDeck] Workflow #[${child.title ?? 'Workflow'}](session:${childId}) (${child.provider}) ${outcome}.`,
+        report || 'No reply.', reviewResponseInstructions,
+      ].join('\n\n');
+      watch(childId, workflow.parentId, { sinceSeq: store.lastSeq(childId), workflowReport });
+    }
+  }
+
   function notifyWatchers(childId: string, status: 'idle' | 'error') {
     const parents = watchers.get(childId);
     if (!parents) return;
@@ -155,7 +190,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     const awaitingAnswer = status === 'idle' && store.pendingBySession(childId).some((p) => p.kind === 'question');
     if ([...parents.keys()].some((id) => { const parent = store.getSession(id); return parent && writeBlocked(parent.cwd); })) return;
     const child = getSession(childId);
-    for (const [parentId, { sinceSeq, instructions }] of parents) {
+    for (const [parentId, { sinceSeq, instructions, workflowReport }] of parents) {
       const events = store.eventsAfter(childId, sinceSeq);
       const interrupted = events.some((e) => e.type === 'turn.completed' && e.payload.reason === 'interrupted');
       if (instructions && awaitingAnswer && !interrupted) continue;
@@ -171,14 +206,20 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         continue;
       }
       autoWakes.set(parentId, wakes + 1);
+      if (workflowReport) {
+        try { sendMessage(parentId, workflowReport, [], 'agent'); }
+        catch (err) { emit(parentId, { type: 'error', payload: { message: `Could not send workflow calibration: ${(err as Error).message}` } }); }
+        continue;
+      }
       const reply = events.findLast((e) => e.type === 'message.completed')?.payload.text;
       const outcome = status === 'error' ? 'failed' : interrupted ? 'was interrupted' : 'ended its turn';
       const text = [
         `[MinDeck] Session ${childId} (${child.provider}${child.title ? `, "${child.title}"` : ''}) ${outcome}.`,
         reply ? `Last reply:\n${reply}` : 'No reply.',
-        'A turn ending does not establish task completion or acceptance. Check the reported outcome, supporting evidence and remaining work against the agreed delivery conditions before deciding the next step. Arrange independent review or validation only when the task requires it; do not expand the scope.',
-        `Use get_session with afterSeq ${sinceSeq} for details.`,
-        ...(instructions ? [`Workflow session: #[${child.title ?? 'Workflow'}](session:${childId})`, instructions] : []),
+        ...(instructions ? [`Workflow session: #[${child.title ?? 'Workflow'}](session:${childId})`, instructions] : [
+          'A turn ending does not establish task completion or acceptance. Check the reported outcome, supporting evidence and remaining work against the agreed delivery conditions before deciding the next step. Arrange independent review or validation only when the task requires it; do not expand the scope.',
+          `Use get_session with afterSeq ${sinceSeq} for details.`,
+        ]),
       ].join('\n\n');
       sendMessage(parentId, text, [], 'agent');
     }
@@ -210,6 +251,12 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     // 空闲会话的 Provider 进程可能还活着（等下一条消息），先关掉
     live.get(sessionId)?.close();
     live.delete(sessionId);
+    for (const [childId, workflow] of workflows) {
+      if (childId !== sessionId && workflow.parentId !== sessionId) continue;
+      if (childId === sessionId) emit(workflow.parentId, { type: 'workflow.completed', payload: { childSessionId: childId, outcome: 'interrupted' } });
+      workflows.delete(childId);
+      store.deleteState(resultKey(childId));
+    }
     watchers.delete(sessionId);
     autoWakes.delete(sessionId);
     pendingCompacts.delete(sessionId);
@@ -317,7 +364,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
           return;
         }
         broadcast(session.id, event);
-        if (event.type === 'turn.completed') setStatus(session.id, 'idle');
+        if (event.type === 'turn.completed') setStatus(session.id, 'idle', event.payload.reason);
         if (event.type === 'turn.failed') setStatus(session.id, 'error');
         if (event.type === 'error') setStatus(session.id, 'error');
         if (event.type === 'turn.completed' || event.type === 'turn.failed' || event.type === 'error') runPendingCompact(session.id, event.type === 'turn.completed' && event.payload.reason === 'completed');
@@ -384,7 +431,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   }
 
   // Provider 进程在首条消息时才惰性启动，之前会话配置只是几列
-  const isEmptySession = (session: Session) => !session.providerSessionId && !live.has(session.id) && store.lastSeq(session.id) === 0;
+  const isEmptySession = (session: Session) => !session.providerSessionId && !live.has(session.id) && !store.hasNonWorkflowEvents(session.id);
 
   /** 空字符串 = 交给 Provider 默认，落库为 null；DeepSeek 没有 Provider 默认，回到 Flash */
   function normalizeModel(provider: Session['provider'], model: string): string | null {
@@ -393,11 +440,47 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     return value;
   }
 
+  function requireIdleWorkflow(session: Session, kind: StartReviewBody['kind'] | InlineWorkflow['kind']) {
+    if ((session.status !== 'idle' && session.status !== 'error') || background.get(session.id)) throw new HubError(409, 'Wait for this session to be idle before starting a workflow');
+    if ((kind === 'simplify' || kind === 'code') && repositoryBusyReason(session.cwd)) throw new HubError(409, 'Wait for workspace tasks to finish before reviewing code');
+  }
+
+  function sendUserMessage(sessionId: string, { text, attachmentIds = [], workflow }: SendMessageBody) {
+    if (!workflow) {
+      if (!text.trim() && !attachmentIds.length) throw new HubError(400, 'Message is empty');
+      return sendMessage(sessionId, text, attachmentIds);
+    }
+    requireIdleWorkflow(getSession(sessionId), workflow.kind);
+    const existing = store.hasConversation(sessionId);
+    if (workflow.kind === 'coordinate') {
+      const parsed = coordinateConfigSchema.safeParse(workflow.config);
+      if (!parsed.success) throw new HubError(400, parsed.error.message);
+      const config = parsed.data;
+      if (!text.trim() && !existing) throw new HubError(400, 'Add a goal to coordinate');
+      if (!text.trim()) text = 'Coordinate the task from this conversation.';
+      workflow = { kind: 'coordinate', config: {
+        stopAt: config.stopAt,
+        ...(config.stopAt === 'execute' && { gitPolicy: config.gitPolicy ?? 'keep' }),
+        ...(config.roles && { roles: [...new Set(config.roles)] }),
+        ...(config.constraints?.trim() && { constraints: config.constraints }),
+      } };
+      const result = sendMessage(sessionId, text, attachmentIds, 'user', inlinePrompt(workflow, text), workflow);
+      store.setSpawnGranted(sessionId, true);
+      return result;
+    }
+    if (workflow.kind === 'simplify' && existing) throw new HubError(409, 'Simplify an existing conversation in a separate session');
+    if (!text.trim() && !attachmentIds.length) {
+      if (workflow.kind === 'clarify' && !existing) throw new HubError(400, 'Add an idea or attachment to clarify');
+      text = workflow.kind === 'simplify' ? 'Survey the project and propose simplifications.' : 'Clarify the idea in this conversation.';
+    }
+    return sendMessage(sessionId, text, attachmentIds, 'user', inlinePrompt(workflow, text), workflow);
+  }
+
   /**
    * origin 'user' 会清零自动唤醒计数；'agent' 是系统通知；sessionId 标识实际发送消息的会话。
    * providerText：实际发给 Provider 的文字，界面和事件流里仍显示 text（管家在用户原文前附上的说明和记忆）
    */
-  function sendMessage(sessionId: string, text: string, attachmentIds: string[], origin: 'user' | 'agent' | { sessionId: string } = 'user', providerText = text): { seq: number; steered: boolean } {
+  function sendMessage(sessionId: string, text: string, attachmentIds: string[], origin: 'user' | 'agent' | { sessionId: string } = 'user', providerText = text, workflow?: InlineWorkflow): { seq: number; steered: boolean } {
     const session = getSession(sessionId);
     const sender = typeof origin === 'object' ? getSession(origin.sessionId) : undefined;
     const fileOperation = writeBlocked(session.cwd);
@@ -418,7 +501,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       else fileLines.push(`- ${JSON.stringify(a.name)} (${a.mimeType}, ${formatAttachmentSize(a.size)}): ${path}`);
     }
     if (images.length && session.provider === 'deepseek' && session.model === 'deepseek-v4-pro') throw new HubError(400, 'DeepSeek Pro 不支持图片，请新建 Flash 会话');
-    const compact = isCompactCommand(session.provider === 'gemini' ? text.trimStart() : text);
+    const compact = !workflow && isCompactCommand(session.provider === 'gemini' ? text.trimStart() : text);
     if (compact) {
       if (session.provider === 'gemini' && text.trim() !== '/compact') throw new HubError(400, "Send /compact on its own in Gemini sessions");
       // 压缩是独占的一轮：插进进行中的轮次在两边都没有明确语义
@@ -432,7 +515,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     // 从归档里点进来继续聊：一旦又活起来就得回到侧栏，否则会在看不见的地方跑
     if (session.archivedAt) store.setSessionArchivedAt(sessionId, null);
     const firstText = !!text.trim() && !store.hasUserText(sessionId);
-    const { seq } = emit(sessionId, { type: 'message.user', payload: { text, attachments: files, source: sender
+    const { seq } = emit(sessionId, { type: 'message.user', payload: { text, attachments: files, ...(workflow && { workflow }), source: sender
       ? { kind: 'session', sessionId: sender.id, title: sender.title, provider: sender.provider }
       : { kind: origin === 'user' ? 'user' : 'system' } } });
     // /compact 是 Provider 原生命令，附加署名或回报提示会把它变成普通对话；来源仍保存在事件里。
@@ -509,7 +592,27 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     return { model, effort, permissionMode };
   }
 
+  const recoveredCallbacks = new Map<string, 'idle' | 'error'>();
+  for (const { sessionId: parentId, payload: { childSessionId, autoNotify } } of store.unfinishedWorkflows()) {
+    const child = store.getSession(childSessionId);
+    if (!child) {
+      emit(parentId, { type: 'workflow.completed', payload: { childSessionId, outcome: 'interrupted' } });
+      continue;
+    }
+    workflows.set(childSessionId, { parentId, autoNotify });
+    if (child.status === 'idle' && hasWorkflowQuestion(childSessionId)) continue;
+    const end = store.eventsAfter(childSessionId, 0).findLast((e) => e.type === 'turn.completed' || e.type === 'turn.failed' || e.type === 'error');
+    const outcome = child.status === 'error' || end?.type === 'error' || end?.type === 'turn.failed' ? 'failed'
+      : end?.type === 'turn.completed' ? end.payload.reason : 'interrupted';
+    finishWorkflow(childSessionId, outcome);
+    if (autoNotify) recoveredCallbacks.set(childSessionId, outcome === 'failed' ? 'error' : 'idle');
+  }
+
   return {
+    deliverRecoveredCallbacks() {
+      for (const [id, status] of recoveredCallbacks) notifyWatchers(id, status);
+      recoveredCallbacks.clear();
+    },
     resolveSessionConfig,
     /** steward：管家会话，cwd 是服务端自己的 data/steward，不走 allowlist；权限模式固定 approval */
     createSession(provider: Session['provider'], cwd: string, override: { model?: string; effort?: string; permissionMode?: PermissionMode; parentId?: string; scheduleId?: string; steward?: boolean } = {}): Session {
@@ -643,7 +746,10 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       };
       const copied = [];
       const copiedFiles: ReturnType<AttachmentStore['copyTo']>[] = [];
+      // 分叉只复制已经收尾的卡片，未完成的任务仍只属于发起它的会话。
+      const completedWorkflows = new Set(kept.flatMap((e) => e.type === 'workflow.completed' ? [e.payload.childSessionId] : []));
       for (const e of kept) {
+        if (e.type === 'workflow.started' && !completedWorkflows.has(e.payload.childSessionId)) continue;
         if (e.type !== 'message.user' || !e.payload.attachments.length) copied.push(e);
         else {
           const files = e.payload.attachments.map((a) => attachments.copyTo(a, session.id));
@@ -678,25 +784,47 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     },
 
     sendMessage,
+    sendUserMessage,
     attachmentPath: attachments.pathOf,
+
+    isWorkflowSession: (sessionId: string) => workflows.has(sessionId),
+    submitReviewResult(sessionId: string, result: WorkflowResult) {
+      if (!workflows.has(sessionId)) throw new HubError(403, 'Only an active workflow can submit a review result');
+      store.setState(resultKey(sessionId), result);
+    },
 
     startReview(sessionId: string, body: StartReviewBody): Session {
       const source = getSession(sessionId);
-      if (source.status === 'running' || source.status === 'waiting_user' || (background.get(sessionId) ?? 0) > 0) throw new HubError(409, 'Wait for this session to finish before starting a workflow');
-      if (!store.eventsAfter(sessionId, 0).some((e) => e.type === 'message.user')) throw new HubError(409, 'Start a conversation before starting a workflow');
-      if (body.kind === 'code' || body.kind === 'simplify') {
-        const busy = repositoryBusyReason(source.cwd);
-        if (busy) throw new HubError(409, 'Wait for workspace tasks to finish before reviewing code');
+      const { kind, provider, includeContext, autoNotify } = body;
+      const existing = store.hasConversation(sessionId);
+      if (kind === 'clarify' || (kind === 'simplify' && !existing)) {
+        if (provider !== undefined || includeContext !== undefined || autoNotify !== undefined) throw new HubError(400, 'Reviewer options apply only to separate sessions');
+        sendUserMessage(sessionId, { text: body.focus ?? '', workflow: { kind } });
+        return getSession(sessionId);
       }
-      const upToSeq = store.lastSeq(sessionId);
-      const child = this.createSession(settings().reviewer.provider, source.cwd, { parentId: sessionId });
-      store.setSessionTitle(child.id, reviewTitles[body.kind]);
+      requireIdleWorkflow(source, kind);
+      if (kind === 'plan' && !existing) throw new HubError(409, 'Start a conversation before reviewing a plan');
+      if (includeContext !== undefined && kind !== 'simplify') throw new HubError(400, 'Only project simplification has optional conversation context');
+      const cutoff = store.lastSeq(sessionId);
+      const context = includeContext === false ? '' : reviewContext(sessionId, cutoff, store.conversationBefore(sessionId, cutoff), attachments.pathOf);
+      const child = this.createSession(provider ?? defaultReviewer(source.provider), source.cwd, { parentId: sessionId });
+      store.setSessionTitle(child.id, reviewTitles[kind]);
       autoWakes.delete(sessionId);
-      this.notifyWhenDone(child.id, sessionId, reviewResponseInstructions);
+      const notify = autoNotify ?? kind !== 'simplify';
+      workflows.set(child.id, { parentId: sessionId, autoNotify: notify });
       try {
-        sendMessage(child.id, reviewPrompt(sessionId, upToSeq, body), [], { sessionId });
+        ensureProvider(getSession(child.id));
       } catch (error) {
-        if (store.lastSeq(child.id) === 0) removeSession(child.id);
+        workflows.delete(child.id);
+        removeSession(child.id);
+        throw error;
+      }
+      emit(sessionId, { type: 'workflow.started', payload: { childSessionId: child.id, kind, provider: child.provider, autoNotify: notify } });
+      try {
+        sendMessage(child.id, reviewPrompt(body, context), [], { sessionId });
+      } catch (error) {
+        emit(child.id, { type: 'error', payload: { message: (error as Error).message } });
+        setStatus(child.id, 'error');
         throw error;
       }
       return getSession(child.id);
@@ -704,9 +832,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
 
     /** 子会话这一轮（连同插入的追加指令）结束时，以一条消息回报给父会话；一次性 */
     notifyWhenDone(childId: string, parentId: string, instructions?: string) {
-      let parents = watchers.get(childId);
-      if (!parents) watchers.set(childId, (parents = new Map()));
-      parents.set(parentId, { sinceSeq: store.lastSeq(childId), instructions });
+      watch(childId, parentId, { sinceSeq: store.lastSeq(childId), instructions });
     },
 
     /**
@@ -726,7 +852,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       store.setSessionParent(sessionId, parentId);
       const parents = watchers.get(sessionId);
       const since = session.parentId ? parents?.get(session.parentId) : undefined;
-      if (parents && since !== undefined) {
+      if (parents && since && !since.workflowReport) {
         parents.delete(session.parentId!);
         if (parentId) parents.set(parentId, { ...since, sinceSeq: Math.min(since.sinceSeq, parents.get(parentId)?.sinceSeq ?? since.sinceSeq) });
         if (!parents.size) watchers.delete(sessionId);
@@ -917,6 +1043,10 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       if (!request) throw new HubError(404, 'Request not found');
       if (request.kind !== 'question' || request.delivery !== 'async') throw new HubError(400, 'Only non-blocking questions can be dismissed');
       if (!settle(requestId, null)) throw new HubError(409, 'Already handled elsewhere');
+      if (workflows.has(request.sessionId) && getSession(request.sessionId).status === 'idle' && !hasWorkflowQuestion(request.sessionId)) {
+        finishWorkflow(request.sessionId, 'interrupted');
+        notifyWatchers(request.sessionId, 'idle');
+      }
     },
 
     resolvePending(requestId: string, resolution: Resolution): number {

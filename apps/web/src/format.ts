@@ -1,6 +1,8 @@
 import { effortOptions, modelOptions, type ProviderId } from '@mindeck/shared'
 
 export const providerName: Record<ProviderId, string> = { claude: 'Claude', codex: 'Codex', deepseek: 'DeepSeek', gemini: 'Gemini' }
+export const coordinateStopLabels = { plan: 'Plan only', execute: 'Execute & verify' }
+export const coordinateGitLabels = { keep: 'Keep uncommitted', local_commits: 'Local commits (no push)' }
 
 export function formatModel(provider: ProviderId, model: string | null | undefined) {
   if (!model) return ''

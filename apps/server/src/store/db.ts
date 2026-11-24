@@ -372,6 +372,17 @@ export function openStore(path: string) {
         throw err;
       }
     },
+    hasNonWorkflowEvents(id: string): boolean {
+      return !!db.prepare("SELECT 1 FROM events WHERE session_id = ? AND type NOT IN ('workflow.started', 'workflow.completed') LIMIT 1").get(id);
+    },
+    hasConversation(id: string): boolean {
+      return !!db.prepare("SELECT 1 FROM events WHERE session_id = ? AND type IN ('message.user', 'message.completed') LIMIT 1").get(id);
+    },
+    *conversationBefore(sessionId: string, upToSeq: number) {
+      const rows = db.prepare(`SELECT * FROM events WHERE session_id = ? AND seq <= ?
+        AND type IN ('message.user', 'message.completed', 'turn.completed', 'turn.failed', 'error') ORDER BY seq DESC`);
+      for (const row of rows.iterate(sessionId, upToSeq)) yield rowToEvent(row);
+    },
     hasUserText(id: string): boolean {
       return db.prepare(`SELECT json_extract(payload, '$.text') AS text FROM events WHERE session_id = ? AND type = 'message.user'`).all(id).some((row) => (row.text as string).trim().length > 0);
     },
@@ -406,6 +417,13 @@ export function openStore(path: string) {
       const createdAt = new Date().toISOString();
       const row = insertEvent.get(sessionId, sessionId, event.type, JSON.stringify(event.payload), createdAt)!;
       return { sessionId, seq: row.seq as number, type: event.type, payload: event.payload, createdAt } as AgentEvent<T>;
+    },
+    unfinishedWorkflows(): AgentEvent<'workflow.started'>[] {
+      return db.prepare(`SELECT start.* FROM events start
+        WHERE start.type = 'workflow.started' AND NOT EXISTS (
+          SELECT 1 FROM events done WHERE done.session_id = start.session_id AND done.type = 'workflow.completed'
+            AND json_extract(done.payload, '$.childSessionId') = json_extract(start.payload, '$.childSessionId')
+        )`).all().map((row) => rowToEvent(row) as AgentEvent<'workflow.started'>);
     },
     eventsAfter(sessionId: string, afterSeq: number): AgentEvent[] {
       return selectEventsAfter.all(sessionId, afterSeq).map(rowToEvent);
@@ -617,6 +635,9 @@ export function openStore(path: string) {
     getState<T>(key: string): T | null {
       const row = selectSetting.get(key);
       return row ? (JSON.parse(row.value as string) as T) : null;
+    },
+    deleteState(key: string) {
+      db.prepare('DELETE FROM settings WHERE key = ?').run(key);
     },
     setState(key: string, value: unknown) {
       upsertSetting.run(key, JSON.stringify(value));
