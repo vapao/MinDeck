@@ -1,6 +1,6 @@
-# Room：全局多模型群聊与任务编排设计方案
+# Room 多模型群聊与任务编排
 
-> 状态：设计定稿（已合入方案评审结论），待按垂直切片实现。实验期作为与现有页面完全并列的新入口（`/room`）运行，不改动现有项目、单会话、Inbox 与 Steward 的行为。
+> 当前入口包括 Global Room（`/room`）和每个已注册项目的 Room（`/room/:workspaceId`）。文末保留原始切片规划。
 
 ## 1. 背景与目标
 
@@ -9,7 +9,9 @@
 1. **发起摩擦与会话泛滥**：很多需求起初只是一个跨项目或未定型的想法，强制先选工作区和模型增加了决策负担；随手新建的大量会话事后难以清理（这也是 Steward 最初为了帮用户梳理、催收尾而诞生的原因）。
 2. **单模型视角局限与额度不均**：MinDeck 已同时支持 Codex、Claude、Gemini、DeepSeek。不同厂商模型有天然的能力互补（无需虚构 PM / QA 等角色扮演），且个人账号在各家的额度差异很大（例如 Codex 额度充裕适合探路与编码执行，Claude 额度宝贵适合架构推敲与方案挑刺）。
 
-**Room 的目标**：提供**全局唯一的总对话框**作为统一入口。用户直接说想法、灵活点名不同厂商的模型同台碰撞方案；查仓库和写代码的重活由高额度主力派生后台任务到具体项目执行，结果与审批回流总群，后台子会话用完即退，不在侧栏堆积会话垃圾。
+跨项目或尚未归属项目的讨论从 Global Room 开始；已知归属时可直接进入项目 Room。每个 Room 有自己的时间线、成员会话、Lead 配置、历史搜索范围和派工记录。任务结果与审批都回到发起派工的 Room。
+
+`roomId` 取 `'global'` 或已注册的 `workspace.id`。旧版时间线、配置和草稿归 Global Room。项目改别名后沿用同一个 Room；移除项目后，原 Room 从列表消失，原链接返回 404。**Move to project**（从 Global 转入项目 Room）延后。
 
 ---
 
@@ -17,7 +19,7 @@
 
 | 维度 | 决策 | 说明 |
 |---|---|---|
-| 入口名称与路由 | **`Room`**（`/room`，图标 `MessagesSquare`） | 与 `Steward`、`Inbox`、`Todos`、`Automations` 命名风格一致，简短直白、无戏剧化包装 |
+| 入口名称与路由 | **Global 与项目 Room**（`/room`、`/room/:workspaceId`，图标 `MessagesSquare`） | 与 `Steward`、`Inbox`、`Todos`、`Automations` 命名风格一致，简短直白、无戏剧化包装 |
 | 演进与首片范围 | **并列新入口，首片先打穿纵向派活闭环** | R1 固定 `Codex` 为主力 + `Claude` 为可点名参谋，直接跑通「查仓库 → 点名讨论 → 派工 → 回 Room 验收」，再按真实试用断点扩齐其余模型与长线检索 |
 | 角色定位 | **不设虚拟人设，按真实厂商身份 + 工具边界分工** | 只分「常驻主力（Lead）」与「参谋（Advisor）」，各模型以 `Codex` / `Claude` / `Gemini` / `DeepSeek` 本色发言 |
 | 代码探路与省额度 | **主力探路，参谋纯聊** | 参谋在 Room 内显式关闭全部本地文件、搜索与命令工具，只看群聊文字与探路摘要发言，杜绝翻仓库烧掉数万 Token |
@@ -34,7 +36,7 @@
 
 ### 3.1 常驻主力（Lead）
 - **R1 固定为 `codex`**（R2 再开放切换其他可用 Provider 任 Lead，切换后从下一轮起生效）。
-- 底层会话运行在服务端空目录 `data/room/lead/`（不走 `workspaces` allowlist），自动持有派生授权（`spawnGranted = true`，不设自动回调唤醒上限）。
+- Global 的底层会话运行在服务端空目录 `data/room/lead/`，项目 Room 使用 `data/room/<workspaceId>/lead/`（不走 `workspaces` allowlist），自动持有派生授权（`spawnGranted = true`，不设自动回调唤醒上限）。
 - **允许的工具**：
   - Room 专属 MCP：`room_dispatch`（派发后台探路/执行任务）；R2 增加 `search_room_history`（检索远期讨论）与 `remember` / `forget`（共享长期记忆）；
   - 既有编排与全局只读 MCP：`list_workspaces`、`get_session`、`send_message`、`interrupt`、`list_services`、`get_service_log`、`add_todo`。
@@ -42,7 +44,7 @@
 
 ### 3.2 参谋成员（Advisors）
 - **R1 先接入 `claude`**；R2 扩齐 `gemini`、`deepseek`，并在切换主力后支持 `codex` 作为参谋。
-- 底层会话运行在 `data/room/advisors/<provider>/`。
+- Global 参谋使用 `data/room/advisors/<provider>/`，项目参谋使用 `data/room/<workspaceId>/advisors/<provider>/`。
 - **严格纯脑力模式（物理关闭本地探查工具）**：
   - 禁用全部本地文件读写、目录搜索与命令执行工具；R1 无额外工具（纯看群聊上下文），R2 仅开放只读的 `search_room_history` MCP。
   - 各 Provider 侧落地方式：
@@ -51,7 +53,7 @@
     - **Gemini（R2 接入时）**：独立受限策略结合 `session/request_permission` 拦截，拒绝本地读写与命令调用，仅放行 `mcp_mindeck_search_room_history`。
 
 ### 3.3 后台任务（Workers）：`scout` 与 `execute`
-Lead 通过 `room_dispatch` 在指定 `workspace` 下创建子会话（`sessions.room_kind = 'scout' | 'execute'`）：
+Lead 通过 `room_dispatch` 创建 `scout` 或 `execute` 子会话。项目 Room 省略 `workspace` 时使用绑定的项目路径；Global Room 必须显式指定已注册的工作区路径。显式传入其他已注册路径时，子会话仍归发起派工的 Room，任务卡、审批和结果随该 Room 路由。
 
 1. **`scout`（只读探路任务，免审）**
    - 用途：在讨论方案前快速摸清目标仓库的相关实现、调用链与约束，整理为精炼摘要（建议 ≤ 1500 字，明确保留关键文件路径、行号与约束依据）回流至 Room。
@@ -60,7 +62,7 @@ Lead 通过 `room_dispatch` 在指定 `workspace` 下创建子会话（`sessions
 2. **`execute`（编码与执行任务）**
    - 用途：方案敲定后在目标项目实施代码修改、运行 `typecheck` / 测试并核对交付条件。
    - R1 默认使用 `codex`（支持指定其他已接入 Provider），模型、思考等级与 `permissionMode`（`approval` / `bypass`）严格取自 Settings 中该 Provider 的默认配置。
-   - `approval` 模式下触发的审批卡与提问卡，通过 `pending_requests` 原样透传至 Room 输入框上方处理区，无需跳出总群即可批准。
+   - `approval` 模式下触发的审批卡与提问卡，通过 `pending_requests` 原样透传至 Room 输入框上方处理区，可在发起派工的 Room 内批准。
 
 ---
 
@@ -119,17 +121,19 @@ sequenceDiagram
 
 ## 5. 无限时间线与上下文解耦架构
 
-为实现「UI 上永远只有一个不断流的对话框，底层上下文永不撑爆、不漏结果」，数据与上下文分为多层演进：
+每个 Room 保留一条可回看的时间线。底层成员按当前话题读取有界上下文，切换话题与翻阅历史相互独立。
 
 ### 5.1 存储模型（SQLite，严格只追加）
 
 1. **`room_entries`（Room 主时间线表，不可变 Append-Only）**
    - `seq INTEGER PRIMARY KEY AUTOINCREMENT`：全局严格递增序号。**所有状态演进均追加新行，绝不原地覆写旧 `seq` 内容**。
-   - `kind TEXT NOT NULL`：`'user'` | `'assistant'` | `'task.started'` | `'task.completed'` | `'error'`。
+   - `room_id TEXT NOT NULL` 指明条目归属；按 `(room_id, seq)` 翻页和回放，单个 Room 的序号允许跳号。
+   - `kind TEXT NOT NULL`：`'topic.reset'` | `'user'` | `'assistant'` | `'task.started'` | `'task.completed'` | `'error'`。
    - `provider TEXT`：`assistant` / `error` 时记录发言 Provider；任务条目记录执行任务的 Provider。
    - `model TEXT`：实际回复模型名快照。
    - `session_id TEXT`：对应的底层成员 `Session` ID 或后台 `Worker Session` ID。
    - `payload TEXT NOT NULL`（JSON）：
+     - `topic.reset`：`{}`，当前 Room 的话题分隔线；
      - `user`：`{ text, attachments }`；
      - `assistant`：`{ messageId, text, durationMs, costUsd }`；
      - `task.started`：`{ mode: 'scout' | 'execute', workspace, alias, goal, title }`；
@@ -137,12 +141,13 @@ sequenceDiagram
      - `error`：`{ message }`。
    - `created_at TEXT NOT NULL`。
 2. **`room_members`（各 Provider 底层线程游标表）**
-   - `provider TEXT PRIMARY KEY`
+   - 主键为 `(room_id, provider)`，每个 Room 独立维护成员游标。
    - `session_id TEXT REFERENCES sessions(id)`：当前复用的底层原生会话。
    - `last_synced_seq INTEGER NOT NULL DEFAULT 0`：该底层会话已读到的最新 `room_entries.seq`。
    - `updated_at TEXT NOT NULL`。
 3. **`sessions` 表扩展列**
-   - 新增可选列 `room_kind TEXT`（取值 `NULL` | `'lead'` | `'advisor'` | `'scout'` | `'execute'`）与 `room_started_seq INTEGER`（后台子会话对应的 `task.started` 序号）。
+   - `room_id TEXT` 记录成员与任务会话所属 Room，普通会话为空。
+   - `room_kind TEXT`（取值 `NULL` | `'lead'` | `'advisor'` | `'scout'` | `'execute'`）与 `room_started_seq INTEGER`（后台子会话对应的 `task.started` 序号）。
 4. **`room_fts`（R2 引入：FTS5 全文检索虚拟表）**
    - R2 对 `room_entries` 中的用户文本、助手回复与 `task.completed` 摘要建 FTS5 索引，支撑跨周远期讨论检索。
 
@@ -155,9 +160,9 @@ sequenceDiagram
    - 若原地修改 `seq = 11`，下一轮点名 Claude 时查询 `seq > 12` 将漏掉探路结论，而 Lead 的简短收尾发言未必复述完整的文件路径与代码细节。
    - 追加 `task.completed` 为新行（如 `seq = 13`）后，无论参谋何时曾被唤醒，只要在任务结束后出场，`seq > last_synced_seq` 都必然包含 `task.completed` 中的原始探路结论与文件位置。
 2. **判断是否需要静默换血（Rotate）**——满足任一条件即关闭旧底层会话（不动历史记录），新建底层 `Session`：
-   - 尚无底层会话，或原底层会话处于不可恢复错误态；
+   - 尚无可复用的底层会话、上轮中断或异常结束，或成员游标早于最近的 `topic.reset`；
    - 底层会话最近上报的 `contextTokens >= 80_000`；
-   - 距上次活跃超过 **6 小时** 或已跨本地自然日；
+   - 距上次活跃超过 **6 小时**。跨自然日仍沿用当前线程；
    - 未同步的缺席消息 `(last_synced_seq, current_seq]` 超过 **20,000 字符**（或超过 30 条）；
    - Settings 中该 Provider 的默认 `model` 或 `effort` 已改变（或 R2 切换了 Lead 身份）。
 3. **新底层线程冷启动（复用有界背景摘取）**：
@@ -166,9 +171,15 @@ sequenceDiagram
 4. **热线程增量补课（Delta Sync）**：
    - 无需换血时，提取 `(last_synced_seq, current_seq]` 之间新增的 `user`、`assistant` 与 `task.completed` 条目（跳过纯过程态 `task.started`，若任务仍在跑则附一行运行中提示），格式化为带清晰署名的群聊增量块发送给该 Provider，随后更新 `last_synced_seq = current_seq`。
 
-### 5.3 远期话题回溯（R1 兜底与 R2 全文检索）
+### 5.3 手动开启新话题
+
+点击顶栏 `New topic` 即追加一条 `topic.reset`，时间线保留分隔线两侧的消息和任务卡。成员处于 `running` 或 `waiting_user` 时按钮禁用，服务端也会返回 409。后台 Worker 可继续运行，仍可在原卡查看结果、处理审批。
+
+最近一条分隔线的 `seq` 是本 Room 自动补课的下界。若任务的 `task.started` 早于分隔线，其后抵达的完成记录仍会落库、更新原卡；该结果和运行提示均排除在新话题上下文之外，完成或重启恢复时也不会唤醒新话题 Lead。
+
+### 5.4 远期话题回溯（R1 兜底与 R2 全文检索）
 - **R1**：靠 20,000 字符有界滑窗覆盖当前活跃议题；需要查早期后台任务细节时，Lead 直接对任务 `sessionId` 调用现有的 `get_session`。
-- **R2**：为所有 Room 成员（Lead 与 Advisors）注入免审只读工具 `search_room_history({ query?, aroundSeq?, limit? })`，基于 `room_fts` 搜索几周前的历史讨论或拉取指定 `seq` 前后各 10 条原话。
+- **R2**：为所有 Room 成员（Lead 与 Advisors）注入免审只读工具 `search_room_history({ query?, aroundSeq?, limit? })`，按调用成员的 `roomId` 搜索本 Room 全部历史或读取指定 `seq` 附近的记录，包含分隔线之前的讨论。
 
 ---
 
@@ -183,7 +194,7 @@ sequenceDiagram
   - 后台 `execute` 任务产生待处理的 `PendingRequest` 时，固定展示在 Room 输入框上方的待处理栏（标明所属项目与任务标题）。
   - 用户点击「允许 / 拒绝」或提交问题答案时，直接调用现有的 `POST /api/pending/:id/resolve` 结算给该后台 Worker 会话，**不会变成一条普通群聊消息污染当前正在聊的其他话题**。
 - **回到 Room 验收**：
-  - 任务结束后，按 `notify` 机制把结果送回 Lead 核对交付条件并做简明收尾汇报；
+  - 本话题的任务结束后，通知所属 Room 的 Lead 核对交付条件并收尾；
   - `RoomTaskCard` 直接提供改动文件数与入口——点 `Changes (N)` 直接查看该工作区改动并复用现有 `FilePreview` Diff 弹窗验收（或 Discard），点 `Open session` 进入 `/s/:id` 查看完整工具步骤或手动接管。
 
 ### 6.2 与现有基础设施的无损兼容
@@ -198,15 +209,21 @@ sequenceDiagram
 
 ## 7. API 与实时协议概要
 
-- `GET /api/room`：返回 Room 当前配置（当前 `lead`、常驻点亮成员、活跃成员运行态、关联后台子会话实时状态及待处理 `pendingRequests`）与最近一页 `entries`（默认最新 80 条，含 `hasMore`）。
-- `GET /api/room/entries?beforeSeq=&limit=`：向上滚动分页加载更早记录（若某页内含 `task.started` 而对应的 `task.completed` 落在更新页，服务端附带或由已加载集自动合并终态）。
-- `PATCH /api/room/config`：更新默认点亮成员列表（R2 增加切换 `lead` Provider）。
-- `POST /api/room/attachments`：上传聊天附件（复用现有 `AttachmentStore`）。
-- `POST /api/room/messages`：`{ text, attachmentIds?, speakers? }`，追加 `user` 条目并按规则触发目标成员本轮并发回复。
-- `POST /api/room/interrupt`：`{ provider? }`，传 `provider` 时仅中断该成员当前轮，省略时中断 Room 当前正在发言的全部成员。
-- **WebSocket 订阅**：复用现有 `/ws` 连接增加 `{ type: 'room.subscribe', afterSeq }`：
-  - 断线重连直接回放 `seq > afterSeq` 的全部 `room.entry`（因任务完成也是带新 `seq` 的 `task.completed` 条目，单靠增量序号回放即可无损恢复所有消息与卡片终态，无需额外状态比对接口）；
-  - 实时广播流式 `room.delta`（带 `provider` 与 `messageId`，不落库）与成员/子会话状态变化。
+| 接口 | 行为 |
+|---|---|
+| `GET /api/rooms` | 返回 `RoomSummary[]`，包含 `roomId`、`workspace`（Global 为 `null`）、`running`、`pendingCount`、`lastEntryAt`。列出 Global 和所有已注册项目，包括空 Room。 |
+| `GET /api/rooms/:roomId` | 返回 `RoomResponse`，含 `roomId`、绑定工作区、配置、可用成员、成员与后台任务状态、待处理请求，以及最近一页条目（默认 80 条）和 `hasMore`。无效或已移除的项目返回 404。 |
+| `GET /api/rooms/:roomId/entries?beforeSeq=&limit=` | 返回该 Room 的 `{ entries, hasMore }`。客户端按 `startedSeq` 合并已经加载的任务开始与结束条目。 |
+| `PATCH /api/rooms/:roomId/config` | 更新本 Room 的 `lead` 或 `enabled`，返回 `RoomConfig`。 |
+| `POST /api/rooms/:roomId/messages` | 接受 `{ text, attachmentIds?, speakers? }`，以 202 返回 `{ seq, speakers }`。 |
+| `POST /api/rooms/:roomId/interrupt` | 接受 `{ provider? }`，中断指定成员或本 Room 的全部发言成员，返回 `{ ok: true }`。 |
+| `POST /api/rooms/:roomId/reset` | 追加话题分隔线并返回 `{ seq }`。成员忙碌时返回 409。 |
+| `POST /api/room/attachments` | 共用附件上传入口；发送消息时引用上传返回的附件 ID。 |
+
+WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, afterSeq }`。省略 `roomId` 默认订阅 Global。成功订阅后先回放该 Room 中 `seq > afterSeq` 的条目，再发送当前状态；`room.unsubscribe` 取消当前订阅。无效 Room 返回 `{ type: 'error', code: 'not_found', message }`。
+
+客户端分别通过 `room.entry` 的 `entry.roomId`、`room.state` 的 `state.roomId`、`room.delta` 顶层的 `roomId` 校验归属。切换 Room 时重置显示和游标；每个 Room 只用自己收到的条目推进游标。流式增量不落库。
+
 
 ---
 
@@ -215,20 +232,21 @@ sequenceDiagram
 严格遵循 `docs/ui-design-spec.md` 的深色单强调色（琥珀 `#E0A25F`）与紧凑排版约定：
 
 1. **导航栏**：
-   - 桌面左侧栏主导航顶部新增 `Room`（`MessagesSquare` 14px）：后台任务有待处理审批/提问时显示琥珀实心数字角标，有运行中成员或任务时显示 6px 蓝色运行圆点。
-   - 手机底部 `TabBar`（或顶栏主入口）提供 `Room` 入口，触控区域 ≥ 44px。
-2. **顶栏（高 60px，兼容桌面 PWA Window Controls Overlay）**：
-   - 左侧：`Room` 标题 + 运行态简述（如 `Codex, Claude replying…` 或 `1 task running`）；
-   - 右侧：R1 显示 `Lead: Codex` 标识（R2 变为切换下拉 + R3 桌面端 `Tasks` 抽屉开关）。
+   - 桌面主导航与移动抽屉的 `Room` 入口回到 Global。在任一 Room 都高亮，角标汇总所有 Room 的待处理审批和提问；无待处理时，任一 Room 的运行中成员或任务都会点亮运行提示。
+   - 已注册项目在会话列表分组头和 Projects 页都有进入项目 Room 的快捷按钮。移动端从详情返回最近停留的 Room。
+2. **顶栏**：
+   - `Room` 标题在手机上打开导航抽屉；旁边的切换器列出 Global 与项目别名，有待处理事项或运行任务时在选项旁提示。
+   - `Lead` 和运行摘要属于当前 Room。`New topic` 直接开启新话题，等待连接、成员忙碌或请求进行中时禁用。
 3. **消息流（居中 880px 列）**：
    - 用户消息沿用靠右 `UserMessage` 气泡，`@claude` 等模型点名芯片使用高亮标签样式；
    - 助手回复采用无边框纯聊天流（不套卡片外框），与 `UserMessage` 对称在正文上方展示轻量单行署名栏（Provider 名 · 模型简称 · 时间 / 耗时 + `Copy`，流式回复中显示蓝点 `Replying…` 与无边框 `Stop`），正文复用 `AssistantMessage`；
    - 任务卡片 `RoomTaskCard`：`--surface` 底、`--border-2` 边（待审批 `--accent`、出错 `--danger-border`），展示 `Scout` / `Execute`、项目别名、`ProviderChip`、状态点、目标与完成摘要，以及 `Changes (N)` / `Open session` 操作；
+   - 话题边界显示为带时间的 `New topic` 水平分隔线。
    - 同一轮多模型并发回复按顺序纵向排列（各自流式增长，已完成的先落款，不跳位）。
 4. **底部输入区**：
    - 待处理审批/提问区（仅在后台任务 `waiting_user` 时固定浮现，内嵌原 `ApprovalCard` / `QuestionCard`）；
    - 成员出场栏（单行轻量无边框开关，选中用 `--accent-bg-2` / `--accent` 浅底高亮，展示 Lead 星标与实时额度百分比，`@` 输入支持键盘补全模型名）；
-   - 多行输入框、附件上传与发送/停止按钮，发送锁与失败保留草稿行为与普通会话一致。
+   - 文字草稿、已上传附件和消息引用填充按 Room 隔离。Global 沿用 `draft:room` 和 `draft:room:attachments`，项目使用 `draft:room:<roomId>` 和 `draft:room:<roomId>:attachments`。
 
 ---
 
@@ -239,7 +257,7 @@ sequenceDiagram
 1. **切片 R1：单主力（Codex）+ 单参谋（Claude）端到端派活试用闭环**
    - 独立 `/room` 入口、只追加 `room_entries`（含 `task.started` / `task.completed` 双事件单卡合并）与 `room_members` 游标表；
    - 固定 `Codex` 为常驻主力、`Claude` 为纯聊参谋（关闭全部本地工具），支持芯片点亮、`@claude` 单轮临时点名、实时额度水位展示与单卡独立中断；
-   - 复用有界背景摘取（参考 `apps/server/src/review.ts:47`）+ `lastSyncedSeq` 增量补课 + 超限/跨天静默换新底层会话；
+   - 复用有界背景摘取（参考 `apps/server/src/review.ts:47`）+ `lastSyncedSeq` 增量补课 + 超限或闲置超过 6 小时静默换新底层会话；
    - 实现 `room_dispatch(mode: 'scout' | 'execute')`：Codex `read-only` 沙箱免审探路 + `execute` 默认权限执行，后台子会话隐藏于侧栏但接入 `update-when-idle` 与仓库写锁，审批/提问卡透传至 Room 底部原地结算，完成后追加新 `seq` 结果记录、回调唤醒 Lead 收尾，并在任务卡直接查看工作区 Diff 或跳入 `/s/:id` 验收。
    - **试用记录要求**：用 R1 跑 1–2 周真实需求（查仓库 → 点名讨论 → 派工 → 回 Room 验收），重点记录哪一步仍不得不手动去找项目或单会话，据此校准后续切片优先级。
 2. **切片 R2：全员参谋接入、主力切换与长周期检索**

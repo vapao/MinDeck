@@ -10,19 +10,19 @@ import { showAttachment } from './FilePreview'
 import composer from './Composer.module.css'
 import styles from '../pages/RoomPage.module.css'
 
-const filesKey = 'draft:room:attachments'
 type DraftFile = { key: string; name: string; mimeType: string; attachment?: Attachment; error?: string }
-function savedFiles(): DraftFile[] {
+function savedFiles(filesKey: string): DraftFile[] {
   const files: Attachment[] = JSON.parse(localStorage.getItem(filesKey) ?? '[]')
   return files.map((a) => ({ key: a.id, name: a.name, mimeType: a.mimeType, attachment: a }))
 }
 
-export function RoomComposer({ config, available, members, deepseek, configuring, onToggle, connected, running, onStop, stopping, onSent }: {
-  config: RoomConfig; available: RoomProvider[]; members: RoomState['members']; deepseek?: Settings['deepseek']; configuring: boolean; onToggle: (p: RoomProvider) => void
+export function RoomComposer({ roomId, roomName, draftKey, config, available, members, deepseek, configuring, onToggle, connected, running, onStop, stopping, onSent }: {
+  roomId: string; roomName: string; draftKey: string; config: RoomConfig; available: RoomProvider[]; members: RoomState['members']; deepseek?: Settings['deepseek']; configuring: boolean; onToggle: (p: RoomProvider) => void
   connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onSent: () => void
 }) {
-  const [text, setText] = useState(() => readDraft('room'))
-  const [files, setFiles] = useState(savedFiles)
+  const filesKey = `draft:${draftKey}:attachments`
+  const [text, setText] = useState(() => readDraft(draftKey))
+  const [files, setFiles] = useState(() => savedFiles(filesKey))
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
   const locked = useRef(false)
@@ -34,22 +34,22 @@ export function RoomComposer({ config, available, members, deepseek, configuring
   const options = mention && available.length ? [...available, 'all' as const].filter((p) => p.startsWith(mention.query.toLowerCase())) : []
   const enabled = config.enabled
   const usage = useQuery({ queryKey: ['usage'], queryFn: api.getUsage, refetchInterval: 5000 })
-  useEffect(() => { saveDraft('room', text) }, [text])
+  useEffect(() => { saveDraft(draftKey, text) }, [draftKey, text])
   useEffect(() => {
     const uploaded = files.flatMap((f) => f.attachment ? [f.attachment] : [])
     if (uploaded.length) localStorage.setItem(filesKey, JSON.stringify(uploaded))
     else localStorage.removeItem(filesKey)
-  }, [files])
+  }, [files, filesKey])
   useEffect(() => {
     const fill = (e: Event) => {
       const d = (e as CustomEvent<{ sessionId: string; text: string }>).detail
-      if (d.sessionId !== 'room' || locked.current) return
+      if (d.sessionId !== draftKey || locked.current) return
       setText((prev) => prev ? prev + '\n' + d.text : d.text)
       input.current?.focus()
     }
     window.addEventListener('mindeck:fill-composer', fill)
     return () => window.removeEventListener('mindeck:fill-composer', fill)
-  }, [])
+  }, [draftKey])
   const addFiles = (added: FileList) => {
     if (locked.current) return
     setError('')
@@ -82,9 +82,9 @@ export function RoomComposer({ config, available, members, deepseek, configuring
     setError('')
     setMention(null)
     try {
-      await api.roomMessage({ text: text.trim(), attachmentIds: files.map((f) => f.attachment!.id) })
+      await api.roomMessage(roomId, { text: text.trim(), attachmentIds: files.map((f) => f.attachment!.id) })
       // 离开页面期间也可能收到回执。只清除仍属于这次提交的草稿。
-      if (readDraft('room') === text) saveDraft('room', '')
+      if (readDraft(draftKey) === text) saveDraft(draftKey, '')
       if (localStorage.getItem(filesKey) === JSON.stringify(files.map((f) => f.attachment))) localStorage.removeItem(filesKey)
       setText('')
       setFiles([])
@@ -142,7 +142,7 @@ export function RoomComposer({ config, available, members, deepseek, configuring
       <div className={composer.box} data-dragging={dragging || undefined}
         onDragOver={(e) => { e.preventDefault(); setDragging(e.dataTransfer.types.includes('Files')) }}
         onDragLeave={() => setDragging(false)} onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files) }}>
-        <textarea ref={input} className={composer.input} rows={1} value={text} readOnly={sending} placeholder="Message Room or @mention…" aria-label="Message Room"
+        <textarea ref={input} className={composer.input} rows={1} value={text} readOnly={sending} placeholder={`Message ${roomName} Room or @mention…`} aria-label={`Message ${roomName} Room`}
           aria-controls={options.length ? 'room-mentions' : undefined} aria-activedescendant={options.length ? 'mention-' + options[index] : undefined}
           onChange={(e) => { setText(e.target.value); syncMention(e.target) }} onKeyDown={keyDown} onBlur={() => setMention(null)}
           onClick={(e) => syncMention(e.currentTarget)} onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) syncMention(e.currentTarget) }}

@@ -1,10 +1,10 @@
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Eye, EyeOff, Plus, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Eye, EyeOff, MessagesSquare, Plus, Trash2 } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Session, SessionStatus } from '@mindeck/shared'
 import { api } from '../api'
 import { formatTime } from '../format'
-import { navigate } from '../router'
+import { navigate, roomPath } from '../router'
 import { openNewSession } from './NewSessionDialog'
 import { dialog } from './Dialog'
 import { isUnread, useSeen } from '../session/seen'
@@ -148,7 +148,6 @@ function SessionList({ all, sessions, activeId, onSelect, actions, empty }: Prop
   }
   // 分组名优先用项目别名；已移除的工作区退回目录名
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
-  const aliasOf = (cwd: string) => workspaces.data?.find((w) => w.path === cwd)?.alias ?? cwd.split('/').pop()
   const services = useServices()
   const servicesRunning = (cwd: string) => services.data?.some((s) => s.running && s.workspaceId === workspaces.data?.find((w) => w.path === cwd)?.id)
 
@@ -156,6 +155,8 @@ function SessionList({ all, sessions, activeId, onSelect, actions, empty }: Prop
   return (
     <div className={styles.list}>
       {[...groups].map(([cwd, roots]) => {
+        const workspace = workspaces.data?.find((w) => w.path === cwd)
+        const alias = workspace?.alias ?? cwd.split('/').pop()
         const isCollapsed = collapsed.has(cwd)
         const rows = roots.map((s) => [latest(s), s] as const).sort(([a], [b]) => (a < b ? 1 : a > b ? -1 : 0)).flatMap(([, s]) => flatten(s, 0))
         const visible = isCollapsed ? rows.filter((r) => attention(r.s)) : rows
@@ -164,16 +165,17 @@ function SessionList({ all, sessions, activeId, onSelect, actions, empty }: Prop
             <div className={styles.groupHeadRow}>
               <button type="button" className={styles.groupHead} onClick={() => toggleCollapsed(cwd)} aria-expanded={!isCollapsed}>
                 {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                <span className={styles.groupName} title={cwd}>{aliasOf(cwd)}</span>
+                <span className={styles.groupName} title={cwd}>{alias}</span>
                 {servicesRunning(cwd) && <span className={styles.serviceDot} title="Services running" />}
                 <code className={styles.groupCount}>{rows.length}</code>
               </button>
-              {/* 已移除的项目不能再建会话 */}
-              {workspaces.data?.some((w) => w.path === cwd) && (
-                <button type="button" className={styles.groupAdd} onClick={() => openNewSession(cwd)} aria-label={`New session in ${aliasOf(cwd)}`} title="New session in this project">
+              {workspace && <>
+                <button type="button" className={styles.groupRoom} onClick={() => navigate(roomPath(workspace.id))}
+                  aria-label={`Open ${alias} Room`} title={`Open ${alias} Room`}><MessagesSquare size={14} /></button>
+                <button type="button" className={styles.groupAdd} onClick={() => openNewSession(cwd)} aria-label={`New session in ${alias}`} title="New session in this project">
                   <Plus size={14} />
                 </button>
-              )}
+              </>}
             </div>
             {visible.map(({ s, depth }) => (
               <div key={s.id} className={styles.row} data-child={depth > 0 || undefined}>

@@ -2,7 +2,7 @@ import { askSideModel, generateTitle } from './providers/title';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
-import { acpDefaults, getProviderUnavailableReason, isAcpProvider, defaultReviewer, providerIds, isImageMime, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
+import { acpDefaults, globalRoomId, getProviderUnavailableReason, isAcpProvider, defaultReviewer, providerIds, isImageMime, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
 import type { Store } from './store/db';
 import type { AttachmentStore } from './store/attachments';
 import type { MindeckMcp, OutgoingMessage, ProviderSession, StartOptions } from './providers/types';
@@ -647,13 +647,13 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     resolveSessionConfig,
     requireAvailable,
     /** steward：管家会话，cwd 是服务端自己的 data/steward，不走 allowlist；权限模式固定 approval */
-    createSession(provider: Session['provider'], cwd: string, override: { model?: string; effort?: string; permissionMode?: PermissionMode; parentId?: string; scheduleId?: string; steward?: boolean; roomKind?: Session['roomKind'] } = {}): Session {
+    createSession(provider: Session['provider'], cwd: string, override: { model?: string; effort?: string; permissionMode?: PermissionMode; parentId?: string; scheduleId?: string; steward?: boolean; roomKind?: Session['roomKind']; roomId?: string } = {}): Session {
       requireAvailable(provider);
       // cwd 只能是 UI 里添加过的工作区（方案 §11.3 allowlist）
       if (!override.steward && override.roomKind !== 'lead' && override.roomKind !== 'advisor' && !store.getWorkspaceByPath(cwd)) throw new HubError(400, `cwd is not a registered workspace`);
       const { model, effort, permissionMode } = resolveSessionConfig(provider, override.steward ? { ...override, permissionMode: 'approval' } : override);
       const now = new Date().toISOString();
-      const session: Session = { id: randomUUID(), provider, cwd, providerSessionId: null, status: 'idle', title: null, model, effort, permissionMode, archivedAt: null, parentId: override.parentId ?? null, scheduleId: override.scheduleId ?? null, steward: !!override.steward, roomKind: override.roomKind ?? null, spawnGranted: override.roomKind === 'lead', createdAt: now, updatedAt: now };
+      const session: Session = { id: randomUUID(), provider, cwd, providerSessionId: null, status: 'idle', title: null, model, effort, permissionMode, archivedAt: null, parentId: override.parentId ?? null, scheduleId: override.scheduleId ?? null, steward: !!override.steward, roomKind: override.roomKind ?? null, roomId: override.roomKind ? override.roomId ?? globalRoomId : null, spawnGranted: override.roomKind === 'lead', createdAt: now, updatedAt: now };
       const manualCodex = provider === 'codex' && !override.parentId && !override.scheduleId && !override.steward && !override.roomKind;
       store.createSession(session, manualCodex ? settings().codex.customInstructions || null : null);
       return session;
@@ -793,6 +793,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         scheduleId: null,
         steward: false,
         roomKind: null,
+        roomId: null,
         roomStartedSeq: null,
         // 原地回退是替身不是分支；第一轮前分叉就是新对话，都不记来源
         forkedFrom: rewind || !lastStart ? null : { id: source.id, seq: kept.at(-1)!.seq },

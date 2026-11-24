@@ -26,7 +26,7 @@ import { createServices } from './services';
 import { mindeckMcpFor, registerMcpRoute } from './mcp';
 import { readUpdateStatus } from './update-status';
 import { createScheduler } from './schedules';
-import { createRoom } from './room';
+import { createRooms } from './room';
 import { createSteward } from './steward';
 import { createPush } from './push';
 
@@ -47,7 +47,7 @@ const push = createPush(store);
 const hub = createHub(store, attachments, (sessionId) => mindeckMcpFor(`http://127.0.0.1:${port}/mcp`, sessionId), push);
 const services = createServices(store, resolve(dirname(dbPath), 'logs/services'));
 const steward = createSteward(store, hub, services, resolve(dirname(dbPath), 'steward'));
-const room = createRoom(store, hub, attachments, resolve(dirname(dbPath), 'room'));
+const rooms = createRooms(store, hub, attachments, resolve(dirname(dbPath), 'room'));
 const scheduler = createScheduler(store, hub, undefined, steward.tick);
 // 源码运行保留默认项目；安装版通过环境变量跳过，让用户在 Projects 添加目录。
 if (process.env.MINDECK_SEED_WORKSPACE !== '0' && store.listWorkspaces().length === 0) store.createWorkspace({ id: randomUUID(), path: repoRoot, alias: basename(repoRoot), createdAt: new Date().toISOString() });
@@ -225,9 +225,9 @@ app.put<{ Body: UpdateSettingsBody }>(
   '/api/settings',
   { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { reviewer: { type: 'object', required: ['provider'], additionalProperties: false, properties: { provider: { enum: providerIds } } }, titles: { type: 'object', required: ['enabled', 'provider', 'model'], properties: { enabled: { type: 'boolean' }, provider: { type: 'string' }, model: { type: 'string' } } }, steward: { type: 'object', required: ['provider', 'model', 'effort', 'briefTime'], properties: { provider: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, briefTime: { type: 'string' } } }, claude: providerDefaults, 'agy-claude': providerDefaults, gemini: providerDefaults, codex: { ...providerDefaults, properties: { ...providerDefaults.properties, customInstructions: { type: 'string' } } }, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
   (req) => {
-    const wasPaused = room.config().lead === null;
+    const wasPaused = rooms.get().config().lead === null;
     hub.updateSettings(req.body);
-    room.settingsChanged(wasPaused);
+    rooms.settingsChanged(wasPaused);
     return hub.settings();
   },
 );
@@ -447,23 +447,31 @@ app.delete<{ Params: { id: string } }>('/api/steward/memories/:id', (req) => {
   return { ok: true };
 });
 
-app.get('/api/room', (_req, reply) => reply.header('cache-control', 'no-store').send({ ...room.state(), ...room.page() }));
-app.get<{ Querystring: { beforeSeq?: number; limit?: number } }>('/api/room/entries', {
-  schema: { querystring: { type: 'object', properties: { beforeSeq: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1, maximum: 200 } } } },
-}, (req) => room.page(req.query.beforeSeq, req.query.limit));
+app.get('/api/rooms', () => rooms.list());
+type RoomParams = { roomId?: string };
 const speakerList = { type: 'array', items: { type: 'string', enum: roomProviders }, uniqueItems: true };
-app.patch<{ Body: UpdateRoomConfigBody }>('/api/room/config', {
-  schema: { body: { type: 'object', anyOf: [{ required: ['lead'] }, { required: ['enabled'] }], properties: { lead: { type: 'string', enum: roomProviders }, enabled: speakerList } } },
-}, (req) => room.configure(req.body));
-app.post<{ Body: RoomMessageBody }>('/api/room/messages', {
-  schema: { body: { type: 'object', required: ['text'], properties: { text: { type: 'string' }, speakers: speakerList,
-    attachmentIds: { type: 'array', maxItems: maxAttachmentsPerMessage, items: { type: 'string' } } } } },
-}, async (req, reply) => reply.code(202).send(await room.send(req.body)));
-app.post<{ Body: RoomInterruptBody }>('/api/room/interrupt', {
-  schema: { body: { type: 'object', properties: { provider: { type: 'string', enum: roomProviders } } } },
-}, (req) => room.interrupt(req.body.provider));
+for (const base of ['/api/room', '/api/rooms/:roomId']) {
+  app.get<{ Params: RoomParams }>(base, (req, reply) => {
+    const room = rooms.get(req.params.roomId);
+    return reply.header('cache-control', 'no-store').send({ ...room.state(), ...room.page() });
+  });
+  app.get<{ Params: RoomParams; Querystring: { beforeSeq?: number; limit?: number } }>(`${base}/entries`, {
+    schema: { querystring: { type: 'object', properties: { beforeSeq: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1, maximum: 200 } } } },
+  }, (req) => rooms.get(req.params.roomId).page(req.query.beforeSeq, req.query.limit));
+  app.patch<{ Params: RoomParams; Body: UpdateRoomConfigBody }>(`${base}/config`, {
+    schema: { body: { type: 'object', anyOf: [{ required: ['lead'] }, { required: ['enabled'] }], properties: { lead: { type: 'string', enum: roomProviders }, enabled: speakerList } } },
+  }, (req) => rooms.get(req.params.roomId).configure(req.body));
+  app.post<{ Params: RoomParams; Body: RoomMessageBody }>(`${base}/messages`, {
+    schema: { body: { type: 'object', required: ['text'], properties: { text: { type: 'string' }, speakers: speakerList,
+      attachmentIds: { type: 'array', maxItems: maxAttachmentsPerMessage, items: { type: 'string' } } } } },
+  }, async (req, reply) => reply.code(202).send(await rooms.get(req.params.roomId).send(req.body)));
+  app.post<{ Params: RoomParams; Body: RoomInterruptBody }>(`${base}/interrupt`, {
+    schema: { body: { type: 'object', properties: { provider: { type: 'string', enum: roomProviders } } } },
+  }, (req) => rooms.get(req.params.roomId).interrupt(req.body.provider));
+}
+app.post<{ Params: { roomId: string } }>('/api/rooms/:roomId/reset', (req) => rooms.get(req.params.roomId).reset());
 
-registerMcpRoute(app, hub, store, services, scheduler, steward, room);
+registerMcpRoute(app, hub, store, services, scheduler, steward, rooms);
 
 // 浏览器允许任意站点跨站发起 WebSocket（§11.3 Origin 检查）：Origin 存在时必须与访问的 Host 一致；非浏览器客户端没有 Origin，放行
 const checkOrigin = (req: { headers: { origin?: string; host?: string } }) => !req.headers.origin || req.headers.origin.endsWith(`//${req.headers.host}`);
@@ -487,11 +495,19 @@ app.get('/ws', { websocket: true, preValidation: (req, reply, done) => (checkOri
       return send({ type: 'error', code: 'bad_json', message: 'Message is not valid JSON' });
     }
     switch (msg.type) {
-      case 'room.subscribe':
+      case 'room.subscribe': {
         if (!Number.isSafeInteger(msg.afterSeq) || msg.afterSeq < 0) return send({ type: 'error', code: 'bad_cursor', message: 'Invalid Room cursor' });
+        let room;
+        try {
+          room = rooms.get(msg.roomId);
+        } catch (error) {
+          if (error instanceof HubError && error.statusCode === 404) return send({ type: 'error', code: 'not_found', message: error.message });
+          throw error;
+        }
         subscriptions.get('room')?.();
         subscriptions.set('room', room.subscribe(msg.afterSeq, send));
         return;
+      }
       case 'room.unsubscribe':
         subscriptions.get('room')?.();
         subscriptions.delete('room');
@@ -537,13 +553,13 @@ app.get('/ws', { websocket: true, preValidation: (req, reply, done) => (checkOri
 
 app.addHook('onClose', () => {
   stopScheduler();
-  room.close();
+  rooms.close();
   hub.close();
   store.close();
 });
 
 await app.listen({ port, host: '127.0.0.1' });
 // 监听起来再开始执行：定时会话要连 /mcp
-room.recover();
+rooms.recover();
 hub.deliverRecoveredCallbacks();
 const stopScheduler = scheduler.start();

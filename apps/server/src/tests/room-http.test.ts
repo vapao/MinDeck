@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { on, once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import type { RoomServerMessage, Session } from '@mindeck/shared';
+import type { RoomServerMessage, ServerMessage, Session } from '@mindeck/shared';
 import { openStore } from '../store/db';
 
-// 走生产路由：保证空闲更新拿到 Room 正在跑的会话，分页和 WS 重放都保留任务关联。
-test('Room HTTP and WS preserve running sessions and replay task completion by its own seq', { timeout: 15_000 }, async (t) => {
+const json = (method: string, body: unknown) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+async function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'mindeck-room-http-'));
   const path = join(root, 'hub.db');
   const store = openStore(path);
@@ -27,6 +27,12 @@ test('Room HTTP and WS preserve running sessions and replay task completion by i
     if (match) { url = match[1]; break; }
   }
   assert.ok(url, 'isolated Hub started');
+  return { url, root, path, store };
+}
+
+// 走生产路由：保证空闲更新拿到 Room 正在跑的会话，分页和 WS 重放都保留任务关联。
+test('Room HTTP and WS preserve running sessions and replay task completion by its own seq', { timeout: 15_000 }, async (t) => {
+  const { url, root, path, store } = await fixture(t);
   const now = new Date().toISOString();
   const s: Session = { id: 'worker', provider: 'codex', cwd: root, roomKind: 'execute', parentId: null, providerSessionId: null, status: 'running', model: null, effort: null, permissionMode: 'approval', title: null, archivedAt: null, createdAt: now, updatedAt: now };
   store.createSession(s);
@@ -42,8 +48,8 @@ test('Room HTTP and WS preserve running sessions and replay task completion by i
   assert.equal(await (await fetch(url + '/api/attachments/' + attachment.id)).text(), 'test');
 
   const task = { mode: 'execute' as const, workspace: root, alias: 'project' };
-  const start = store.appendRoomEntry('task.started', { ...task, title: 'Check', goal: 'Check' }, s);
-  const end = store.appendRoomEntry('task.completed', { ...task, startedSeq: start.seq, outcome: 'completed', summary: 'verified' }, s);
+  const start = store.appendRoomEntry('global', 'task.started', { ...task, title: 'Check', goal: 'Check' }, s);
+  const end = store.appendRoomEntry('global', 'task.completed', { ...task, startedSeq: start.seq, outcome: 'completed', summary: 'verified' }, s);
   const db = new DatabaseSync(path);
   try {
     assert.throws(() => db.prepare('UPDATE room_entries SET payload = ? WHERE seq = ?').run('{}', start.seq), /append-only/);
@@ -55,10 +61,9 @@ test('Room HTTP and WS preserve running sessions and replay task completion by i
   const view = await (await fetch(url + '/api/room')).json();
   assert.deepEqual(view.config, { lead: 'codex', enabled: ['codex'] });
   assert.deepEqual(view.entries, [start, end]);
-  const json = (method: string, body: unknown) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const invalid = await fetch(url + '/api/room/messages', json('POST', { text: 'check', attachmentIds: ['missing'] }));
   assert.equal(invalid.status, 400);
-  assert.deepEqual(store.roomPage(Number.MAX_SAFE_INTEGER, 80).entries, [start, end]);
+  assert.deepEqual(store.roomPage('global', Number.MAX_SAFE_INTEGER, 80).entries, [start, end]);
   const patch = await fetch(url + '/api/room/config', json('PATCH', { enabled: ['claude'] }));
   assert.deepEqual(await patch.json(), { lead: 'codex', enabled: ['claude'] });
   assert.deepEqual(store.getState('room.enabled'), ['claude']);
@@ -79,7 +84,7 @@ test('Room HTTP and WS preserve running sessions and replay task completion by i
     assert.equal(response.status, 400);
     assert.match((await response.json()).message, reason);
   }
-  assert.deepEqual(store.roomPage(Number.MAX_SAFE_INTEGER, 80).entries, [start, end]);
+  assert.deepEqual(store.roomPage('global', Number.MAX_SAFE_INTEGER, 80).entries, [start, end]);
   assert.deepEqual(await (await fetch(url + '/api/room/interrupt', json('POST', {}))).json(), { ok: true });
   const socket = new WebSocket(url.replace('http:', 'ws:') + '/ws');
   try {
@@ -97,4 +102,74 @@ test('Room HTTP and WS preserve running sessions and replay task completion by i
     assert.deepEqual(frames.map((m) => m.type), ['room.entry', 'room.state']);
     assert.deepEqual(frames[0], { type: 'room.entry', entry: end });
   } finally { socket.close(); }
+});
+
+test('Room HTTP summaries, reset conflicts and WS replay and live events stay scoped when switching projects', { timeout: 15_000 }, async (t) => {
+  const { url, root, store } = await fixture(t);
+  const now = new Date().toISOString();
+  const global = store.appendRoomEntry('global', 'user', { text: 'global only', attachments: [] });
+  const project = { id: 'local', alias: 'Local', path: root, createdAt: now };
+  store.createWorkspace(project);
+  const base = url + '/api/rooms/local';
+  const reset = () => fetch(base + '/reset', { method: 'POST' });
+  const member: Session = { id: 'local-lead', provider: 'codex', cwd: root, roomKind: 'lead', roomId: project.id, parentId: null,
+    providerSessionId: null, status: 'idle', model: null, effort: null, permissionMode: 'approval', title: null, archivedAt: null, createdAt: now, updatedAt: now };
+  store.createSession(member);
+  store.syncRoomMember(project.id, 'codex', member.id, 0);
+  for (const status of ['running', 'waiting_user'] as const) {
+    store.setSessionStatus(member.id, status);
+    assert.equal((await reset()).status, 409);
+  }
+  const summaries = await (await fetch(url + '/api/rooms')).json();
+  assert.deepEqual(summaries, [
+    { roomId: 'global', workspace: null, running: false, pendingCount: 0, lastEntryAt: global.createdAt },
+    { roomId: 'local', workspace: project, running: true, pendingCount: 0, lastEntryAt: null },
+  ]);
+  store.setSessionStatus(member.id, 'idle');
+  const localView = await (await fetch(base)).json();
+  assert.deepEqual(localView.entries, []);
+  assert.deepEqual(localView.workspace, project);
+  assert.deepEqual(localView.config, { lead: 'codex', enabled: ['codex'] });
+  const firstReset = await (await reset()).json();
+
+  const ws = new WebSocket(url.replace('http:', 'ws:') + '/ws');
+  const messages = on(ws, 'message');
+  const next = async (): Promise<ServerMessage> => JSON.parse((await messages.next()).value![0].data);
+  const send = (message: object) => ws.send(JSON.stringify(message));
+  try {
+    await once(ws, 'open');
+    send({ type: 'room.subscribe', roomId: 'local', afterSeq: 0 });
+    const replay = await next();
+    assert.ok(replay.type === 'room.entry' && replay.entry.seq === firstReset.seq && replay.entry.roomId === 'local');
+    const state = await next();
+    assert.ok(state.type === 'room.state' && state.state.roomId === 'local');
+    await fetch(url + '/api/rooms/global/reset', { method: 'POST' });
+    const second = await (await reset()).json();
+    const entry = await next();
+    assert.ok(entry.type === 'room.entry' && entry.entry.roomId === 'local' && entry.entry.seq === second.seq);
+    assert.equal((await next()).type, 'room.state');
+
+    send({ type: 'room.subscribe', roomId: 'global', afterSeq: second.seq });
+    const switched = await next();
+    assert.ok(switched.type === 'room.state' && switched.state.roomId === 'global');
+    await reset();
+    send({ type: 'ping' });
+    assert.equal((await next()).type, 'pong');
+    send({ type: 'room.unsubscribe' });
+    send({ type: 'ping' });
+    assert.equal((await next()).type, 'pong');
+    await fetch(url + '/api/rooms/global/reset', { method: 'POST' });
+    send({ type: 'ping' });
+    assert.equal((await next()).type, 'pong');
+
+    assert.equal((await fetch(url + '/api/workspaces/local', { method: 'DELETE' })).status, 200);
+    for (const [path, options] of [
+      ['', {}], ['/entries', {}], ['/reset', { method: 'POST' }],
+      ['/config', json('PATCH', { enabled: [] })], ['/messages', json('POST', { text: 'removed' })],
+      ['/interrupt', json('POST', {})],
+    ] as const) assert.equal((await fetch(base + path, options)).status, 404);
+    send({ type: 'room.subscribe', roomId: 'local', afterSeq: 0 });
+    const error = await next();
+    assert.ok(error.type === 'error' && error.code === 'not_found');
+  } finally { await messages.return!(); ws.close(); }
 });

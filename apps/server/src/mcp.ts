@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { providerIds, effortOptions, modelOptions, secretNamePattern, type ScheduleConfig } from '@mindeck/shared';
+import { globalRoomId, providerIds, effortOptions, modelOptions, secretNamePattern, type ScheduleConfig } from '@mindeck/shared';
 import { toEntry } from './conversation';
 import { HubError, type createHub } from './hub';
 import type { Store } from './store/db';
@@ -13,7 +13,7 @@ import type { createScheduler } from './schedules';
 import type { MindeckMcp } from './providers/types';
 import type { Steward } from './steward';
 import { roomMcpTools } from './providers/room-tools';
-import type { Room } from './room';
+import type { Rooms } from './room';
 
 // 会话编排 MCP：只给 Hub 自己拉起的 Provider 会话用，调用方靠按会话注入的请求头识别（外部客户端不支持，没有会话可挂派生审批卡）。
 // 请求头不是安全边界：REST 本身无鉴权，bypass 会话照样能 curl。派生审批拦的是 Agent 经由这个工具自主派生。
@@ -45,14 +45,14 @@ export function mindeckMcpFor(url: string, sessionId: string): MindeckMcp {
   return { url, headers: { [callerHeader]: sessionId }, timeoutSec: toolTimeoutSec, autoApprove };
 }
 
-export function registerMcpRoute(app: FastifyInstance, hub: Hub, store: Store, services: Services, scheduler: Scheduler, steward: Steward, room: Room) {
+export function registerMcpRoute(app: FastifyInstance, hub: Hub, store: Store, services: Services, scheduler: Scheduler, steward: Steward, rooms: Rooms) {
   app.post('/mcp', async (req, reply) => {
     const callerId = req.headers[callerHeader];
     if (typeof callerId !== 'string' || !store.getSession(callerId)) return reply.code(403).send({ message: 'MinDeck MCP is only available to MinDeck sessions' });
     // 调用方断开（工具超时、轮被中断）时作废还在等的审批 / 等待
     const controller = new AbortController();
     reply.raw.on('close', () => controller.abort());
-    const server = createMcpServer(hub, store, services, scheduler, callerId, controller.signal, steward, room);
+    const server = createMcpServer(hub, store, services, scheduler, callerId, controller.signal, steward, rooms);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.raw.on('close', () => void server.close());
     reply.hijack();
@@ -66,7 +66,7 @@ export function registerMcpRoute(app: FastifyInstance, hub: Hub, store: Store, s
 
 const json = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }] });
 
-export function createMcpServer(hub: Hub, store: Store, services: Services, scheduler: Scheduler, callerId: string, signal: AbortSignal, steward?: Steward, room?: Room): McpServer {
+export function createMcpServer(hub: Hub, store: Store, services: Services, scheduler: Scheduler, callerId: string, signal: AbortSignal, steward?: Steward, rooms?: Rooms): McpServer {
   const server = new McpServer({ name: 'mindeck', version: '0.0.0' });
   const caller = store.getSession(callerId);
   const isSteward = !!caller?.steward;
@@ -112,18 +112,18 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   }
 
   if (caller?.roomKind === 'lead' || caller?.roomKind === 'advisor') tool('search_room_history', {
-    description: 'Search Room history by literal text for matching excerpts and seq, or supply aroundSeq for original entries around that seq. aroundSeq takes precedence. limit caps the total entries returned.',
+    description: 'Search this Room’s history across topics by literal text for matching excerpts and seq, or supply aroundSeq for original entries around that seq. aroundSeq takes precedence. limit caps the total entries returned.',
     inputSchema: { query: z.string().trim().min(1).refine((s) => !s.includes('\0'), 'Query contains a null character').optional(), aroundSeq: z.number().int().positive().optional(), limit: z.number().int().min(1).max(100).optional() },
   }, ({ query, aroundSeq, limit }) => {
-    if (aroundSeq !== undefined) return json(store.roomAround(aroundSeq, limit ?? 21));
+    if (aroundSeq !== undefined) return json(store.roomAround(caller.roomId ?? globalRoomId, aroundSeq, limit ?? 21));
     if (!query) throw new HubError(400, 'Provide query or aroundSeq');
-    return json(store.searchRoomHistory(query, limit ?? 20));
+    return json(store.searchRoomHistory(caller.roomId ?? globalRoomId, query, limit ?? 20));
   });
 
-  if (caller?.roomKind === 'lead' && room) tool('room_dispatch', {
-    description: 'Delegate a Room task to a registered workspace. Scout investigates read-only with the selected provider (default Codex). Execute uses the selected provider and its Settings defaults. After dispatch succeeds, end your current turn immediately. The result will return to Room and wake the lead automatically. Do not wait or poll with get_session or search_room_history.',
-    inputSchema: { mode: z.enum(['scout', 'execute']), workspace: z.string(), goal: z.string().trim().min(1), title: z.string().optional(), provider: z.enum(providerIds).optional() },
-  }, (args) => json(room.dispatch(callerId, args)));
+  if (caller?.roomKind === 'lead' && rooms) tool('room_dispatch', {
+    description: 'Delegate a Room task to a registered workspace path. A project Room defaults to its own workspace. The global Room requires an explicit workspace. Scout investigates read-only with the selected provider (default Codex). Execute uses the selected provider and its Settings defaults. After dispatch succeeds, end your current turn immediately. The result returns to this Room and wakes its lead if the topic is still current. Do not wait or poll with get_session or search_room_history.',
+    inputSchema: { mode: z.enum(['scout', 'execute']), workspace: z.string().optional(), goal: z.string().trim().min(1), title: z.string().optional(), provider: z.enum(providerIds).optional() },
+  }, (args) => json(rooms.get(caller.roomId ?? globalRoomId).dispatch(callerId, args)));
 
   tool('list_workspaces', {
     description: 'List MinDeck projects. New sessions can only be created in one of these paths.',

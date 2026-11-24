@@ -5,7 +5,7 @@ import { Bell, CalendarClock, LockKeyhole, ConciergeBell, FolderOpen, Inbox, Lis
 import { api } from './api'
 import { formatTime } from './format'
 import { useAutoHideScrollbar } from './session/useAutoHideScrollbar'
-import { navigate, tabPaths, usePathname } from './router'
+import { isTabPath, navigate, roomIdFromPath, usePathname } from './router'
 import { useMediaQuery } from './session/useMediaQuery'
 import { useSessions } from './session/useSessions'
 import { inboxCount, useInbox } from './session/useInbox'
@@ -37,7 +37,8 @@ export default function App() {
   const desktop = useMediaQuery('(min-width: 1024px)')
   const sessionId = pathname.match(/^\/s\/([^/]+)$/)?.[1]
   const sessions = useSessions()
-  const topLevel = tabPaths.includes(pathname)
+  const roomId = roomIdFromPath(pathname)
+  const topLevel = isTabPath(pathname)
   const inbox = useInbox(desktop || topLevel || !!sessionId)
   const notifications = useNotifications(sessions.data, sessionId)
   useMarkSeen(sessions.data, sessionId)
@@ -45,21 +46,21 @@ export default function App() {
   usePresence(screenLock.locked)
 
   const [roomState, setRoomState] = useState<RoomState>()
-  const room = pathname === '/room' ? roomState : undefined
-  const roomSessions = sessions.data?.filter((s) => s.roomKind) ?? []
-  const roomIds = new Set(roomSessions.map((s) => s.id))
-  const roomPending = room?.pendingRequests.length ?? inbox.data?.requests.filter((r) => roomIds.has(r.sessionId)).length ?? 0
-  const roomBusy = (room ? [...Object.values(room.members), ...room.tasks] : roomSessions).some((s) => s.status === 'running' || s.status === 'waiting_user')
+  const rooms = useQuery({ queryKey: ['rooms'], queryFn: api.listRooms, refetchInterval: 10_000 })
+  const live = roomState?.roomId === roomId ? roomState : undefined
+  const others = rooms.data?.filter((r) => r.roomId !== live?.roomId) ?? []
+  const roomPending = others.reduce((sum, r) => sum + r.pendingCount, live?.pendingRequests.length ?? 0)
+  const roomBusy = others.some((r) => r.running) || !!live && [...Object.values(live.members), ...live.tasks].some((s) => s.status === 'running' || s.status === 'waiting_user')
   const pending = inboxCount(inbox.data)
   const primary = <PrimaryNavigation pathname={pathname} mobile={!desktop} pending={pending} roomPending={roomPending} roomBusy={roomBusy} />
-  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : pathname === '/room' ? <RoomPage onState={setRoomState} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/steward' ? <StewardPage /> : pathname === '/sessions' && !desktop ? <SessionListPage /> : <InboxPage />
+  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} onState={setRoomState} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/steward' ? <StewardPage /> : pathname === '/sessions' && !desktop ? <SessionListPage /> : <InboxPage />
 
   return (
     <>
       {desktop ? (
         <div className={styles.shell}>
           <Sidebar primary={primary} activeId={sessionId} screenLock={screenLock} />
-          <main className={styles.main} data-chat={sessionId || pathname === '/room' ? '' : undefined}>{page}</main>
+          <main className={styles.main} data-chat={sessionId || roomId ? '' : undefined}>{page}</main>
         </div>
       ) : (
         <MobileNavigation pending={pending > 0 || roomPending > 0} menu={topLevel && <>{primary}<NavigationFooter /></>}>
@@ -134,7 +135,7 @@ function PrimaryNavigation({ pathname, mobile, pending, roomPending, roomBusy }:
   return (
     <nav className={styles.primary} aria-label="Main navigation">
       {items.map(({ path, label, Icon, status }) => {
-        const current = pathname === path || (path === '/' && pathname.startsWith('/inbox/'))
+        const current = pathname === path || (path === '/room' && !!roomIdFromPath(pathname)) || (path === '/' && pathname.startsWith('/inbox/'))
         return <button key={path} type="button" className={styles.primaryItem} data-on={current || undefined} aria-current={current ? 'page' : undefined}
           onClick={() => navigate(path, { replace: mobile })}>
           <Icon size={mobile ? 18 : 14} /><span className={styles.primaryLabel}>{label}</span>{status}

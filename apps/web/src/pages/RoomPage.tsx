@@ -1,9 +1,10 @@
 import { useChatViewport } from '../session/useChatViewport'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { MessagesSquare, Square } from 'lucide-react'
-import { roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type Session } from '@mindeck/shared'
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
+import { MessageSquarePlus, MessagesSquare, Square } from 'lucide-react'
+import { globalRoomId, roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
 import { api } from '../api'
+import { navigate, roomPath } from '../router'
 import { formatModel, formatTime, providerName } from '../format'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { AssistantMessage, CopyMessage } from '../components/AssistantMessage'
@@ -29,7 +30,7 @@ function replyModelLabel(provider: RoomReply['provider'], model: string | null) 
   return label.startsWith(prefix) ? label.slice(prefix.length) : label
 }
 
-function RoomReplyRow({ reply, running, onStop, disabled }: { reply: RoomReply; running: boolean; onStop: () => void; disabled: boolean }) {
+function RoomReplyRow({ reply, draftKey, running, onStop, disabled }: { reply: RoomReply; draftKey: string; running: boolean; onStop: () => void; disabled: boolean }) {
   const model = replyModelLabel(reply.provider, reply.model)
   return <article className={styles.reply}>
     <header className={styles.replyMeta}>
@@ -45,7 +46,7 @@ function RoomReplyRow({ reply, running, onStop, disabled }: { reply: RoomReply; 
         <button type="button" className={styles.replyStop} aria-label={`Stop ${providerName[reply.provider]}`} disabled={disabled} onClick={onStop}><Square size={10} />Stop</button>
       </>}
     </header>
-    {reply.text && <AssistantMessage sessionId={reply.sessionId} draftKey="room" streaming={!reply.done} text={reply.text} />}
+    {reply.text && <AssistantMessage sessionId={reply.sessionId} draftKey={draftKey} streaming={!reply.done} text={reply.text} />}
   </article>
 }
 
@@ -61,10 +62,19 @@ function PendingCard({ request, session, alias }: { request: PendingRequest; ses
   </section>
 }
 
-export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
-  const { state, snapshot, prepend } = useRoomStream()
+export function RoomPage({ roomId, rooms, onState }: { roomId: string; rooms: UseQueryResult<RoomSummary[]>; onState: (room?: RoomState) => void }) {
+  const client = useQueryClient()
+  const { state, snapshot, prepend, notFound } = useRoomStream(roomId)
+  const listed = rooms.data?.some((r) => r.roomId === roomId)
+  const { data: initialRoom, refetch } = snapshot
+  useEffect(() => {
+    // 其他设备移除项目时，已打开的订阅可能仍然在线。以快照的 404 确认。
+    if (listed === false && initialRoom && !notFound) void refetch()
+  }, [listed, initialRoom, notFound, refetch])
+  const draftKey = roomId === globalRoomId ? 'room' : 'room:' + roomId
   const { room, items } = state
-  useEffect(() => { onState(room) }, [room, onState])
+  const connected = state.connection === 'open'
+  useEffect(() => { onState(connected ? room : undefined) }, [room, connected, onState])
   useEffect(() => () => onState(undefined), [onState])
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces, enabled: !!room?.pendingRequests.length })
   const desktop = useMediaQuery('(min-width: 1024px)')
@@ -78,14 +88,14 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
   const [pageError, setPageError] = useState('')
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
   const available = room?.available ?? []
-  const configure = useMutation({ mutationFn: api.configureRoom })
+  const configure = useMutation({ mutationFn: (body: UpdateRoomConfigBody) => api.configureRoom(roomId, body) })
   function changeLead(next: RoomProvider) {
     if (!room || next === room.config.lead || !available.includes(next)) return
     const { lead, enabled } = room.config
     const members = enabled.length === 1 && enabled[0] === lead ? [next] : [...new Set([...enabled, next])]
     configure.mutate({ lead: next, enabled: members })
   }
-  const stop = useMutation({ mutationFn: (provider?: RoomProvider) => api.interruptRoom(provider) })
+  const stop = useMutation({ mutationFn: (provider?: RoomProvider) => api.interruptRoom(roomId, provider) })
   useAutoHideScrollbar(viewport)
   async function older() {
     if (!state.hasMore || loading.current) return
@@ -93,7 +103,7 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
     setPaging(true)
     setPageError('')
     try {
-      const page = await api.roomEntries(state.first)
+      const page = await api.roomEntries(roomId, state.first)
       const top = viewport.current?.getBoundingClientRect().top ?? 0
       const first = [...(column.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])].find((el) => el.getBoundingClientRect().bottom > top)
       if (first) anchor.current = { key: first.dataset.row!, top: first.getBoundingClientRect().top }
@@ -128,16 +138,28 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
     if (it.kind === 'task.started') starts.set(it.seq, it)
     if (it.kind === 'task.completed') ends.set(it.payload.startedSeq, it)
   }
-  const connected = state.connection === 'open'
+  const refreshRooms = () => { void client.invalidateQueries({ queryKey: ['rooms'] }) }
+  const reset = useMutation({ mutationFn: () => api.resetRoom(roomId), onSuccess: refreshRooms })
+  const roomName = roomId === globalRoomId ? 'Global' : rooms.data?.find((r) => r.roomId === roomId)?.workspace?.alias ?? room?.workspace?.alias
   return <div ref={pageRef} className={styles.page}>
     <header className={styles.topbar}>
       {desktop && <MessagesSquare size={18} />}<h1><NavigationTitle>Room</NavigationTitle></h1>
+      <div className={styles.switcher}>
+        <Select ariaLabel="Switch Room" value={roomId} placeholder={roomName ?? 'Select Room'}
+          options={(rooms.data ?? []).map((r) => ({ value: r.roomId, label: r.workspace?.alias ?? 'Global',
+            hint: r.pendingCount ? `${r.pendingCount} pending` : r.running ? 'Running' : undefined }))}
+          disabled={!rooms.data?.length} onChange={(id) => { if (id !== roomId) navigate(roomPath(id), { replace: !desktop }) }} />
+      </div>
       <span className={styles.activity}>{status || (room ? 'Idle' : '')}</span>
       {room && <div className={styles.lead}>Lead
         <Select ariaLabel="Room lead" value={room.config.lead ?? ''} placeholder="No available lead"
           options={available.map((p) => ({ value: p, label: providerName[p] }))}
           disabled={!available.length || !connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
       </div>}
+      <button type="button" className={`${styles.control} ${styles.newTopic}`} disabled={!connected || active.length > 0 || reset.isPending}
+        title={active.length ? 'Wait for Room members to finish' : 'Start a new topic in this Room'} onClick={() => reset.mutate()}>
+        <MessageSquarePlus size={14} />New topic
+      </button>
     </header>
     <ConnectionBanner connection={state.connection} replay={state.replay} />
     <div className={styles.viewport} ref={viewport} onScroll={(e) => {
@@ -146,21 +168,27 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
       if (el.scrollTop < 64 && !pinned.current && !pageError) void older()
     }}>
       <div ref={column} className={styles.stream}>
-        {snapshot.error && <div><ErrorCard message={snapshot.error.message} /><button className={styles.control} onClick={() => void snapshot.refetch()}>Retry</button></div>}
+        {rooms.error && <div><ErrorCard message={rooms.error.message} /><button className={styles.control} onClick={() => void rooms.refetch()}>Retry Room list</button></div>}
+        {notFound && <div className={styles.empty}><h2>Room not found</h2><p>This project Room is unavailable.</p>
+          <button className={styles.control} onClick={() => navigate('/room', { replace: true })}>Back to Global Room</button></div>}
+        {!notFound && snapshot.error && <div><ErrorCard message={snapshot.error.message} /><button className={styles.control} onClick={() => void snapshot.refetch()}>Retry</button></div>}
         {!room && snapshot.isPending && <Loading label="Loading Room…" />}
         {state.hasMore && <button className={styles.earlier} onClick={() => void older()} disabled={paging}>{paging ? 'Loading…' : 'Load earlier messages'}</button>}
         {pageError && <ErrorCard message={pageError} />}
-        {room && !items.length && <div className={styles.empty}><MessagesSquare size={28} /><h2>Start a conversation</h2>
+        {room && !items.length && <div className={styles.empty}><MessagesSquare size={28} /><h2>Start a conversation in {roomName} Room</h2>
           <p>{room.config.lead ? <>{providerName[room.config.lead]} is the lead. Mention <code>@all</code> to ask everyone.</> : 'Enable a provider in Settings to send a message.'}</p></div>}
         {items.map((it) => {
-          if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow reply={it} running={room?.members[it.provider]?.status === 'running'}
+          if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow reply={it} draftKey={draftKey} running={room?.members[it.provider]?.status === 'running'}
             onStop={() => stop.mutate(it.provider as RoomProvider)} disabled={!connected || stop.isPending} /></div>
           if (it.kind === 'task.started' || it.kind === 'task.completed') {
             const seq = it.kind === 'task.started' ? it.seq : it.payload.startedSeq
             if (it.kind === 'task.completed' && starts.has(seq)) return null
-            return <div key={'task-' + seq} data-row={'task-' + seq} className={styles.row}><RoomTaskCard start={starts.get(seq)} end={ends.get(seq)} worker={room?.tasks.find((s) => s.id === it.sessionId)}
+            return <div key={'task-' + seq} data-row={'task-' + seq} className={styles.row}><RoomTaskCard draftKey={draftKey} start={starts.get(seq)} end={ends.get(seq)} worker={room?.tasks.find((s) => s.id === it.sessionId)}
               pending={!!room?.pendingRequests.some((r) => r.sessionId === it.sessionId)} /></div>
           }
+          if (it.kind === 'topic.reset') return <div key={it.seq} data-row={it.seq} className={styles.topic}>
+            New topic <time dateTime={it.createdAt}>{formatTime(it.createdAt)}</time>
+          </div>
           return <div key={it.seq} data-row={it.seq} className={styles.row}>{it.kind === 'user' ?
             <UserMessage room {...it.payload} at={it.createdAt} source={{ kind: 'user' }} /> : <ErrorCard message={[it.provider, it.payload.message].filter(Boolean).join(' · ')} />}</div>
         })}
@@ -172,13 +200,14 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
         if (!session) return null
         return <PendingCard key={r.id} request={r} session={session} alias={starts.get(session.roomStartedSeq ?? 0)?.payload.alias ?? workspaces.data?.find((w) => w.path === session.cwd)?.alias ?? (session.roomStartedSeq ? session.cwd.split('/').pop() : undefined)} />
       })}</div>}
+      {reset.error && <div role="alert" className={styles.error}>{reset.error.message}</div>}
       {stop.error && <div className={styles.error}>{stop.error.message}</div>}
       {configure.error && <div role="alert" className={styles.error}>{configure.error.message}</div>}
       {settings.error && <div role="alert" className={styles.error}>{settings.error.message}</div>}
-      <RoomComposer config={room.config} available={available} members={room.members} deepseek={settings.data?.deepseek} configuring={configure.isPending}
+      <RoomComposer roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} deepseek={settings.data?.deepseek} configuring={configure.isPending}
         onToggle={(p) => configure.mutate({ enabled: room.config.enabled.includes(p) ? room.config.enabled.filter((m) => m !== p) : [...room.config.enabled, p] })}
         connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
-        onSent={() => { pinned.current = true; if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }} />
+        onSent={() => { refreshRooms(); pinned.current = true; if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }} />
     </div></footer>}
   </div>
 }

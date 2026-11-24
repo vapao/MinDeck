@@ -11,9 +11,9 @@ import { AssistantMessage } from './AssistantMessage'
 import { roomBusy } from '../session/useRoomStream'
 import styles from '../pages/RoomPage.module.css'
 
-type Props = { start?: RoomEntry<'task.started'>; end?: RoomEntry<'task.completed'>; worker?: Session; pending: boolean }
+type Props = { draftKey: string; start?: RoomEntry<'task.started'>; end?: RoomEntry<'task.completed'>; worker?: Session; pending: boolean }
 
-export function RoomTaskCard({ start, end, worker, pending }: Props) {
+export function RoomTaskCard({ draftKey, start, end, worker, pending }: Props) {
   const entry = start ?? end!
   const id = entry.sessionId!
   const scout = entry.payload.mode === 'scout'
@@ -43,7 +43,7 @@ export function RoomTaskCard({ start, end, worker, pending }: Props) {
       {!title && !expanded && goal && <strong className={styles.goalPreview}>{goal}</strong>}
       {!expanded && reason && <p className={styles.failurePreview}>{reason}</p>}
       {expanded && detailGoal && <p>{detailGoal}</p>}
-      {expanded && summary && <AssistantMessage sessionId={id} draftKey="room" text={summary} streaming={false} />}
+      {expanded && summary && <AssistantMessage sessionId={id} draftKey={draftKey} text={summary} streaming={false} />}
     </div>
     <div className={styles.actions}>
       {(summary || detailGoal) && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>

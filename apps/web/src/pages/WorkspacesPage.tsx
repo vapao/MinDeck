@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, CornerLeftUp, Folder, FolderOpen, FolderPlus, MessageSquarePlus, Pencil, SquareTerminal, Trash2, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, CornerLeftUp, Folder, FolderOpen, FolderPlus, MessagesSquare, MessageSquarePlus, Pencil, SquareTerminal, Trash2, X } from 'lucide-react'
 import { api } from '../api'
-import { backToTab } from '../router'
+import { backToTab, navigate, roomPath } from '../router'
 import { dialog } from '../components/Dialog'
 import { openProjectFinder, openProjectTerminal } from '../components/FilePreview'
 import { openNewSession } from '../components/NewSessionDialog'
@@ -15,7 +15,7 @@ import layout from './WorkspacesPage.module.css'
 export function WorkspacesPage() {
   const queryClient = useQueryClient()
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['workspaces'] })
+  const invalidate = () => Promise.all(['workspaces', 'rooms'].map((key) => queryClient.invalidateQueries({ queryKey: [key] })))
   const remove = useMutation({ mutationFn: api.deleteWorkspace, onSuccess: invalidate })
   const rename = useMutation({ mutationFn: ({ id, alias }: { id: string; alias: string }) => api.updateWorkspace(id, { alias }), onSuccess: invalidate })
   const [adding, setAdding] = useState(false)
@@ -59,6 +59,9 @@ export function WorkspacesPage() {
                 <button type="button" className={styles.rowButton} onClick={() => openNewSession(w.path)} aria-label="New session" title="New session">
                   <MessageSquarePlus size={14} />
                 </button>
+                <button type="button" className={styles.rowButton} onClick={() => navigate(roomPath(w.id))} aria-label={`Open ${w.alias} Room`} title="Open project Room">
+                  <MessagesSquare size={14} />
+                </button>
                 {desktop && (
                   <>
                     <button type="button" className={styles.rowButton} onClick={() => openProjectFinder(w.path)} aria-label="Open in Finder" title="Open this project folder in Finder">
@@ -99,6 +102,7 @@ function DirPicker({ onClose }: { onClose: () => void }) {
     mutationFn: api.createWorkspace,
     onSuccess: (workspace) => {
       queryClient.invalidateQueries({ queryKey: ['workspaces'] })
+      queryClient.invalidateQueries({ queryKey: ['rooms'] })
       el.current!.close()
       openNewSession(workspace.path)
     },

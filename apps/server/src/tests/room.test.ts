@@ -16,7 +16,7 @@ import { claudeRoomPermission, claudeToolOptions } from '../providers/claude';
 import { codexPolicy, codexToolConfig, restrictedCodexRequest, verifyCodexPolicy } from '../providers/codex';
 import type { OutgoingMessage, StartOptions } from '../providers/types';
 import { createPush } from '../push';
-import { createRoom } from '../room';
+import { createRoom, createRooms } from '../room';
 import { createScheduler } from '../schedules';
 import { createSteward } from '../steward';
 import { createServices } from '../services';
@@ -45,13 +45,14 @@ function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async (
   };
   const hub = createHub(store, attachments, (id) => mindeckMcpFor('http://localhost:0/mcp', id), createPush(store),
     { codex: start, claude: start, deepseek: start, gemini: start, 'agy-claude': start }, readQuota);
-  const room = createRoom(store, hub, attachments, join(root, 'room'));
+  const rooms = createRooms(store, hub, attachments, join(root, 'room'));
+  const room = rooms.get();
   const services = createServices(store, join(root, 'logs'));
   const steward = createSteward(store, hub, services, join(root, 'steward'));
   async function connect(id: string) {
     const client = new Client({ name: 'test', version: '0' });
     const [a, b] = InMemoryTransport.createLinkedPair();
-    const server = createMcpServer(hub, store, services, createScheduler(store, hub), id, new AbortController().signal, steward, room);
+    const server = createMcpServer(hub, store, services, createScheduler(store, hub), id, new AbortController().signal, steward, rooms);
     await server.connect(b);
     await client.connect(a);
     t.after(() => client.close());
@@ -62,8 +63,8 @@ function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async (
     onEvent({ type: 'message.completed', payload: { messageId: randomUUID(), text } });
     onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 25, costUsd: 0 } });
   };
-  t.after(async () => { await setImmediate(); room.close(); hub.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
-  return { store, hub, room, live, reply, project, root, attachments, steward, connect };
+  t.after(async () => { await setImmediate(); rooms.close(); hub.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
+  return { store, hub, rooms, room, live, reply, project, root, attachments, steward, connect };
 }
 
 test('a completed Room message is published before dispatch and is not duplicated at turn end or recovery', async (t) => {
@@ -122,7 +123,7 @@ test('a pre-upgrade Gemini advisor with an empty last turn rotates without a pri
   const { room, hub, store, root, live } = fixture(t);
   const old = hub.createSession('gemini', join(root, 'room/advisors/gemini'), { roomKind: 'advisor' });
   store.setProviderSessionId(old.id, 'previous-native-session');
-  store.syncRoomMember('gemini', old.id, 0);
+  store.syncRoomMember('global', 'gemini', old.id, 0);
   store.appendEvent(old.id, { type: 'turn.started', payload: {} });
   store.appendEvent(old.id, { type: 'turn.completed', payload: { reason: 'completed', durationMs: 1, costUsd: 0 } });
   await room.send({ text: '@gemini continue' });
@@ -335,26 +336,26 @@ test('Room history backfills R1 and indexes new entries atomically, with literal
   }), new Date().toISOString());
   legacy.close();
   let store = openStore(path);
-  const reply = store.appendRoomEntry('assistant', { text: 'Timeline evidence', messageId: 'msg', durationMs: null, costUsd: null });
+  const reply = store.appendRoomEntry('global', 'assistant', { text: 'Timeline evidence', messageId: 'msg', durationMs: null, costUsd: null });
   const task = { workspace: '/code/fizee', alias: '测试工程', mode: 'scout' } as const;
-  const start = store.appendRoomEntry('task.started', { ...task, title: 'unindexed', goal: 'unindexed' });
-  const end = store.appendRoomEntry('task.completed', { ...task, startedSeq: start.seq, outcome: 'completed', summary: 'Recovered details' });
-  store.appendRoomEntry('error', { message: 'unindexed' });
+  const start = store.appendRoomEntry('global', 'task.started', { ...task, title: 'unindexed', goal: 'unindexed' });
+  const end = store.appendRoomEntry('global', 'task.completed', { ...task, startedSeq: start.seq, outcome: 'completed', summary: 'Recovered details' });
+  store.appendRoomEntry('global', 'error', { message: 'unindexed' });
   assert.throws(() => store.transaction(() => {
-    store.appendRoomEntry('user', { text: 'rolled back', attachments: [] });
+    store.appendRoomEntry('global', 'user', { text: 'rolled back', attachments: [] });
     throw Error('rollback');
   }), /rollback/);
   store.close();
   store = openStore(path);
   try {
     for (const term of ['轮换方', '照片', '议', '会议照片', '"a+b"', '%_', '\\']) {
-      const hits = store.searchRoomHistory(term, 2);
+      const hits = store.searchRoomHistory('global', term, 2);
       assert.deepEqual(hits.map((h) => h.seq), [1], term);
       assert.ok(String(hits[0].snippet).includes(term));
     }
-    for (const term of ['测试工程', 'fizee', 'Recovered']) assert.deepEqual(store.searchRoomHistory(term, 2).map((h) => h.seq), [end.seq]);
-    assert.deepEqual(store.searchRoomHistory('TIMEline', 2).map((h) => h.seq), [reply.seq]);
-    for (const term of ['unindexed', 'rolled back', 'OR *', '_%', '%x']) assert.deepEqual(store.searchRoomHistory(term, 2), []);
+    for (const term of ['测试工程', 'fizee', 'Recovered']) assert.deepEqual(store.searchRoomHistory('global', term, 2).map((h) => h.seq), [end.seq]);
+    assert.deepEqual(store.searchRoomHistory('global', 'TIMEline', 2).map((h) => h.seq), [reply.seq]);
+    for (const term of ['unindexed', 'rolled back', 'OR *', '_%', '%x']) assert.deepEqual(store.searchRoomHistory('global', term, 2), []);
   } finally { store.close(); }
 });
 
@@ -640,4 +641,204 @@ test('either ACP provider refreshes both quota groups while preserving native Cl
   hub.updateSettings({ ...hub.settings(), gemini: { ...cfg.gemini, enabled: false } });
   reply(g.id, 'done');
   assert.equal(reads, 2);
+});
+
+test('multi-Room migration preserves exact timeline seqs, native sessions, cursors and search on reopening', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'mindeck-room-migration-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'legacy.db');
+  const legacy = new DatabaseSync(path);
+  legacy.exec(`
+    CREATE TABLE sessions(id TEXT PRIMARY KEY, provider TEXT, cwd TEXT, provider_session_id TEXT, status TEXT, created_at TEXT, updated_at TEXT, room_kind TEXT);
+    INSERT INTO sessions VALUES ('lead','codex','/room','native','idle','then','then','lead'), ('ordinary','codex','/project',NULL,'idle','then','then',NULL);
+    CREATE TABLE room_members(provider TEXT PRIMARY KEY,session_id TEXT REFERENCES sessions(id),last_synced_seq INTEGER,updated_at TEXT);
+    INSERT INTO room_members VALUES ('codex','lead',42,'then');
+    CREATE TABLE room_entries(seq INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT CHECK(kind IN ('user','assistant','task.started','task.completed','error')),
+      provider TEXT,model TEXT,session_id TEXT,payload TEXT,created_at TEXT);
+    CREATE VIEW room_search_text AS SELECT seq,json_extract(payload,'$.text') AS body FROM room_entries;
+    CREATE VIRTUAL TABLE room_fts USING fts5(body,tokenize='trigram');
+    CREATE TRIGGER room_index_entry AFTER INSERT ON room_entries BEGIN
+      INSERT INTO room_fts(rowid,body) SELECT seq,body FROM room_search_text WHERE seq=NEW.seq;
+    END;
+    INSERT INTO room_entries VALUES (7,'user',NULL,NULL,NULL,'{"text":"legacy needle","attachments":[]}','first'),
+      (42,'assistant','codex','model','lead','{"text":"legacy reply","messageId":"m","durationMs":1,"costUsd":null}','last');
+  `);
+  legacy.close();
+  const store = openStore(path);
+  assert.equal(store.getSession('lead')?.providerSessionId, 'native');
+  assert.equal(store.getSession('lead')?.roomId, 'global');
+  assert.equal(store.getSession('ordinary')?.roomId, null);
+  assert.deepEqual(store.roomMembers().map((m) => ({ ...m })), [{ roomId: 'global', provider: 'codex', sessionId: 'lead', lastSyncedSeq: 42 }]);
+  assert.deepEqual(store.roomPage('global', 100, 10).entries.map((e) => [e.seq, e.roomId, e.createdAt, e.payload]),
+    [[7, 'global', 'first', { text: 'legacy needle', attachments: [] }], [42, 'global', 'last', { text: 'legacy reply', messageId: 'm', durationMs: 1, costUsd: null }]]);
+  const reset = store.appendRoomEntry('global', 'topic.reset', {});
+  const entry = store.appendRoomEntry('w', 'user', { text: 'other needle', attachments: [] });
+  assert.equal(reset.seq, 43);
+  assert.equal(entry.seq, 44);
+  store.close();
+  const reopened = openStore(path);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.searchRoomHistory('global', 'needle', 10).map((h) => h.seq), [7]);
+  assert.deepEqual(reopened.searchRoomHistory('w', 'needle', 10).map((h) => h.seq), [44]);
+  assert.equal(reopened.topicFloorSeq('global'), 43);
+  const db = new DatabaseSync(path);
+  try {
+    assert.throws(() => db.exec('DELETE FROM room_entries WHERE seq=7'), /append-only/);
+    assert.throws(() => db.exec("UPDATE room_entries SET room_id='w' WHERE seq=7"), /append-only/);
+  } finally { db.close(); }
+});
+
+test('project and global Rooms isolate prompts, members, configuration, streams, MCP searches and task callbacks', async (t) => {
+  const { room, rooms, store, hub, connect, reply, live, project } = fixture(t);
+  const local = rooms.get('w');
+  const localFrames: RoomServerMessage[] = [];
+  local.subscribe(0, (m) => localFrames.push(m));
+  room.configure({ enabled: ['codex', 'claude'] });
+  await room.send({ text: 'global needle 资料' });
+  assert.equal(localFrames.length, 1);
+  assert.deepEqual(local.state().config, { lead: 'codex', enabled: ['codex'] });
+  const { seq } = await local.send({ text: 'project needle 资料' });
+  const globalLead = room.state().members.codex!;
+  const localLead = local.state().members.codex!;
+  assert.deepEqual(store.roomMembers().filter((m) => m.provider === 'codex').map((m) => m.roomId).sort(), ['global', 'w']);
+  assert.notEqual(localLead.id, globalLead.id);
+  assert.notEqual(localLead.cwd, globalLead.cwd);
+  assert.equal(localLead.roomId, 'w');
+  assert.ok(live.get(localLead.id)!.sent[0].text.includes(project));
+  assert.match(live.get(localLead.id)!.sent[0].text, /Project/);
+  assert.doesNotMatch(live.get(localLead.id)!.sent[0].text, /global needle/);
+  const delta = { type: 'message.delta' as const, messageId: 'd', text: 'chunk' };
+  live.get(globalLead.id)!.options.onEvent(delta);
+  live.get(localLead.id)!.options.onEvent(delta);
+  assert.deepEqual(localFrames.filter((m) => m.type === 'room.delta'), [{ ...delta, type: 'room.delta', roomId: 'w', provider: 'codex' }]);
+  const client = await connect(localLead.id);
+  async function call(name: string, args: Record<string, unknown>) {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return JSON.parse((result.content as { text: string }[])[0].text);
+  }
+  for (const query of ['needle', '资料']) {
+    assert.deepEqual((await call('search_room_history', { query })).map((h: { seq: number }) => h.seq), [seq]);
+  }
+  assert.deepEqual(await call('search_room_history', { aroundSeq: 1 }), local.page().entries);
+  assert.throws(() => room.dispatch(globalLead.id, { mode: 'execute', goal: 'missing path' }), { statusCode: 400 });
+  assert.throws(() => local.dispatch(globalLead.id, { mode: 'execute', goal: 'wrong lead' }), { statusCode: 403 });
+  const work = await call('room_dispatch', { mode: 'execute', goal: 'default path' });
+  assert.equal(hub.getSession(work.sessionId).cwd, project);
+  assert.equal(hub.getSession(work.sessionId).roomId, 'w');
+  const other = { ...local.state().workspace!, id: 'other', path: join(project, 'other') };
+  store.createWorkspace(other);
+  const cross = await call('room_dispatch', { mode: 'scout', workspace: other.path, goal: 'explicit path' });
+  assert.equal(hub.getSession(cross.sessionId).cwd, other.path);
+  assert.equal(hub.getSession(cross.sessionId).roomId, 'w');
+  const pending = hub.fileQuestion(work.sessionId, { question: 'Which?', options: [], multiSelect: false });
+  assert.deepEqual(local.state().pendingRequests.map((p) => p.id), [pending.id]);
+  assert.equal(room.state().pendingRequests.length, 0);
+  assert.equal(rooms.list().find((s) => s.roomId === 'w')?.pendingCount, 1);
+  assert.equal(room.state().tasks.length, 0);
+  assert.equal(rooms.get('other').state().tasks.length, 0);
+  reply(cross.sessionId, 'project callback');
+  assert.match(live.get(localLead.id)!.sent.at(-1)!.text, /project callback/);
+  assert.equal(live.get(globalLead.id)!.sent.length, 1);
+  assert.ok(room.page().entries.every((e) => e.roomId === 'global'));
+  assert.ok(local.page().entries.every((e) => e.roomId === 'w'));
+});
+
+test('a new project Room defaults to its available lead independently of global configuration', (t) => {
+  const { rooms, room, hub } = fixture(t);
+  room.configure({ lead: 'gemini', enabled: ['gemini', 'claude'] });
+  const settings = hub.settings();
+  hub.updateSettings({ ...settings, codex: { ...settings.codex, enabled: false } });
+  const local = rooms.get('w');
+  assert.deepEqual(local.config(), { lead: 'claude', enabled: ['claude'] });
+  local.configure({ lead: 'gemini' });
+  assert.deepEqual(local.config(), { lead: 'gemini', enabled: ['gemini'] });
+  assert.deepEqual(room.config(), { lead: 'gemini', enabled: ['claude', 'gemini'] });
+});
+
+test('topic reset rejects busy members and cuts cold, hot and late-task context while keeping history searchable', async (t) => {
+  const { rooms, room, hub, store, live, reply } = fixture(t);
+  const local = rooms.get('w');
+  await room.send({ text: 'independent' });
+  await local.send({ text: 'old-topic question' });
+  const lead = local.state().members.codex!;
+  const worker = local.dispatch(lead.id, { mode: 'execute', goal: 'old-topic job' });
+  assert.throws(() => local.reset(), { statusCode: 409 });
+  const approval = hub.createPending(lead.id, { kind: 'approval', toolName: 'test', toolUseId: 'a', input: {}, suggestions: [], sessionAllowPatterns: [] }, new AbortController().signal);
+  assert.equal(hub.getSession(lead.id).status, 'waiting_user');
+  assert.throws(() => local.reset(), { statusCode: 409 });
+  hub.resolvePending(local.state().pendingRequests[0].id, { kind: 'approval', decision: 'allow_once' });
+  await approval;
+  reply(lead.id, 'old-topic answer');
+  const frames: RoomServerMessage[] = [];
+  local.subscribe(local.page().entries.at(-1)!.seq, (m) => frames.push(m));
+  const { seq } = local.reset();
+  assert.deepEqual(frames.map((m) => m.type), ['room.state', 'room.entry', 'room.state']);
+  assert.deepEqual(local.page().entries.at(-1), { seq, roomId: 'w', kind: 'topic.reset', provider: null,
+    model: null, sessionId: null, payload: {}, createdAt: local.page().entries.at(-1)!.createdAt });
+  await local.send({ text: 'new-topic question' });
+  const next = local.state().members.codex!;
+  assert.notEqual(next.id, lead.id);
+  const cold = live.get(next.id)!.sent[0].text;
+  assert.match(cold, /new-topic question/);
+  assert.doesNotMatch(cold, /old-topic/);
+  reply(next.id, 'new-topic answer');
+  reply(worker.sessionId, 'old-topic late result');
+  assert.ok(frames.some((m) => m.type === 'room.entry' && m.entry.kind === 'task.completed' && m.entry.payload.startedSeq === worker.startedSeq));
+  assert.equal(live.get(next.id)!.sent.length, 1);
+  local.recover();
+  assert.equal(live.get(next.id)!.sent.length, 1);
+  await local.send({ text: '@claude fresh advisor' });
+  const advisor = local.state().members.claude!;
+  assert.doesNotMatch(live.get(advisor.id)!.sent[0].text, /old-topic/);
+  assert.match(live.get(advisor.id)!.sent[0].text, /new-topic answer/);
+  reply(advisor.id, 'new-topic advice');
+  await local.send({ text: 'follow up' });
+  assert.equal(local.state().members.codex!.id, next.id);
+  assert.doesNotMatch(live.get(next.id)!.sent.at(-1)!.text, /old-topic/);
+  assert.match(live.get(next.id)!.sent.at(-1)!.text, /new-topic advice/);
+  assert.equal(store.searchRoomHistory('w', 'old-topic', 10).length, 3);
+  assert.equal(store.topicFloorSeq('global'), 0);
+});
+
+test('Room rotation uses elapsed idle time across local midnight', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 10, 20, 23, 30) });
+  const { room, reply } = fixture(t);
+  await room.send({ text: 'before midnight' });
+  const first = room.state().members.codex!;
+  reply(first.id, 'acknowledged');
+  t.mock.timers.tick(2 * 3600_000);
+  await room.send({ text: 'after midnight' });
+  assert.equal(room.state().members.codex!.id, first.id);
+  reply(first.id, 'acknowledged');
+  t.mock.timers.tick(6 * 3600_000 + 1);
+  await room.send({ text: 'after long idle' });
+  assert.notEqual(room.state().members.codex!.id, first.id);
+});
+
+test('recovery delivers each Room’s outstanding task only to its own lead and persists separate receipts', async (t) => {
+  const { rooms, room, store, hub, attachments, root, live, reply, project } = fixture(t);
+  const local = rooms.get('w');
+  await local.send({ text: 'local request' });
+  await room.send({ text: 'global request' });
+  const a = local.state().members.codex!;
+  const b = room.state().members.codex!;
+  const localTask = local.dispatch(a.id, { mode: 'scout', goal: 'local work' });
+  const globalTask = room.dispatch(b.id, { mode: 'scout', workspace: project, goal: 'global work' });
+  reply(a.id, 'waiting');
+  reply(b.id, 'waiting');
+  rooms.close();
+  reply(localTask.sessionId, 'local result');
+  reply(globalTask.sessionId, 'global result');
+  const recovered = createRooms(store, hub, attachments, join(root, 'room'));
+  try {
+    recovered.recover();
+    recovered.recover();
+    for (const [lead, wanted, excluded] of [[a, /local result/, /global result/], [b, /global result/, /local result/]] as const) {
+      const sent = live.get(lead.id)!.sent;
+      assert.equal(sent.length, 2);
+      assert.match(sent[1].text, wanted);
+      assert.doesNotMatch(sent[1].text, excluded);
+    }
+  } finally { recovered.close(); }
 });

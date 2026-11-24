@@ -1,6 +1,6 @@
-import { useEffect, useReducer, useRef } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { roomProviders, type RoomEntry, type RoomPage, type RoomResponse, type RoomServerMessage, type RoomState, type Session } from '@mindeck/shared'
+import { useEffect, useReducer } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { roomProviders, type RoomEntry, type RoomPage, type RoomResponse, type RoomServerMessage, type RoomState, type RoomSummary, type ServerMessage, type Session } from '@mindeck/shared'
 import { api } from '../api'
 import type { StreamState } from './useSessionStream'
 
@@ -12,10 +12,10 @@ export type RoomReply = {
 type Item = RoomReply | Exclude<RoomEntry, { kind: 'assistant' }>
 type State = {
   room?: RoomState; items: Item[]; first: number; last: number; hasMore: boolean
-  connection: StreamState['connection']; replay: StreamState['replay']
+  connection: StreamState['connection']; replay: { from: number; to: number; count: number } | null; notFound?: boolean
 }
 type Action = RoomServerMessage | { type: 'initial'; data: RoomResponse } | { type: 'older'; page: RoomPage }
-  | { type: 'offline' } | { type: 'replayed'; from: number; to: number } | { type: 'dismiss' }
+  | { type: 'missing' } | { type: 'offline' } | { type: 'replayed'; from: number; to: number; count: number } | { type: 'dismiss' }
 const initial: State = { items: [], first: 0, last: 0, hasMore: false, connection: 'connecting', replay: null }
 
 function item(entry: RoomEntry): Item {
@@ -63,20 +63,26 @@ function reduce(s: State, a: Action): State {
       return { ...s, room: a.state, connection: 'open', items }
     }
     case 'offline': return { ...s, connection: 'reconnecting', replay: null }
-    case 'replayed': return { ...s, replay: { from: a.from, to: a.to } }
+    case 'missing': return { ...initial, notFound: true }
+    case 'replayed': return { ...s, replay: { from: a.from, to: a.to, count: a.count } }
     case 'dismiss': return { ...s, replay: null }
   }
 }
 
-export function useRoomStream() {
+const isNotFound = (e: Error | null) => !!e && 'status' in e && e.status === 404
+
+export function useRoomStream(roomId: string) {
+  const client = useQueryClient()
   const [state, dispatch] = useReducer(reduce, initial)
-  const snapshot = useQuery({ queryKey: ['room', 'initial'], queryFn: api.room, gcTime: 0, refetchOnReconnect: false, refetchOnWindowFocus: false })
-  const latest = useRef(0)
+  const snapshot = useQuery({ queryKey: ['room', 'initial', roomId], queryFn: () => api.room(roomId), gcTime: 0,
+    retry: (count, err) => !isNotFound(err) && count < 3, refetchOnReconnect: false, refetchOnWindowFocus: false })
+  const missing = isNotFound(snapshot.error)
   useEffect(() => {
+    if (missing) { dispatch({ type: 'missing' }); return }
     const data = snapshot.data
     if (!data) return
     dispatch({ type: 'initial', data })
-    latest.current = data.entries.at(-1)?.seq ?? 0
+    let latest = data.entries.at(-1)?.seq ?? 0
     let stopped = false
     let socket: WebSocket | undefined
     let timer: ReturnType<typeof setTimeout>
@@ -88,18 +94,38 @@ export function useRoomStream() {
       clearTimeout(timer)
       const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`)
       socket = ws
-      const after = latest.current
-      ws.onopen = () => ws.send(JSON.stringify({ type: 'room.subscribe', afterSeq: after }))
+      const after = latest
+      let replayed = 0
+      ws.onopen = () => { if (!stopped) ws.send(JSON.stringify({ type: 'room.subscribe', roomId, afterSeq: after })) }
       ws.onmessage = (e) => {
         if (stopped || ws !== socket) return
-        const msg = JSON.parse(e.data) as RoomServerMessage
-        if (msg.type === 'room.entry') latest.current = Math.max(latest.current, msg.entry.seq)
-        if (msg.type === 'room.entry' || msg.type === 'room.delta' || msg.type === 'room.state') dispatch(msg)
+        const msg = JSON.parse(e.data) as ServerMessage
+        if (msg.type === 'error' && msg.code === 'not_found') {
+          stopped = true
+          ws.close()
+          dispatch({ type: 'missing' })
+          void client.invalidateQueries({ queryKey: ['rooms'] })
+          return
+        }
+        if (msg.type === 'room.entry') {
+          if (msg.entry.roomId !== roomId || msg.entry.seq <= latest) return
+          latest = msg.entry.seq
+          if (disconnected) replayed++
+        } else if (msg.type === 'room.delta') {
+          if (msg.roomId !== roomId) return
+        } else if (msg.type === 'room.state') {
+          if (msg.state.roomId !== roomId) return
+        } else return
+        dispatch(msg)
         if (msg.type === 'room.state') {
+          const pendingCount = msg.state.pendingRequests.length
+          const running = [...Object.values(msg.state.members), ...msg.state.tasks].some(roomBusy)
+          client.setQueryData<RoomSummary[]>(['rooms'], (rooms) => rooms?.map((r) =>
+            r.roomId === roomId ? { ...r, running, pendingCount } : r))
           attempts = 0
           if (disconnected) {
             disconnected = false
-            dispatch({ type: 'replayed', from: after, to: latest.current })
+            dispatch({ type: 'replayed', from: after, to: latest, count: replayed })
             clearTimeout(dismiss)
             dismiss = setTimeout(() => dispatch({ type: 'dismiss' }), 5000)
           }
@@ -124,6 +150,6 @@ export function useRoomStream() {
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'room.unsubscribe' }))
       socket?.close()
     }
-  }, [snapshot.data])
-  return { state, snapshot, prepend: (page: RoomPage) => dispatch({ type: 'older', page }) }
+  }, [snapshot.data, roomId, client, missing])
+  return { state, snapshot, notFound: state.notFound || missing, prepend: (page: RoomPage) => dispatch({ type: 'older', page }) }
 }

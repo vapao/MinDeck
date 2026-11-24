@@ -3,7 +3,7 @@ import type { StreamState } from '../session/useSessionStream'
 import styles from './ConnectionBanner.module.css'
 
 // UI 规范 §3 ConnectionBanner：重连中 / 已重连并回放 n 条事件；连上且无回放时不渲染
-export function ConnectionBanner({ connection, replay }: Pick<StreamState, 'connection' | 'replay'>) {
+export function ConnectionBanner({ connection, replay }: { connection: StreamState['connection']; replay: { from: number; to: number; count?: number } | null }) {
   if (connection === 'reconnecting') {
     return (
       <div className={styles.banner} data-offline>
@@ -13,7 +13,7 @@ export function ConnectionBanner({ connection, replay }: Pick<StreamState, 'conn
     )
   }
   if (connection === 'open' && replay) {
-    const n = replay.to - replay.from
+    const n = replay.count ?? replay.to - replay.from
     return (
       <div className={styles.banner}>
         <RefreshCw size={14} />

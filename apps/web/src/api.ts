@@ -1,6 +1,6 @@
 import type { ProjectFilesResponse, CreateServiceBody, ListServicesResponse, Service, ServiceLogResponse, UpdateServiceBody, CreateSessionBody, CreateSessionResponse, CreateWorkspaceBody, DeleteSessionResponse, DiffResponse, EntriesResponse, ForkSessionBody, ForkSessionResponse, FileResponse, InterruptResponse, ListChangesResponse, ListDirsResponse, ListSessionsResponse, ListWorkspacesResponse, ResolvePendingBody, ResolvePendingResponse, SendMessageBody, SendMessageResponse, SettingsResponse, SkillsResponse, UpdateSessionBody, UpdateSessionResponse, UpdateSettingsBody, UpdateWorkspaceBody, UploadAttachmentResponse, UsageResponse, Workspace } from '@mindeck/shared'
 import type { CreateTodoBody, InboxResponse, ListTodosResponse, Todo, TodoDraftResponse, UpdateTodoBody, ListSchedulesResponse, ListWakeupsResponse, RunScheduleResponse, Schedule, ScheduleConfig, UpdateStatusResponse } from '@mindeck/shared'
-import type { RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse } from '@mindeck/shared'
+import type { RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomSummary } from '@mindeck/shared'
 import type { StewardMessageBody, StewardMessageResponse, StewardMemory, StewardResponse } from '@mindeck/shared'
 import type { StartReviewBody, StartReviewResponse } from '@mindeck/shared'
 import type { SaveSecretBody, Secret, SecretValueResponse, UpdateSecretBody } from '@mindeck/shared'
@@ -18,12 +18,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export type OutputFile = { path: string; name: string; size: number; mime: string; kind: string; content: string | null; truncated: boolean; editable?: boolean }
+const roomUrl = (roomId: string) => '/api/rooms/' + encodeURIComponent(roomId)
 export const api = {
-  room: () => request<RoomResponse>('/api/room'),
-  roomEntries: (before: number) => request<RoomPage>(`/api/room/entries?beforeSeq=${before}&limit=80`),
-  configureRoom: (body: UpdateRoomConfigBody) => request<RoomConfig>('/api/room/config', { method: 'PATCH', body: JSON.stringify(body) }),
-  roomMessage: (body: RoomMessageBody) => request<RoomMessageResponse>('/api/room/messages', { method: 'POST', body: JSON.stringify(body) }),
-  interruptRoom: (provider?: RoomProvider) => request<InterruptResponse>('/api/room/interrupt', { method: 'POST', body: JSON.stringify({ provider }) }),
+  listRooms: () => request<RoomSummary[]>('/api/rooms'),
+  resetRoom: (roomId: string) => request<{ seq: number }>(roomUrl(roomId) + '/reset', { method: 'POST' }),
+  room: (roomId: string) => request<RoomResponse>(roomUrl(roomId)),
+  roomEntries: (roomId: string, before: number) => request<RoomPage>(`${roomUrl(roomId)}/entries?beforeSeq=${before}&limit=80`),
+  configureRoom: (roomId: string, body: UpdateRoomConfigBody) => request<RoomConfig>(roomUrl(roomId) + '/config', { method: 'PATCH', body: JSON.stringify(body) }),
+  roomMessage: (roomId: string, body: RoomMessageBody) => request<RoomMessageResponse>(roomUrl(roomId) + '/messages', { method: 'POST', body: JSON.stringify(body) }),
+  interruptRoom: (roomId: string, provider?: RoomProvider) => request<InterruptResponse>(roomUrl(roomId) + '/interrupt', { method: 'POST', body: JSON.stringify({ provider }) }),
   uploadRoomAttachment: (file: File) => {
     const form = new FormData()
     form.append('file', file)
