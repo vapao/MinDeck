@@ -6,7 +6,7 @@
 
 1. shared 契约；ClaudeProvider（Streaming Input + normalizer）、`node:sqlite` sessions / events、`POST /sessions`、`POST /sessions/:id/messages`、WS subscribe + seq 重放；单会话页。
 2. `pending_requests` 表；canUseTool → approval / user_input 事件；`POST /pending/:id/resolve` 原子 resolve + 广播；审批卡、提问卡、"已在别处处理"态。
-3. 附件上传、`attachments` 表、image block；粘贴 / 拖拽 / 相册。
+3. 聊天输入框支持选择、粘贴或拖入任意文件，每条消息最多 5 个附件，每个最多 50 MiB。可只发文件。PNG、JPEG、WebP、GIF 作为原生图片发送，其余文件由 Hub 在发给 Agent 的正文末尾附上文件名、类型、大小和本机路径。新消息和运行中追加使用同一规则，聊天记录只显示用户原文与附件。点击文件芯片可只读预览和下载。
 4. workspace allowlist、会话列表、interrupt、Hub 重启后 resume、额度条。（追加指令已改为插入当前轮，见 AGENTS.md 规则 9。）
 5. Codex Provider：app-server stdio adapter 映射到同一套事件；审批 / requestUserInput / localImage。
 6. Tailscale Serve、launchd、PWA manifest、移动端、断线重连。
@@ -119,7 +119,7 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 - 不把所有思考方法套到每个场景：问题澄清检查目标和假设；方案审核检查关键反例与具体后续影响；代码审核追踪实际调用和需求一致性；阶段梳理调查历史原因和约束是否仍成立。不固定输出三版，不以发现数或删行数为目标。
 - 需要回答时子 Agent 用 `ask_user`，用户在子会话提问卡或 Inbox 回答，答案送回子会话继续。存在待答问题时保留内置工作流回调，不把这一轮结束当作最终结论；失败或中断仍回传实际状态。普通 MCP `notify` 的一轮回调语义不变。Dismiss 仍是不答就关闭，不自动续跑；可打开子会话继续。
 - 形成结论后回传原会话并附子会话链接，原 Agent 核实并说明认可 / 不认可 / 待决定的内容；澄清过程中用户的新答复属于需求依据，若与父会话后续决定冲突需指出。双方只调查和讨论，不自动修改、提交或复审。只读由指令约束，不是额外文件系统沙箱；回调仍只在内存，Hub 重启后可从侧栏打开子会话查看或继续。
-- 手机端上传图片收进 Commands 菜单，为 Workflows 图标腾出位置；桌面保留独立上传入口。
+- 手机端 Attach files 收进 Commands 菜单，为 Workflows 图标腾出位置；桌面保留独立上传入口。
 
 ## 切片 16：项目服务 MCP
 
@@ -127,7 +127,7 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 
 ## 切片 17：分叉 / 原地回退（CLI `/rewind`）
 
-每轮落款上的「Fork / Rewind」打开选择弹窗。两种操作都保留到所选轮次结束，包括这一轮的提问和回复。**Fork** 保留原会话并打开分支，输入框留空。**Rewind** 打开截到该轮的新会话并删除原会话。例如有 A、B、C 三轮时，在 B 下回退会保留 A、B，并把 C 的首条用户消息的文字填入输入框，供修改后发送。图片附件需重新添加。最后一轮没有后续内容可移除，Rewind 置灰。出错轮次有结束锚点且后面还有轮次时，可在错误下方选择 Rewind。全部选项不可用或会话运行中时隐藏入口，关闭弹窗不做操作。
+每轮落款上的「Fork / Rewind」打开选择弹窗。两种操作都保留到所选轮次结束，包括这一轮的提问和回复。**Fork** 保留原会话并打开分支，输入框留空。**Rewind** 打开截到该轮的新会话并删除原会话。例如有 A、B、C 三轮时，在 B 下回退会保留 A、B，并把 C 的首条用户消息的文字填入输入框，供修改后发送。该条草稿的附件需重新添加。最后一轮没有后续内容可移除，Rewind 置灰。出错轮次有结束锚点且后面还有轮次时，可在错误下方选择 Rewind。全部选项不可用或会话运行中时隐藏入口，关闭弹窗不做操作。
 
 - `POST /api/sessions/:id/fork { beforeSeq?, rewind }`，省略 `beforeSeq` 即从末尾分叉；idle / error 才行。
 - 分叉来源记在 `sessions.forked_from_id` / `forked_at_seq`（分叉点 = 保留到的最后一条 seq，源会话与新会话里同号）；原地回退、第一轮前分叉不记。分叉点挂在它之前最后一个落款 / 报错下面：源会话显示「Forked here」+ 各分支链接，分叉会话显示「Forked from」+ 源会话链接；源会话已删除则不显示。侧栏不变，分叉与源会话平级（沿用源会话的 `parent_id`）。加列前的分叉无法回填。
@@ -150,7 +150,7 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 ## DeepSeek 接入
 
 - `provider` 为 `claude | codex | deepseek`，平级；DeepSeek 复用 Claude Provider / SDK。
-- 设置页独立配置 API 地址、Key、Flash / Pro 默认模型和权限。API ID `deepseek-flash` / `deepseek-v4-pro`；Pro 不支持图片，前后端都拒绝。effort 与压缩参数按 DeepSeek 官方 Claude Code 配置注入。
+- 设置页独立配置 API 地址、Key、Flash / Pro 默认模型和权限。API ID `deepseek-flash` / `deepseek-v4-pro`；Pro 接受普通文件，前后端均拒绝四种原生图片。effort 与压缩参数按 DeepSeek 官方 Claude Code 配置注入。
 - Key 存 `settings.deepseek_api_key`，普通设置接口只返回 `apiKeyConfigured`；点眼睛才经不缓存的独立接口取原文。保存时省略 Key 保留原值，空字符串清除。
 - 仅 DeepSeek 会话注入端点、认证、模型别名 / 子 Agent 模型，经 SDK flag 层 `settings.env` 覆盖 user/project 配置；不改 Hub 全局环境或本机 Claude 配置。
 - 默认模型和权限只作用于新会话；地址和 Key 在 Provider 进程下次启动（含 resume）时读取。不展示 Claude 订阅额度。
@@ -265,7 +265,7 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 - **连续对话 = 底层轮换会话**：管家的每段对话是一个带 `steward` 标记的普通会话，cwd 固定为 `data/steward/`（服务端生成，不在项目列表里），权限模式固定 approval，标题 `Steward · 日期`。不进侧栏、会话列表、MCP `list_sessions`，也不做没收尾判断和压缩提示。用户发消息或跑简报时，沿用最近一个管家会话，除非它不是今天建的、上下文已到 150K、或者 Provider / 模型 / 思考等级和设置不一致——此时新建一个（运行中的不换）。新会话的第一条消息前，Hub 只对 Provider 附上管家说明、全部记忆、最新简报和上一个会话的最后 12 条消息（界面上仍只显示用户原文）。页面只显示最近一个会话的对话流，之前的按日期列在下方，点开进普通会话页。
 - **模型**：Settings 页 Steward 分组选 Provider / 模型 / 思考等级，默认 Codex + Provider 默认模型。改了之后下一条消息起换到新会话。
 - **v1 只读**：管家的 MCP 只有只读工具（`list_workspaces` / `list_sessions` / `get_session` / `list_services` / `get_service_log` / `list_schedules`）、`add_todo`（不关联项目）和上面四个管家工具；不能派生、发消息、中断、改服务和定时任务。
-- REST：`GET /api/steward`（当前会话、历史会话、简报、记忆、下次与最近一次自动简报）、`POST /api/steward/messages`（`{ text }`，不支持图片）、`POST /api/steward/brief`、`POST /api/steward/memories`、`PATCH / DELETE /api/steward/memories/:id`。
+- REST：`GET /api/steward`（当前会话、历史会话、简报、记忆、下次与最近一次自动简报）、`POST /api/steward/messages`（`{ text }`，仅文字）、`POST /api/steward/brief`、`POST /api/steward/memories`、`PATCH / DELETE /api/steward/memories/:id`。
 - 未做：替用户操作会话、旧对话检索、推送、简报卡片上的快捷操作、自定义星期（目前只有工作日）。
 
 ## 推送到手机（2026-11-08）

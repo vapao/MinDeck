@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { baseMimeType } from '@mindeck/shared';
 import type { AgentEvent, Attachment, EventType, PendingRequest, PendingRequestBody, PermissionMode, ProviderEvent, Report, Resolution, Schedule, ScheduleConfig, Secret, ServiceConfig, Session, SessionStatus, Settings, StewardBrief, StewardMemory, Todo, UnfinishedSession, Wakeup, Workspace } from '@mindeck/shared';
 
 export type Store = ReturnType<typeof openStore>;
@@ -41,6 +42,7 @@ export function openStore(path: string) {
       session_id TEXT    NOT NULL REFERENCES sessions(id),
       name       TEXT    NOT NULL,
       mime_type  TEXT    NOT NULL,
+      ext        TEXT,
       size       INTEGER NOT NULL,
       created_at TEXT    NOT NULL
     );
@@ -131,6 +133,8 @@ export function openStore(path: string) {
   if (!sessionCols.has('steward')) db.exec('ALTER TABLE sessions ADD COLUMN steward INTEGER');
   if (!(db.prepare(`PRAGMA table_info(secrets)`).all() as { name: string }[]).some((c) => c.name === 'username')) db.exec('ALTER TABLE secrets ADD COLUMN username TEXT');
 
+  if (!db.prepare('PRAGMA table_info(attachments)').all().some((c) => c.name === 'ext')) db.exec('ALTER TABLE attachments ADD COLUMN ext TEXT');
+
   // 修正旧版下拉框保存的 Codex effort 拼写，不改变模型、会话排序或其他 Provider。
   for (const [oldEffort, effort] of [['light', 'low'], ['extra-high', 'xhigh']]) {
     db.prepare(`UPDATE sessions SET effort = ? WHERE provider = 'codex' AND effort = ?`).run(effort!, oldEffort!);
@@ -214,7 +218,7 @@ export function openStore(path: string) {
   // Inbox 里的待决定事项不挂着 Provider 回调，答案走普通消息，重启后照样能答
   const expireAllPending = db.prepare(`UPDATE pending_requests SET status = 'expired', resolved_at = ? WHERE status = 'pending' AND json_extract(request, '$.filed') IS NOT 1`);
   const insertAttachment = db.prepare(
-    `INSERT INTO attachments (id, session_id, name, mime_type, size, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO attachments (id, session_id, name, mime_type, size, created_at, ext) VALUES (?, ?, ?, ?, ?, ?, ?)`,
   );
   const selectAttachment = db.prepare(`SELECT * FROM attachments WHERE id = ?`);
   const insertWorkspace = db.prepare(`INSERT INTO workspaces (id, path, alias, created_at) VALUES (?, ?, ?, ?)`);
@@ -287,7 +291,7 @@ export function openStore(path: string) {
     id: r.id as string,
     sessionId: r.session_id as string,
     name: r.name as string,
-    mimeType: r.mime_type as Attachment['mimeType'],
+    mimeType: baseMimeType(r.mime_type as string),
     size: r.size as number,
     createdAt: r.created_at as string,
   });
@@ -351,7 +355,7 @@ export function openStore(path: string) {
       }
     },
     /** 分叉：新会话、复制过来的事件（seq 从 1 重排，保留原时间）和附件行在一个事务里写入 */
-    copySession(session: Session, events: (ProviderEvent & { createdAt: string })[], attachments: Attachment[], codexInstructions: string | null = null) {
+    copySession(session: Session, events: (ProviderEvent & { createdAt: string })[], attachments: { attachment: Attachment; ext: string }[], codexInstructions: string | null = null) {
       db.exec('BEGIN');
       try {
         insertSession.run(
@@ -360,7 +364,7 @@ export function openStore(path: string) {
         );
         if (session.title) db.prepare('UPDATE sessions SET title = ? WHERE id = ?').run(session.title, session.id);
         if (session.forkedFrom) db.prepare('UPDATE sessions SET forked_from_id = ?, forked_at_seq = ? WHERE id = ?').run(session.forkedFrom.id, session.forkedFrom.seq, session.id);
-        for (const a of attachments) insertAttachment.run(a.id, a.sessionId, a.name, a.mimeType, a.size, a.createdAt);
+        for (const { attachment: a, ext } of attachments) insertAttachment.run(a.id, a.sessionId, a.name, a.mimeType, a.size, a.createdAt, ext);
         for (const e of events) insertEvent.get(session.id, session.id, e.type, JSON.stringify(e.payload), e.createdAt);
         db.exec('COMMIT');
       } catch (err) {
@@ -515,8 +519,11 @@ export function openStore(path: string) {
     expireAllPending() {
       expireAllPending.run(new Date().toISOString());
     },
-    createAttachment(a: Attachment) {
-      insertAttachment.run(a.id, a.sessionId, a.name, a.mimeType, a.size, a.createdAt);
+    createAttachment(a: Attachment, ext: string) {
+      insertAttachment.run(a.id, a.sessionId, a.name, a.mimeType, a.size, a.createdAt, ext);
+    },
+    getAttachmentExt(id: string) {
+      return (selectAttachment.get(id)?.ext as string | null | undefined) ?? null;
     },
     getAttachment(id: string): Attachment | undefined {
       const row = selectAttachment.get(id);

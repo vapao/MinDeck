@@ -13,7 +13,7 @@ import styles from './FilePreview.module.css'
 import modal from './Dialog.module.css'
 
 // 从 Changes 打开时传入 discard；返回 true 表示已丢弃。
-type Selected = { sessionId: string; path: string; line?: number; image?: { url: string; name: string }; discard?: (path: string) => Promise<boolean> }
+type Selected = { sessionId: string; path: string; line?: number; attachmentId?: string; image?: { url: string; name: string; downloadUrl?: string }; discard?: (path: string) => Promise<boolean> }
 let state: { selected: Selected | null } = { selected: null }
 const listeners = new Set<() => void>()
 function update(next: Partial<typeof state>) {
@@ -21,7 +21,7 @@ function update(next: Partial<typeof state>) {
   listeners.forEach((l) => l())
 }
 const usePreviewState = () => useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l) } }, () => state)
-const previewKey = (s: Selected) => `${s.sessionId}:${s.path}:${s.line}:${!!s.discard}`
+const previewKey = (s: Selected) => `${s.attachmentId ?? s.sessionId}:${s.path}:${s.line}:${!!s.discard}`
 // 当前预览有未保存的编辑时，切到别的文件前先确认放弃
 let confirmLeave: (() => Promise<boolean>) | null = null
 async function select(next: Selected) {
@@ -37,8 +37,11 @@ export function showDiff(sessionId: string, path: string, discard: (path: string
   void select({ sessionId, path, discard })
 }
 // 不属于会话输出目录的图片（聊天附件、待发送草稿）：直接给 URL，不走 output 接口
-export function showImage(url: string, name: string) {
-  void select({ sessionId: '', path: url, image: { url, name } })
+export function showImage(url: string, name: string, downloadUrl?: string) {
+  void select({ sessionId: '', path: url, image: { url, name, downloadUrl } })
+}
+export function showAttachment(id: string, name: string) {
+  void select({ sessionId: '', path: name, attachmentId: id })
 }
 /** 正在预览的路径，供文件树高亮 */
 export function usePreviewPath(sessionId: string) {
@@ -144,7 +147,7 @@ function formatJson(text: string): string | null {
     return token
   }).join('')
 }
-function Preview({ sessionId, path, line, image, discard, onDismiss, navigation }: Selected & { onDismiss?: () => void; navigation?: ImageNavigation }) {
+function Preview({ sessionId, path, line, attachmentId, image, discard, onDismiss, navigation }: Selected & { onDismiss?: () => void; navigation?: ImageNavigation }) {
   const ref = useRef<HTMLDialogElement>(null)
   const [selectedMode, setMode] = useState<'diff' | 'file'>()
   const [source, setSource] = useState(!!line)
@@ -189,7 +192,7 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
   const base = useRef('')
   const [saving, setSaving] = useState(false)
   const client = useQueryClient()
-  const q = useQuery({ queryKey: ['output', sessionId, path], queryFn: () => api.outputFile(sessionId, path), staleTime: 0, retry: false, enabled: !image })
+  const q = useQuery({ queryKey: attachmentId ? ['attachment', attachmentId] : ['output', sessionId, path], queryFn: () => attachmentId ? api.attachmentPreview(attachmentId) : api.outputFile(sessionId, path), staleTime: 0, retry: false, enabled: !image })
   const mode = selectedMode ?? (discard && !q.isPending && (q.isError || q.data?.kind !== 'image') ? 'diff' : 'file')
   useEffect(() => { ref.current!.showModal() }, [])
   useEffect(() => {
@@ -350,12 +353,13 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
     }
   }
   const file: OutputFile | undefined = image ? { path: image.name, name: image.name, size: 0, mime: '', kind: 'image', content: null, truncated: false } : q.data
-  const html = file?.kind === 'text' && /\.html?$/i.test(file.name)
-  const json = useMemo(() => file?.kind === 'text' && /\.json$/i.test(file.name) && !file.truncated && content !== undefined
-    ? formatJson(content) : null, [file?.kind, file?.name, file?.truncated, content])
+  const html = !attachmentId && file?.kind === 'text' && /\.html?$/i.test(file.name)
+  const json = useMemo(() => file?.kind === 'text' && (/\.json$/i.test(file.name) || /(?:[/+]json)$/.test(file.mime)) && !file.truncated && content !== undefined
+    ? formatJson(content) : null, [file?.kind, file?.name, file?.mime, file?.truncated, content])
   const htmlUrl = html ? api.previewUrl(sessionId, file!.path) : undefined
-  const local = file && !image && mappedPath(file.path)
-  const url = image?.url ?? api.outputUrl(sessionId, path)
+  const local = file && !attachmentId && !image && mappedPath(file.path)
+  const url = attachmentId ? api.attachmentUrl(attachmentId) : image?.url ?? api.outputUrl(sessionId, path)
+  const downloadUrl = attachmentId ? api.attachmentUrl(attachmentId, true) : image?.downloadUrl ?? image?.url ?? api.outputUrl(sessionId, path, true)
   const relativeToFile = (target: string) => target.startsWith('/') || target.startsWith('~/') ? target : `${file!.path.slice(0, file!.path.lastIndexOf('/') + 1)}${target}`
   const bindHtmlImages = (frame: HTMLIFrameElement) => {
     const doc = frame.contentDocument
@@ -388,7 +392,7 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
   const discardButton = discard && <button className={modal.primary} data-danger onClick={async () => { if (await discard(path)) dismiss() }}>Discard changes</button>
   const body = <>
     <header className={modal.head}>
-      <strong className={`${modal.title} ${styles.fileTitle}`}>{!image && <span className={styles.fileDir}>{fullPath.slice(0, fullPath.lastIndexOf('/') + 1)}</span>}{file?.name ?? fullPath.slice(fullPath.lastIndexOf('/') + 1)}</strong>
+      <strong className={`${modal.title} ${styles.fileTitle}`}>{!image && !attachmentId && <span className={styles.fileDir}>{fullPath.slice(0, fullPath.lastIndexOf('/') + 1)}</span>}{file?.name ?? (attachmentId ? path : fullPath.slice(fullPath.lastIndexOf('/') + 1))}</strong>
       {navigation && navigation.count > 1 && <div className={styles.imageNavigation}>
         <button className={`${modal.secondary} ${styles.viewButton}`} disabled={navigation.index === 0} onClick={() => navigation.step(-1)} aria-label="Previous image" title="Previous image (←)"><ChevronLeft size={16} /></button>
         <span aria-live="polite">{navigation.index + 1} / {navigation.count}</span>
@@ -401,7 +405,7 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
         <button className={`${modal.secondary} ${styles.viewButton} ${styles.zoomValue}`} onClick={() => zoomTo(null)} title="Fit image">{scale === null ? 'Fit' : `${Math.round(scale * 100)}%`}</button>
         <button className={`${modal.secondary} ${styles.viewButton}`} onClick={() => zoomTo(currentScale() * 1.25)} aria-label="Zoom in">+</button>
       </div>}
-      {file?.kind === 'image' && <a className={`${modal.close} ${styles.headerDownload}`} href={image?.url ?? api.outputUrl(sessionId, path, true)} download={file.name} aria-label="Download"><Download size={18} /></a>}
+      {file?.kind === 'image' && <a className={`${modal.close} ${styles.headerDownload}`} href={downloadUrl} download={file.name} aria-label="Download"><Download size={18} /></a>}
       <button className={modal.close} onClick={() => void requestClose()} aria-label="Close">×</button>
     </header>
     {mode === 'diff' && <>
@@ -420,13 +424,13 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
         {file.kind === 'video' && <video className={styles.video} controls src={url} />}
         {html && !source && !dirty && <iframe ref={frameRef} key={q.dataUpdatedAt} className={styles.html} src={htmlUrl} title={file.name} onLoad={(e) => bindHtmlImages(e.currentTarget)} />}
         {file.content !== null && (!html || source || dirty) && <>
-          {file.kind === 'markdown' && !source && !dirty ? <div className={styles.markdown}><Markdown remarkPlugins={[remarkGfm]} urlTransform={(value) => fileReference(value) ? value : defaultUrlTransform(value)} components={{ code: ({ className, children }) => {
+          {file.kind === 'markdown' && !source && !dirty ? <div className={styles.markdown}><Markdown remarkPlugins={[remarkGfm]} urlTransform={(value) => fileReference(value) ? (attachmentId ? '' : value) : defaultUrlTransform(value)} components={{ code: ({ className, children }) => {
             const language = /language-([^\s]+)/.exec(className ?? '')?.[1]
             return language ? <PreviewCode text={String(children)} language={language} /> : <code className={className}>{children}</code>
-          }, table: ({ node: _, ...props }) => <div className={styles.table}><table {...props} /></div>, img: ({ src, alt }) => { const f = fileReference(src ?? ''); return <img src={f ? api.outputUrl(sessionId, relativeToFile(f.path)) : src} alt={alt} loading="lazy" /> }, a: ({ href, children }) => <a href={href} onClick={(e) => { const f = fileReference(href ?? ''); if (f) { e.preventDefault(); showFile(sessionId, relativeToFile(f.path), f.line) } }} target="_blank" rel="noreferrer">{children}</a> }}>{file.content}</Markdown></div> : json !== null && !source && !dirty ? <CodeView key="json-preview" className={styles.code} text={json} path={file.name} /> : <CodeView key="source" className={styles.code} text={content!} path={file.name} line={line} editable={!!file.editable} dirty={dirty} onChange={edit} onSave={() => void save()} />}
-          {file.truncated && <p>Showing the first 512 KB. Download for the complete file.</p>}
+          }, table: ({ node: _, ...props }) => <div className={styles.table}><table {...props} /></div>, img: ({ src, alt }) => { const f = fileReference(src ?? ''); return <img src={!attachmentId && f ? api.outputUrl(sessionId, relativeToFile(f.path)) : src || undefined} alt={alt} loading="lazy" /> }, a: ({ href, children }) => <a href={href || undefined} onClick={(e) => { const f = fileReference(href ?? ''); if (!attachmentId && f) { e.preventDefault(); showFile(sessionId, relativeToFile(f.path), f.line) } }} target="_blank" rel="noreferrer">{children}</a> }}>{file.content}</Markdown></div> : json !== null && !source && !dirty ? <CodeView key="json-preview" className={styles.code} text={json} path={file.name} mime={file.mime} /> : <CodeView key="source" className={styles.code} text={content!} path={file.name} mime={file.mime} line={line} editable={!!file.editable} dirty={dirty} onChange={edit} onSave={() => void save()} />}
+          {file.truncated && <p>Showing the first 512 KiB. Download for the complete file.</p>}
         </>}
-        {file.kind === 'binary' && <p>No inline preview for this file. Open its location in Finder or download a copy.</p>}
+        {file.kind === 'binary' && <p>{attachmentId ? 'No inline preview for this file. Download a copy to open it.' : 'No inline preview for this file. Open its location in Finder or download a copy.'}</p>}
       </>}
     </div>
     {file && dirty && <footer className={`${modal.actions} ${styles.footer}`}>
@@ -438,7 +442,7 @@ function Preview({ sessionId, path, line, image, discard, onDismiss, navigation 
       {html && <a className={`${modal.secondary} ${styles.action}`} href={htmlUrl} target="_blank" rel="noreferrer">Open in new tab</a>}
       {file.content !== null && <button className={`${modal.secondary} ${styles.copyButton}`} onClick={() => { void navigator.clipboard.writeText(file.content!).then(() => setCopied(true)) }}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Copied' : 'Copy text'}</button>}
       {local && <a className={`${modal.primary} ${styles.action}`} onClick={(e) => { e.preventDefault(); dismiss(); openFinderPath(local) }} href={`mindeck-finder://reveal?path=${encodeURIComponent(local)}`}>Show in Finder</a>}
-      {file.kind !== 'directory' && <a className={`${modal.secondary} ${styles.action}`} onClick={dismiss} href={image?.url ?? api.outputUrl(sessionId, path, true)} download={file.name}>Download</a>}
+      {file.kind !== 'directory' && <a className={`${modal.secondary} ${styles.action}`} onClick={dismiss} href={downloadUrl} download={file.name}>Download</a>}
     </footer>}
     </>}
   </>

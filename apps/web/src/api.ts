@@ -87,7 +87,8 @@ export const api = {
     form.append('file', file)
     return request<UploadAttachmentResponse>(`/api/sessions/${sessionId}/attachments`, { method: 'POST', body: form })
   },
-  attachmentUrl: (id: string) => `/api/attachments/${id}`,
+  attachmentPreview: (id: string) => request<OutputFile>(`/api/attachments/${id}/preview`),
+  attachmentUrl: (id: string, download = false) => `/api/attachments/${id}${download ? '?download=1' : ''}`,
   steward: () => request<StewardResponse>('/api/steward'),
   stewardMessage: (body: StewardMessageBody) => request<StewardMessageResponse>('/api/steward/messages', { method: 'POST', body: JSON.stringify(body) }),
   stewardBrief: () => request<StewardMessageResponse>('/api/steward/brief', { method: 'POST' }),

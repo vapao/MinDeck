@@ -32,10 +32,12 @@ const theme = EditorView.theme({
   '.cm-collapsedLines': { background: 'var(--surface)', color: 'var(--text-3)' },
 }, { dark: true })
 
-async function language(path: string): Promise<Extension> {
+async function language(path: string, mime?: string): Promise<Extension> {
   const name = path.split('/').pop() ?? ''
   // language-data 没有 MDX，按 Markdown 高亮
-  const match = /\.mdx$/i.test(name) ? LanguageDescription.matchLanguageName(languages, 'markdown') : LanguageDescription.matchFilename(languages, name)
+  const subtype = mime?.split('/')[1]?.replace(/^x-/, '').split('+').pop()
+  const byName = /\.mdx$/i.test(name) ? LanguageDescription.matchLanguageName(languages, 'markdown') : LanguageDescription.matchFilename(languages, name)
+  const match = byName ?? (subtype && LanguageDescription.matchLanguageName(languages, subtype, false))
   return match ? await match.load() : []
 }
 
@@ -61,13 +63,13 @@ function base(lang: Extension, readOnly: Compartment, editable: boolean): Extens
 
 export type CodeView = { view: EditorView; setEditable: (editable: boolean) => void; setText: (text: string) => void }
 
-export async function createCodeView(parent: HTMLElement, opts: { text: string; path: string; editable: boolean; line?: number; onChange: (text: string) => void; onSave: () => void }): Promise<CodeView> {
+export async function createCodeView(parent: HTMLElement, opts: { text: string; path: string; mime?: string; editable: boolean; line?: number; onChange: (text: string) => void; onSave: () => void }): Promise<CodeView> {
   const readOnly = new Compartment()
   const state = EditorState.create({
     doc: opts.text,
     extensions: [
       keymap.of([{ key: 'Mod-s', preventDefault: true, run: () => { opts.onSave(); return true } }]),
-      base(await language(opts.path), readOnly, opts.editable),
+      base(await language(opts.path, opts.mime), readOnly, opts.editable),
       indentUnit.of(detectIndent(opts.text)),
       EditorView.updateListener.of((u) => { if (u.docChanged) opts.onChange(u.state.doc.toString()) }),
     ],

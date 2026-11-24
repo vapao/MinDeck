@@ -2,10 +2,10 @@ import { askSideModel, generateTitle } from './providers/title';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
-import { providerIds, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type Attachment, type MessageDelta, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
+import { providerIds, isImageMime, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
 import type { Store } from './store/db';
 import type { AttachmentStore } from './store/attachments';
-import type { MindeckMcp, ProviderSession, StartOptions } from './providers/types';
+import type { MindeckMcp, OutgoingMessage, ProviderSession, StartOptions } from './providers/types';
 import { startGeminiSession } from './providers/gemini';
 import { refreshGeminiQuota } from './providers/gemini/quota';
 import { forkClaudeSession, startClaudeSession } from './providers/claude';
@@ -40,7 +40,7 @@ const draftInstructions = `From the tail of a conversation between a developer a
 const overlaps = (a: string, b: string) => a === b || a.startsWith(b + sep) || b.startsWith(a + sep);
 
 // Hub：Session 元数据 + append-only 事件流 + 多端 fan-out。Provider 会话在首条消息时才拉起。
-export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (sessionId: string) => MindeckMcp, push: Push) {
+export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (sessionId: string) => MindeckMcp, push: Push, startProviders = providers) {
   const live = new Map<string, ProviderSession>();
   /** 订阅者收到的是落库后的事件（带 seq）或不落库的流式片段 */
   type LiveMessage = { type: 'event'; event: AgentEvent } | MessageDelta;
@@ -280,7 +280,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     if (existing) return existing;
     const deepseek = session.provider === 'deepseek' ? { baseUrl: settings().deepseek.baseUrl, apiKey: store.getDeepseekApiKey() } : undefined;
     if (deepseek && !deepseek.apiKey) throw new HubError(400, '请先在设置中配置 DeepSeek API Key');
-    const provider = providers[session.provider]({
+    const provider = startProviders[session.provider]({
       deepseek,
       developerInstructions: session.provider === 'codex' ? store.getCodexInstructions(session.id) ?? undefined : undefined,
       cwd: session.cwd,
@@ -367,10 +367,10 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     quietTurns.add(sessionId);
   }
 
-  function dispatch(sessionId: string, provider: ProviderSession, { text, files }: { text: string; files: Attachment[] }) {
+  function dispatch(sessionId: string, provider: ProviderSession, message: OutgoingMessage) {
     emit(sessionId, { type: 'turn.started', payload: {} });
     setStatus(sessionId, 'running');
-    provider.send({ text, images: files.map((a) => ({ mimeType: a.mimeType, path: attachments.pathOf(a) })) });
+    provider.send(message);
   }
 
   /** 异步提问的答案以用户消息送回：运行中插入当前轮，空闲时新开一轮 */
@@ -380,7 +380,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     emit(session.id, { type: 'message.user', payload: { text, attachments: [], source: { kind: 'user' } } });
     if (session.archivedAt) store.setSessionArchivedAt(session.id, null);
     if (session.status === 'running' || session.status === 'waiting_user') provider.send({ text, images: [] });
-    else dispatch(session.id, provider, { text, files: [] });
+    else dispatch(session.id, provider, { text, images: [] });
   }
 
   // Provider 进程在首条消息时才惰性启动，之前会话配置只是几列
@@ -410,7 +410,14 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     } catch (err) {
       throw new HubError(400, (err as Error).message);
     }
-    if (files.length && session.provider === 'deepseek' && session.model === 'deepseek-v4-pro') throw new HubError(400, 'DeepSeek Pro 不支持图片，请新建 Flash 会话');
+    const images: OutgoingMessage['images'] = [];
+    const fileLines: string[] = [];
+    for (const a of files) {
+      const path = attachments.pathOf(a);
+      if (isImageMime(a.mimeType)) images.push({ mimeType: a.mimeType, path });
+      else fileLines.push(`- ${JSON.stringify(a.name)} (${a.mimeType}, ${formatAttachmentSize(a.size)}): ${path}`);
+    }
+    if (images.length && session.provider === 'deepseek' && session.model === 'deepseek-v4-pro') throw new HubError(400, 'DeepSeek Pro 不支持图片，请新建 Flash 会话');
     const compact = isCompactCommand(session.provider === 'gemini' ? text.trimStart() : text);
     if (compact) {
       if (session.provider === 'gemini' && text.trim() !== '/compact') throw new HubError(400, "Send /compact on its own in Gemini sessions");
@@ -440,8 +447,13 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     ].join('\n');
     // 一轮进行中直接交给 Provider 插入当前轮，Agent 下一步就能看到，不等这一轮结束
     const steered = session.status === 'running' || session.status === 'waiting_user';
-    if (steered) provider.send({ text: providerText, images: files.map((a) => ({ mimeType: a.mimeType, path: attachments.pathOf(a) })) });
-    else dispatch(sessionId, provider, { text: providerText, files });
+    if (fileLines.length) {
+      const note = ['[Attached files]', 'The user attached the following files (saved as read-only attachments outside the workspace):', ...fileLines].join('\n');
+      providerText = providerText ? `${providerText}\n\n${note}` : note;
+    }
+    const message = { text: providerText, images };
+    if (steered) provider.send(message);
+    else dispatch(sessionId, provider, message);
     const config = settings();
     if (firstText && config.titles.enabled && !session.steward && !session.title) {
       const controller = new AbortController();
@@ -630,16 +642,21 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         updatedAt: now,
       };
       const copied = [];
+      const copiedFiles: ReturnType<AttachmentStore['copyTo']>[] = [];
       for (const e of kept) {
         if (e.type !== 'message.user' || !e.payload.attachments.length) copied.push(e);
-        else copied.push({ ...e, payload: { ...e.payload, attachments: e.payload.attachments.map((a) => attachments.copyTo(a, session.id)) } });
+        else {
+          const files = e.payload.attachments.map((a) => attachments.copyTo(a, session.id));
+          copiedFiles.push(...files);
+          copied.push({ ...e, payload: { ...e.payload, attachments: files.map((file) => file.attachment) } });
+        }
       }
       // 截断处仍在等待的请求（如 Codex 异步提问）在新会话里没有对应的行，记为过期，否则会显示成可答的卡片
       const resolved = new Set(kept.flatMap((e) => (e.type === 'approval.resolved' || e.type === 'user_input.resolved' ? [e.payload.requestId] : [])));
       for (const e of kept) {
         if ((e.type === 'approval.requested' || e.type === 'user_input.requested') && !resolved.has(e.payload.request.id)) copied.push({ ...resolvedEvent(e.payload.request, null), createdAt: now });
       }
-      store.copySession(session, copied, copied.flatMap((e) => (e.type === 'message.user' ? e.payload.attachments : [])), store.getCodexInstructions(source.id));
+      store.copySession(session, copied, copiedFiles, store.getCodexInstructions(source.id));
       return getSession(session.id);
     },
 

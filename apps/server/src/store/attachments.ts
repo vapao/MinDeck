@@ -1,46 +1,79 @@
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import type { Attachment, ImageMimeType } from '@mindeck/shared';
+import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { extname, resolve } from 'node:path';
+import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { baseMimeType, isImageMime, maxAttachmentBytes, type Attachment, type ImageMimeType } from '@mindeck/shared';
+import { HubError } from '../hub';
 import type { Store } from './db';
 
-// 图片字节落在服务端私有目录 <root>/<sessionId>/<id>.<ext>（方案 §9.2）。
-// 路径完全由服务端生成：客户端提供的文件名只作展示，不参与路径。
+const extByMime: Record<ImageMimeType, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' };
 
-const extByMime: Record<ImageMimeType, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+function extension(name: string, mime: string) {
+  if (isImageMime(mime)) return extByMime[mime];
+  const suffix = extname(name);
+  return /^\.[a-z0-9]{1,12}$/i.test(suffix) ? suffix.toLowerCase() : '';
+}
 
-export const maxAttachmentBytes = 10 * 1024 * 1024;
-export const maxAttachmentsPerMessage = 5;
-
-export function isImageMime(mime: string): mime is ImageMimeType {
-  return mime in extByMime;
+function checkSize(size: number, truncated = false) {
+  if (truncated || size > maxAttachmentBytes) throw new HubError(413, 'Attachment exceeds the 50 MiB limit');
 }
 
 export function createAttachmentStore(store: Store, root: string) {
-  const pathOf = (a: Attachment) => join(root, a.sessionId, `${a.id}.${extByMime[a.mimeType]}`);
+  const storedExtension = (a: Attachment) => store.getAttachmentExt(a.id) ?? extension(a.name, a.mimeType);
+  const diskPath = (a: Attachment, ext: string) => resolve(root, a.sessionId, a.id + ext);
+  const pathOf = (a: Attachment) => diskPath(a, storedExtension(a));
+
+  function prepare(sessionId: string, name: string, mime: string) {
+    mkdirSync(resolve(root, sessionId), { recursive: true, mode: 0o700 });
+    const mimeType = baseMimeType(mime);
+    const attachment: Attachment = { id: randomUUID(), sessionId, name: name || 'attachment', mimeType, size: 0, createdAt: new Date().toISOString() };
+    const ext = extension(attachment.name, mimeType);
+    // 普通文件通过路径交给 Agent 读取，避免工具直接覆盖上传原件。
+    return { attachment, ext, path: diskPath(attachment, ext), mode: isImageMime(mimeType) ? 0o600 : 0o400 };
+  }
 
   return {
-    save(sessionId: string, name: string, mimeType: ImageMimeType, bytes: Buffer): Attachment {
-      const a: Attachment = { id: randomUUID(), sessionId, name, mimeType, size: bytes.length, createdAt: new Date().toISOString() };
-      mkdirSync(join(root, sessionId), { recursive: true, mode: 0o700 });
-      writeFileSync(pathOf(a), bytes, { mode: 0o600 });
-      store.createAttachment(a);
-      return a;
+    save(sessionId: string, name: string, mime: string, bytes: Buffer) {
+      checkSize(bytes.length);
+      const { attachment, ext, path, mode } = prepare(sessionId, name, mime);
+      try {
+        writeFileSync(path, bytes, { mode });
+        attachment.size = bytes.length;
+        store.createAttachment(attachment, ext);
+        return attachment;
+      } catch (error) {
+        rmSync(path, { force: true });
+        throw error;
+      }
+    },
+    async saveStream(sessionId: string, name: string, mime: string, stream: Readable & { truncated: boolean }) {
+      const { attachment, ext, path, mode } = prepare(sessionId, name, mime);
+      const output = createWriteStream(path, { mode });
+      try {
+        // multipart 已限制写入的字节数。截断流也会正常结束，必须在入库前另查标记。
+        await pipeline(stream, output);
+        checkSize(output.bytesWritten, stream.truncated);
+        attachment.size = output.bytesWritten;
+        store.createAttachment(attachment, ext);
+        return attachment;
+      } catch (error) {
+        rmSync(path, { force: true });
+        throw error;
+      }
     },
     get: store.getAttachment,
-    /** 分叉时把附件文件复制到新会话目录，返回新附件（行由调用方连同会话一起写入）：附件只能被自己会话的消息引用 */
-    copyTo(a: Attachment, sessionId: string): Attachment {
-      const copy: Attachment = { ...a, id: randomUUID(), sessionId };
-      mkdirSync(join(root, sessionId), { recursive: true, mode: 0o700 });
-      copyFileSync(pathOf(a), pathOf(copy));
-      return copy;
+    copyTo(a: Attachment, sessionId: string) {
+      const attachment = { ...a, id: randomUUID(), sessionId };
+      const ext = storedExtension(a);
+      mkdirSync(resolve(root, sessionId), { recursive: true, mode: 0o700 });
+      copyFileSync(diskPath(a, ext), diskPath(attachment, ext));
+      return { attachment, ext };
     },
     pathOf,
-    /** 删除会话时清掉整个上传目录；行记录由 store.deleteSession 一并删 */
     removeAll(sessionId: string) {
-      rmSync(join(root, sessionId), { recursive: true, force: true });
+      rmSync(resolve(root, sessionId), { recursive: true, force: true });
     },
-    /** 一条消息引用的附件：每个 id 都必须存在且属于该 session，否则整体拒绝 */
     forMessage(sessionId: string, ids: string[]): Attachment[] {
       return ids.map((id) => {
         const a = store.getAttachment(id);

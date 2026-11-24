@@ -6,14 +6,14 @@ import { homedir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
-import multipart from '@fastify/multipart';
+import { registerAttachmentRoutes } from './attachment-routes';
 import fastifyStatic from '@fastify/static';
-import { providerIds, secretNamePattern } from '@mindeck/shared';
+import { maxAttachmentsPerMessage, providerIds, secretNamePattern } from '@mindeck/shared';
 import type { StewardMessageBody } from '@mindeck/shared';
 import type { StartReviewBody } from '@mindeck/shared';
 import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleConfig, UpdateSecretBody, SendMessageBody, ServerMessage, SkillsResponse, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
 import { openStore } from './store/db';
-import { createAttachmentStore, isImageMime, maxAttachmentBytes, maxAttachmentsPerMessage } from './store/attachments';
+import { createAttachmentStore } from './store/attachments';
 import { createHub, HubError } from './hub';
 import { listClaudeSkills, verifyDeepseekConnection } from './providers/claude';
 import { listGeminiSkills } from './providers/gemini/skills';
@@ -51,7 +51,6 @@ if (process.env.MINDECK_SEED_WORKSPACE !== '0' && store.listWorkspaces().length 
 const app = Fastify({ logger: true });
 const instanceId = randomUUID();
 await app.register(websocket);
-await app.register(multipart, { limits: { files: 1, fileSize: maxAttachmentBytes } });
 
 app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
   if (!(err instanceof HubError)) app.log.error(err);
@@ -379,23 +378,7 @@ app.post<{ Params: { id: string } }>('/api/sessions/:id/interrupt', async (req) 
   return { ok: true };
 });
 
-// multipart 单文件字段 file。只收图片（方案 §9.2）；HEIC 需客户端先转 JPEG（iOS 相册选图默认会转）
-app.post<{ Params: { id: string } }>('/api/sessions/:id/attachments', async (req, reply) => {
-  const session = hub.getSession(req.params.id);
-  if (session.provider === 'deepseek' && session.model === 'deepseek-v4-pro') throw new HubError(400, 'DeepSeek Pro 不支持图片，请新建 Flash 会话');
-  const file = await req.file();
-  if (!file) throw new HubError(400, 'Missing file field "file"');
-  if (!isImageMime(file.mimetype)) throw new HubError(415, `Unsupported type ${file.mimetype}; only PNG / JPEG / WebP / GIF are accepted`);
-  const bytes = await file.toBuffer();
-  return reply.code(201).send(attachments.save(session.id, file.filename, file.mimetype, bytes));
-});
-
-app.get<{ Params: { id: string } }>('/api/attachments/:id', (req, reply) => {
-  const a = attachments.get(req.params.id);
-  if (!a) throw new HubError(404, 'Attachment not found');
-  // id 是随机 UUID 且内容不可变，可长期缓存
-  return reply.type(a.mimeType).header('cache-control', 'private, max-age=31536000, immutable').send(createReadStream(attachments.pathOf(a)));
-});
+await registerAttachmentRoutes(app, attachments, hub.getSession);
 
 app.post<{ Params: { id: string }; Body: ResolvePendingBody }>(
   '/api/pending/:id/resolve',

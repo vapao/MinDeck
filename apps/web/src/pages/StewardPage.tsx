@@ -206,12 +206,12 @@ function ChatComposer({ sessionId, provider, running, disabled, onSent, onSend }
         interrupting={interrupt.isPending}
         onInterrupt={() => interrupt.mutate()}
         provider={provider}
-        imagesAllowed={false}
+        uploadsAllowed={false}
         meta={[]}
         hint={interrupt.error ? interrupt.error.message : ''}
         hintError={!!error}
         placeholder="Ask the steward · Enter to send"
-        upload={() => Promise.reject(new Error('Images are not supported here'))}
+        upload={() => Promise.reject(new Error('Attachments are not supported here'))}
         search={(q) => (sessionId ? api.listEntries(sessionId, q) : Promise.resolve({ entries: [] }))}
         listSkills={() => (sessionId ? api.listSkills(sessionId) : Promise.resolve({ skills: [] }))}
         onSend={(text) => {

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, ChevronUp, Workflow, DollarSign, File, Folder, FoldVertical, FolderOpen, Hash, ImagePlus, LoaderCircle, MessageSquare, MessageSquarePlus, Sparkles, Square, SquareSlash, SquareTerminal, X } from 'lucide-react'
-import { getEffortOptions, modelOptions, type Attachment, skillToken, type EntriesResponse, type ProviderId, type Session, type SkillsResponse } from '@mindeck/shared'
+import { ArrowUp, ChevronUp, Workflow, DollarSign, File, Folder, FoldVertical, FolderOpen, Hash, Paperclip, LoaderCircle, MessageSquare, MessageSquarePlus, Sparkles, Square, SquareSlash, SquareTerminal, X } from 'lucide-react'
+import { baseMimeType, formatAttachmentSize, isImageMime, maxAttachmentBytes, maxAttachmentsPerMessage, getEffortOptions, modelOptions, type Attachment, skillToken, type EntriesResponse, type ProviderId, type Session, type SkillsResponse } from '@mindeck/shared'
 import { api } from '../api'
 import { Select } from './Select'
 import { ReviewPanel } from './ReviewPanel'
 import { navigate } from '../router'
-import { showImage } from './FilePreview'
+import { showAttachment, showImage } from './FilePreview'
 import { providerName } from '../format'
 import { readDraft, saveDraft } from '../session/drafts'
 import { splitRefs } from '../refs'
@@ -30,6 +30,7 @@ type Props = {
   onTerminal?: () => void
   onFinder?: () => void
   provider: ProviderId
+  uploadsAllowed?: boolean
   imagesAllowed?: boolean
   /** 空会话可以换 Agent：传了就把 Provider 名字渲染成三选一下拉 */
   onSwitchProvider?: (provider: ProviderId) => void
@@ -64,16 +65,15 @@ function mentionAt(text: string, caret: number): Mention | null {
 }
 
 // 选中即上传，发送时只引用服务端返回的 attachmentId（方案 §9.1）
-type Draft = { key: string; file: File; previewUrl: string } & ({ status: 'uploading' } | { status: 'done'; id: string } | { status: 'error'; message: string })
+type Draft = { key: string; file: File; previewUrl?: string } & ({ status: 'uploading' } | { status: 'done'; id: string } | { status: 'error'; message: string })
 
-const maxPerMessage = 5
-
-export function Composer({ draftKey, disabled, sending, running, interrupting, onInterrupt, onFresh, canCompact, canReview, onTerminal, onFinder, provider, imagesAllowed = true, onSwitchProvider, switchingPending, modelSelect, meta, hint, hintError, placeholder, upload, search, listSkills, onSend }: Props) {
+export function Composer({ draftKey, disabled, sending, running, interrupting, onInterrupt, onFresh, canCompact, canReview, onTerminal, onFinder, provider, uploadsAllowed = true, imagesAllowed = true, onSwitchProvider, switchingPending, modelSelect, meta, hint, hintError, placeholder, upload, search, listSkills, onSend }: Props) {
   const [text, setText] = useState(() => readDraft(draftKey))
   useEffect(() => {
     saveDraft(draftKey, text)
   }, [draftKey, text])
   const [drafts, setDrafts] = useState<Draft[]>([])
+  const [selectionError, setSelectionError] = useState('')
   const [dragging, setDragging] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
@@ -260,15 +260,24 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
   useEffect(() => {
     draftsRef.current = drafts
   }, [drafts])
-  useEffect(() => () => draftsRef.current.forEach((d) => URL.revokeObjectURL(d.previewUrl)), [])
+  useEffect(() => () => draftsRef.current.forEach((d) => d.previewUrl && URL.revokeObjectURL(d.previewUrl)), [])
 
   const patch = (key: string, next: Partial<Draft>) => setDrafts((ds) => ds.map((d) => (d.key === key ? ({ ...d, ...next } as Draft) : d)))
 
   const addFiles = (files: Iterable<File>) => {
-    if (!imagesAllowed || sending) return
-    const images = [...files].filter((f) => f.type.startsWith('image/')).slice(0, Math.max(0, maxPerMessage - drafts.length))
-    if (images.length === 0) return
-    const added: Draft[] = images.map((file) => ({ key: crypto.randomUUID(), file, previewUrl: URL.createObjectURL(file), status: 'uploading' }))
+    if (!uploadsAllowed || sending) return
+    const added: Draft[] = []
+    const errors: string[] = []
+    for (const file of files) {
+      const image = isImageMime(baseMimeType(file.type))
+      if (file.size > maxAttachmentBytes) errors.push(`50 MiB limit exceeded: ${file.name}.`)
+      else if (image && !imagesAllowed) errors.push(`DeepSeek Pro does not support images (${file.name}).`)
+      else if (drafts.length + added.length >= maxAttachmentsPerMessage) {
+        errors.push(`Attach up to ${maxAttachmentsPerMessage} files per message.`)
+        break
+      } else added.push({ key: crypto.randomUUID(), file, previewUrl: image ? URL.createObjectURL(file) : undefined, status: 'uploading' })
+    }
+    setSelectionError(errors.join(' '))
     setDrafts((ds) => [...ds, ...added])
     for (const d of added) {
       upload(d.file).then(
@@ -278,9 +287,10 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
     }
   }
   const remove = (key: string) => {
+    setSelectionError('')
     setDrafts((ds) => {
       const d = ds.find((x) => x.key === key)
-      if (d) URL.revokeObjectURL(d.previewUrl)
+      if (d?.previewUrl) URL.revokeObjectURL(d.previewUrl)
       return ds.filter((x) => x.key !== key)
     })
   }
@@ -289,16 +299,21 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
   const failed = drafts.find((d) => d.status === 'error')
   const ids = drafts.flatMap((d) => (d.status === 'done' ? [d.id] : []))
   const compactNeedsEmptyDraft = provider === 'gemini' && ((text.trim() !== '' && text.trim() !== '/compact') || drafts.length > 0)
-  const canSend = !disabled && !sending && !uploading && !failed && (imagesAllowed || drafts.length === 0) && (text.trim() !== '' || ids.length > 0)
+  const canSend = !disabled && !sending && !uploading && !failed && (uploadsAllowed || drafts.length === 0) && (text.trim() !== '' || ids.length > 0)
   // 轮次进行中才提示"会排队"，且只在真的写了东西时——空输入框没必要一直挂着
   const queued = running && (text.trim() !== '' || ids.length > 0)
 
+  const progressHint = uploading ? 'Uploading files…' : sending ? 'Sending…' : ''
+  const errorHint = failed?.message || (!progressHint && (selectionError || (hintError && hint)))
+  const activeHint = failed?.message || progressHint || selectionError || hint
+
   const submit = async () => {
     if (!canSend) return
+    setSelectionError('')
     setMention(null)
     // 收到成功回执才清空，网络失败时原文、草稿和已上传附件都还在。
     if (!await onSend(text.trim(), ids)) return
-    drafts.forEach((d) => URL.revokeObjectURL(d.previewUrl))
+    drafts.forEach((d) => d.previewUrl && URL.revokeObjectURL(d.previewUrl))
     setText('')
     setDrafts([])
   }
@@ -345,11 +360,14 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
         <div className={styles.chips}>
           {drafts.map((d) => (
             <div key={d.key} className={styles.chip} data-status={d.status} title={d.status === 'error' ? d.message : d.file.name}>
-              <button type="button" className={styles.chipOpen} onClick={() => showImage(d.previewUrl, d.file.name)} aria-label={`Preview ${d.file.name}`}>
-                <img className={styles.chipThumb} src={d.previewUrl} alt="" />
+              <button type="button" className={styles.chipOpen} disabled={!d.previewUrl && d.status !== 'done'} onClick={() => {
+                if (d.previewUrl) showImage(d.previewUrl, d.file.name)
+                else if (d.status === 'done') showAttachment(d.id, d.file.name)
+              }} aria-label={`Preview ${d.file.name}`}>
+                {d.previewUrl ? <img className={styles.chipThumb} src={d.previewUrl} alt="" /> : <File size={15} />}
                 <code className={styles.chipName}>{d.file.name}</code>
               </button>
-              <span className={styles.chipMeta}>{d.status === 'uploading' ? 'Uploading…' : d.status === 'error' ? 'Upload failed' : formatSize(d.file.size)}</span>
+              <span className={styles.chipMeta}>{d.status === 'uploading' ? 'Uploading…' : d.status === 'error' ? 'Upload failed' : formatAttachmentSize(d.file.size)}</span>
               <button type="button" className={styles.chipRemove} onClick={() => remove(d.key)} disabled={sending} aria-label="Remove">
                 <X size={14} />
               </button>
@@ -454,7 +472,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
           data-dragging={dragging || undefined}
           onDragOver={(e) => {
             e.preventDefault()
-            setDragging(true)
+            setDragging(uploadsAllowed && e.dataTransfer.types.includes('Files'))
           }}
           onDragLeave={() => setDragging(false)}
           onDrop={onDrop}
@@ -494,7 +512,6 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
             <input
               ref={fileInput}
               type="file"
-              accept="image/*"
               multiple
               hidden
               onChange={(e) => {
@@ -502,18 +519,18 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
                 e.target.value = ''
               }}
             />
-            <button type="button" className={`${styles.attach} ${styles.desktopUpload}`} onClick={() => fileInput.current?.click()} disabled={sending || !imagesAllowed || drafts.length >= maxPerMessage} aria-label="Add image" title={imagesAllowed ? "Add image" : "DeepSeek Pro 不支持图片"}>
-              <ImagePlus size={16} />
+            <button type="button" className={`${styles.attach} ${styles.desktopUpload}`} onClick={() => fileInput.current?.click()} disabled={sending || !uploadsAllowed || drafts.length >= maxAttachmentsPerMessage} aria-label="Attach files" title="Attach files">
+              <Paperclip size={16} />
             </button>
             <span ref={commands} className={styles.commands}>
-              <button type="button" className={styles.attach} onClick={() => { setReviewing(false); setCommanding((v) => !v) }} disabled={sending || disabled} aria-expanded={commanding} aria-label="Commands" title="Image, skill, session reference or compact">
+              <button type="button" className={styles.attach} onClick={() => { setReviewing(false); setCommanding((v) => !v) }} disabled={sending || disabled} aria-expanded={commanding} aria-label="Commands" title="Files, skill, session reference or compact">
                 <SquareSlash size={16} />
               </button>
               {commanding && (
                 <div className={styles.commandMenu}>
-                  <button type="button" className={`${styles.mention} ${styles.mobileUpload}`} disabled={sending || !imagesAllowed || drafts.length >= maxPerMessage} title={imagesAllowed ? undefined : 'Images are not supported by DeepSeek Pro'} onClick={() => { setCommanding(false); fileInput.current?.click() }}>
-                    <ImagePlus size={14} />
-                    <span className={styles.mentionPath}>Upload image</span>
+                  <button type="button" className={`${styles.mention} ${styles.mobileUpload}`} disabled={sending || !uploadsAllowed || drafts.length >= maxAttachmentsPerMessage} onClick={() => { setCommanding(false); fileInput.current?.click() }}>
+                    <Paperclip size={14} />
+                    <span className={styles.mentionPath}>Attach files</span>
                   </button>
                   <button type="button" className={styles.mention} onClick={() => insertTrigger('$')}>
                     <DollarSign size={14} />
@@ -545,9 +562,9 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
                 <span className={styles.meta}>{meta.map((part, i) => <span key={i} className={styles.metaPart}>{part}</span>)}</span>
               </>
             )}
-            {(failed || uploading || sending || hint || queued) && (
-              <span className={styles.hint} data-error={(failed || hintError) || undefined} data-queue={(!failed && !uploading && !hint && queued) || undefined}>
-                {failed ? failed.message : uploading ? 'Uploading images…' : sending ? 'Sending…' : hint || 'A turn is running; your message will be delivered at its next step'}
+            {(activeHint || queued) && (
+              <span className={styles.hint} data-error={!!errorHint || undefined} title={errorHint || undefined} data-queue={(!activeHint && queued) || undefined}>
+                {activeHint || 'A turn is running; your message will be delivered at its next step'}
               </span>
             )}
             {canReview !== undefined && <button ref={reviewButton} type="button" className={`${styles.fresh} ${styles.review}`} onClick={() => { setCommanding(false); setSwitching(false); setReviewing((v) => !v) }} disabled={!canReview || disabled || sending} aria-label="Workflows" title="Workflows" aria-expanded={reviewing}><Workflow size={16} /></button>}
@@ -572,5 +589,3 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
     </div>
   )
 }
-
-const formatSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)

@@ -159,18 +159,33 @@ export type UsageInfo = {
 
 // ---- 附件（方案 §9）----
 
-/** 图片附件元数据。字节由服务端私有目录保存，客户端只拿 id，通过 GET /api/attachments/:id 取回 */
+/** 聊天附件元数据。字节由服务端私有目录保存，客户端只拿 id，通过 GET /api/attachments/:id 取回 */
 export type Attachment = {
   id: string;
   sessionId: string;
   /** 上传时的原始文件名，仅用于展示 */
   name: string;
-  mimeType: ImageMimeType;
+  mimeType: string;
   size: number;
   createdAt: string;
 };
 
 export type ImageMimeType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+
+export const baseMimeType = (mime = '') => mime.split(';', 1)[0]?.trim().toLowerCase() || 'application/octet-stream';
+
+export const isImageMime = (mime: string): mime is ImageMimeType =>
+  mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp' || mime === 'image/gif';
+
+export const maxAttachmentBytes = 50 * 1024 * 1024;
+export const maxAttachmentsPerMessage = 5;
+
+export function formatAttachmentSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KiB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
+}
+
 
 // ---- 待处理请求（方案 §10.1）----
 

@@ -82,6 +82,22 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+.attachment {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+.attachment:hover { background: var(--surface-2); }
+.attachment code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment svg, .attachment small { flex: none; color: var(--text-3); }
 .thumb {
   display: block;
   width: 120px;

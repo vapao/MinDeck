@@ -1,6 +1,7 @@
-import type { Attachment, MessageSource } from '@mindeck/shared'
+import { File } from 'lucide-react'
+import { formatAttachmentSize, isImageMime, type Attachment, type MessageSource } from '@mindeck/shared'
 import { api } from '../api'
-import { showImage } from './FilePreview'
+import { showAttachment, showImage } from './FilePreview'
 import { CopyMessage } from './AssistantMessage'
 import { formatTime, providerName } from '../format'
 import { splitRefs } from '../refs'
@@ -35,9 +36,13 @@ export function UserMessage({ text, attachments, source, at, skill }: { text: st
       <div className={styles.bubble}>
         {attachments.length > 0 && (
           <div className={styles.images}>
-            {attachments.map((a) => (
-              <button key={a.id} type="button" className={styles.thumb} title={a.name} onClick={() => showImage(api.attachmentUrl(a.id), a.name)}>
+            {attachments.map((a) => isImageMime(a.mimeType) ? (
+              <button key={a.id} type="button" className={styles.thumb} title={a.name} onClick={() => showImage(api.attachmentUrl(a.id), a.name, api.attachmentUrl(a.id, true))}>
                 <img src={api.attachmentUrl(a.id)} alt={a.name} loading="lazy" />
+              </button>
+            ) : (
+              <button key={a.id} type="button" className={styles.attachment} title={a.name} onClick={() => showAttachment(a.id, a.name)}>
+                <File size={15} /><code>{a.name}</code><small>{formatAttachmentSize(a.size)}</small>
               </button>
             ))}
           </div>
