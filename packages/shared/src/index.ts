@@ -74,7 +74,13 @@ export type Settings = {
 
 /** 各 Provider 支持的模型，手工维护的硬编码列表，不做动态拉取；出新模型时手动改这里 */
 export const modelOptions: Record<ProviderId, readonly SelectOption[]> = {
-  gemini: [{ value: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' }],
+  gemini: [
+    { value: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
+    { value: 'gemini-4-neon', label: 'Gemini 4 Neon' },
+    { value: 'gemini-4-carbon', label: 'Gemini 4 Carbon' },
+    { value: 'gemini-4-argon', label: 'Gemini 4 Argon' },
+    { value: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
+  ],
   deepseek: [
     { value: 'deepseek-flash', label: 'DeepSeek Flash' },
     { value: 'deepseek-v4-pro', label: 'DeepSeek Pro' },
