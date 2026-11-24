@@ -215,6 +215,9 @@
     border-bottom: 0;
     padding-right: 10px;
   }
+  .scroll {
+    padding-bottom: max(40px, env(safe-area-inset-bottom));
+  }
   .left > .chatInner .chatHead {
     display: none;
   }

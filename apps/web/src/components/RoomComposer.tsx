@@ -128,7 +128,7 @@ export function RoomComposer({ config, available, members, deepseek, configuring
         title={`Toggle ${providerName[p]} for future messages${meter ? ' · ' + meter.rateLimitType : ''}`}>
         {p === config.lead && <Star size={11} className={styles.leadStar} />}
         <span className={members[p]?.status === 'running' ? styles.shimmer : undefined}>{providerName[p]}</span>
-        {p !== 'deepseek' && <code data-danger={danger || undefined}>{meter ? Math.round(meter.utilization * 100) + '%' : '—'}</code>}
+        {meter && <code data-danger={danger || undefined}>{Math.round(meter.utilization * 100)}%</code>}
       </button>
     })}</div>
     {files.length > 0 && <div className={composer.chips}>{files.map((f) => <div key={f.key} className={composer.chip} data-status={f.error ? 'error' : undefined}>

@@ -19,7 +19,7 @@ import { ApprovalCard } from '../components/ApprovalCard'
 import { QuestionCard } from '../components/QuestionCard'
 import { Composer } from '../components/Composer'
 import { Select } from '../components/Select'
-import { TabBar } from '../components/TabBar'
+import { NavigationTitle } from '../components/MobileNavigation'
 import { Loading } from '../components/Loading'
 import { useResizable } from '../components/Resizer'
 import { dialog } from '../components/Dialog'
@@ -58,7 +58,7 @@ export function StewardPage() {
   return (
     <div className={styles.page}>
       <header className={styles.topbar}>
-        <span className={styles.title}>Steward</span>
+        <span className={styles.title}><NavigationTitle>Steward</NavigationTitle></span>
         {data && <span className={styles.meta}>Next brief {when(data.nextAutoBriefAt)}</span>}
         <button type="button" className={`${manage.secondary} ${styles.action}`} disabled={!data || runBrief.isPending || working} onClick={() => runBrief.mutate()} title={working ? 'The steward is busy; try again when it finishes' : 'Ask the steward for a brief now'}>
           <Sparkles size={14} /> Run brief
@@ -80,7 +80,6 @@ export function StewardPage() {
           </section>
         )}
       </div>
-      {!desktop && <TabBar />}
     </div>
   )
 }

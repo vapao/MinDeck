@@ -107,5 +107,5 @@
   .earlier, .changedFiles button { min-height: 40px; }
   .members button { height: 28px; padding: 0 7px; }
   .composer .composeBar { display: flex; align-items: center; gap: 6px; margin-top: 6px; margin-left: -4px; margin-right: -4px; }
-  .footer { padding: 8px 0 8px; }
+  .footer { padding: 8px 0 max(8px, env(safe-area-inset-bottom)); }
 }

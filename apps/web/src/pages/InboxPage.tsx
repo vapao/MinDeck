@@ -13,7 +13,7 @@ import { ApprovalCard } from '../components/ApprovalCard'
 import { QuestionCard } from '../components/QuestionCard'
 import { AssistantMessage } from '../components/AssistantMessage'
 import { Loading } from '../components/Loading'
-import { TabBar } from '../components/TabBar'
+import { NavigationTitle } from '../components/MobileNavigation'
 import { openNewSession } from '../components/NewSessionDialog'
 import { localDay, openTodo } from '../components/TodoDialog'
 import { formatDay } from './TodosPage'
@@ -163,17 +163,13 @@ export function InboxPage() {
     return (
       <div className={styles.mobile}>
         <header className={styles.mobileBrand}>
-          <span className={styles.brandName}>
-            <img className={styles.mark} src="/favicon.svg" alt="" />
-            Inbox
-          </span>
+          <NavigationTitle>Inbox</NavigationTitle>
           <button type="button" className={styles.iconButton} onClick={() => openNewSession()} aria-label="New session">
             <Plus size={24} />
           </button>
         </header>
         {filters}
         <div ref={list} className={styles.mobileList}>{listBody}</div>
-        <TabBar />
       </div>
     )
   }

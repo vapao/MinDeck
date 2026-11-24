@@ -327,15 +327,6 @@
   font-weight: 600;
   color: var(--text-strong);
 }
-.brandName {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.mark {
-  width: 28px;
-  height: 28px;
-}
 .iconButton,
 .back {
   width: 44px;
@@ -362,7 +353,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding: 0 8px 12px;
+  padding: 0 8px max(12px, env(safe-area-inset-bottom));
   font-size: 15px;
 }
 .mobileList .row {

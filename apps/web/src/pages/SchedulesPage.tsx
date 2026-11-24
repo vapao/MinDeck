@@ -6,8 +6,7 @@ import { api } from '../api'
 import { formatModel, providerName } from '../format'
 import { navigate } from '../router'
 import { dialog } from '../components/Dialog'
-import { TabBar } from '../components/TabBar'
-import { useMediaQuery } from '../session/useMediaQuery'
+import { NavigationTitle } from '../components/MobileNavigation'
 import { useSessions } from '../session/useSessions'
 import { useInbox } from '../session/useInbox'
 import { Select } from '../components/Select'
@@ -28,7 +27,6 @@ const describe = (s: Schedule) => s.kind === 'once' ? `Once · ${s.time.replace(
 // Automations：定时任务（到点在指定项目新建会话并发出 prompt；错过 1 小时内的执行会在 Hub 启动后补跑一次，更早的只记错过）、各任务最近的运行记录、Agent 预约的唤醒
 export function SchedulesPage() {
   const queryClient = useQueryClient()
-  const desktop = useMediaQuery('(min-width: 1024px)')
   const schedules = useQuery({ queryKey: ['schedules'], queryFn: api.listSchedules, refetchInterval: 30_000 })
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['schedules'] })
@@ -60,7 +58,7 @@ export function SchedulesPage() {
   return (
     <div className={own.page}>
       <header className={own.top}>
-        <h1 className={own.title}>Automations</h1>
+        <h1 className={own.title}><NavigationTitle>Automations</NavigationTitle></h1>
         <button type="button" className={own.newTask} onClick={() => setEditing('new')}>
           <Plus size={14} />
           New task
@@ -148,7 +146,6 @@ export function SchedulesPage() {
         </div>
       </div>
       {editing && <ScheduleDialog schedule={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
-      {!desktop && <TabBar />}
     </div>
   )
 }

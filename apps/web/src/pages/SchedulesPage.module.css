@@ -1,4 +1,4 @@
-/* Automations（UI 规范 §4）：桌面占满主区、内容列居中；手机是底部 tab 的顶层页 */
+/* Automations（UI 规范 §4）：桌面占满主区、内容列居中；手机为顶层页 */
 .page {
   height: 100%;
   display: flex;
@@ -231,7 +231,7 @@
     font-size: 18px;
   }
   .column {
-    padding: 4px 16px 24px;
+    padding: 4px 16px max(24px, env(safe-area-inset-bottom));
   }
   .wakeup {
     grid-template-columns: 1fr 28px;

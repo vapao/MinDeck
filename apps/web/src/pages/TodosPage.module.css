@@ -165,6 +165,10 @@
   border-color: var(--border-3);
   color: var(--text-strong);
 }
+@media (max-width: 360px) {
+  .filters { margin-left: 0; }
+  .chip { padding-inline: 6px; }
+}
 @media (max-width: 1023px) {
   .session {
     display: none;

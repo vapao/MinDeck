@@ -5,9 +5,8 @@ import type { Todo } from '@mindeck/shared'
 import { api } from '../api'
 import { navigate } from '../router'
 import { dialog } from '../components/Dialog'
-import { TabBar } from '../components/TabBar'
+import { NavigationTitle } from '../components/MobileNavigation'
 import { localDay, openTodo } from '../components/TodoDialog'
-import { useMediaQuery } from '../session/useMediaQuery'
 import { useSessions } from '../session/useSessions'
 import manage from './Manage.module.css'
 import layout from './SchedulesPage.module.css'
@@ -24,7 +23,6 @@ export function formatDay(day: string) {
 
 // Todos：先记下、以后再处理的事。用户手记、会话页 Create todo 起草、Agent 用 add_todo 记；到提醒日期进 Inbox
 export function TodosPage() {
-  const desktop = useMediaQuery('(min-width: 1024px)')
   const [showDone, setShowDone] = useState(false)
   const open = useTodos(false)
   const done = useTodos(true)
@@ -47,7 +45,7 @@ export function TodosPage() {
   return (
     <div className={layout.page}>
       <header className={layout.top}>
-        <h1 className={layout.title}>Todos</h1>
+        <h1 className={layout.title}><NavigationTitle>Todos</NavigationTitle></h1>
         <div className={styles.filters}>
           <button type="button" className={styles.chip} data-on={!showDone || undefined} onClick={() => setShowDone(false)}>Open <b>{open.data?.length ?? ''}</b></button>
           <button type="button" className={styles.chip} data-on={showDone || undefined} onClick={() => setShowDone(true)}>Done</button>
@@ -95,7 +93,6 @@ export function TodosPage() {
           })}
         </div>
       </div>
-      {!desktop && <TabBar />}
     </div>
   )
 }

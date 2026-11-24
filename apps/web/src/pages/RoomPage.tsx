@@ -15,7 +15,7 @@ import { Loading } from '../components/Loading'
 import { RoomTaskCard } from '../components/RoomTaskCard'
 import { RoomComposer } from '../components/RoomComposer'
 import { Select } from '../components/Select'
-import { TabBar } from '../components/TabBar'
+import { NavigationTitle } from '../components/MobileNavigation'
 import { formatElapsed } from '../components/useElapsed'
 import { useAutoHideScrollbar } from '../session/useAutoHideScrollbar'
 import { roomBusy, useRoomStream, type RoomReply } from '../session/useRoomStream'
@@ -131,7 +131,8 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
   const connected = state.connection === 'open'
   return <div ref={pageRef} className={styles.page}>
     <header className={styles.topbar}>
-      <MessagesSquare size={18} /><h1>Room</h1><span className={styles.activity}>{status || (room ? 'Idle' : '')}</span>
+      {desktop && <MessagesSquare size={18} />}<h1><NavigationTitle>Room</NavigationTitle></h1>
+      <span className={styles.activity}>{status || (room ? 'Idle' : '')}</span>
       {room && <div className={styles.lead}>Lead
         <Select ariaLabel="Room lead" value={room.config.lead ?? ''} placeholder="No available lead"
           options={available.map((p) => ({ value: p, label: providerName[p] }))}
@@ -179,6 +180,5 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
         connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
         onSent={() => { pinned.current = true; if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }} />
     </div></footer>}
-    {!desktop && <TabBar />}
   </div>
 }
