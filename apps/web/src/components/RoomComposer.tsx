@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, File, LoaderCircle, Paperclip, Square, Star, X } from 'lucide-react'
-import { maxAttachmentBytes, maxAttachmentsPerMessage, roomMention, isAcpProvider, roomSpeakers, type Attachment, type RoomConfig, type RoomProvider, type Settings } from '@mindeck/shared'
+import { maxAttachmentBytes, maxAttachmentsPerMessage, roomMention, isAcpProvider, roomSpeakers, type Attachment, type RoomConfig, type RoomProvider, type RoomState, type Settings } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
 import { readDraft, saveDraft } from '../session/drafts'
@@ -17,8 +17,8 @@ function savedFiles(): DraftFile[] {
   return files.map((a) => ({ key: a.id, name: a.name, mimeType: a.mimeType, attachment: a }))
 }
 
-export function RoomComposer({ config, available, deepseek, configuring, onToggle, connected, running, onStop, stopping, onSent }: {
-  config: RoomConfig; available: RoomProvider[]; deepseek?: Settings['deepseek']; configuring: boolean; onToggle: (p: RoomProvider) => void
+export function RoomComposer({ config, available, members, deepseek, configuring, onToggle, connected, running, onStop, stopping, onSent }: {
+  config: RoomConfig; available: RoomProvider[]; members: RoomState['members']; deepseek?: Settings['deepseek']; configuring: boolean; onToggle: (p: RoomProvider) => void
   connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onSent: () => void
 }) {
   const [text, setText] = useState(() => readDraft('room'))
@@ -127,7 +127,7 @@ export function RoomComposer({ config, available, deepseek, configuring, onToggl
       return <button key={p} type="button" aria-pressed={enabled.includes(p)} disabled={!connected || configuring || sending} onClick={() => onToggle(p)}
         title={`Toggle ${providerName[p]} for future messages${meter ? ' · ' + meter.rateLimitType : ''}`}>
         {p === config.lead && <Star size={11} className={styles.leadStar} />}
-        <span>{providerName[p]}</span>
+        <span className={members[p]?.status === 'running' ? styles.shimmer : undefined}>{providerName[p]}</span>
         {p !== 'deepseek' && <code data-danger={danger || undefined}>{meter ? Math.round(meter.utilization * 100) + '%' : '—'}</code>}
       </button>
     })}</div>

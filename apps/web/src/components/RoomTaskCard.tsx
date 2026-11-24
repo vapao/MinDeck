@@ -36,7 +36,7 @@ export function RoomTaskCard({ start, end, worker, pending }: Props) {
       {scout ? <Search size={14} /> : <Terminal size={14} />}
       <strong>{scout ? 'Scout' : 'Execute'}</strong><span className={styles.alias}>{entry.payload.alias}</span>
       <code className={styles.identity}>{entry.provider}</code>
-      <span className={styles.status} data-status={status}>{label}</span>
+      <span className={styles.status} data-status={status}><span className={status === 'running' ? styles.shimmer : undefined}>{label}</span></span>
     </header>
     <div className={styles.taskBody}>
       {title && <strong>{title}</strong>}

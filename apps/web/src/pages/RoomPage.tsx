@@ -29,7 +29,7 @@ function replyModelLabel(provider: RoomReply['provider'], model: string | null) 
   return label.startsWith(prefix) ? label.slice(prefix.length) : label
 }
 
-function RoomReplyRow({ reply, onStop, disabled }: { reply: RoomReply; onStop: () => void; disabled: boolean }) {
+function RoomReplyRow({ reply, running, onStop, disabled }: { reply: RoomReply; running: boolean; onStop: () => void; disabled: boolean }) {
   const model = replyModelLabel(reply.provider, reply.model)
   return <article className={styles.reply}>
     <header className={styles.replyMeta}>
@@ -41,7 +41,7 @@ function RoomReplyRow({ reply, onStop, disabled }: { reply: RoomReply; onStop: (
         {reply.text && <CopyMessage text={reply.text} className={styles.replyCopy} />}
       </> : <>
         <span className={styles.separator} aria-hidden="true">·</span>
-        <span className={styles.replyStatus}>Replying…</span>
+        <span className={styles.replyStatus}><span className={running ? styles.shimmer : undefined}>Replying…</span></span>
         <button type="button" className={styles.replyStop} aria-label={`Stop ${providerName[reply.provider]}`} disabled={disabled} onClick={onStop}><Square size={10} />Stop</button>
       </>}
     </header>
@@ -152,7 +152,8 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
         {room && !items.length && <div className={styles.empty}><MessagesSquare size={28} /><h2>Start a conversation</h2>
           <p>{room.config.lead ? <>{providerName[room.config.lead]} is the lead. Mention <code>@all</code> to ask everyone.</> : 'Enable a provider in Settings to send a message.'}</p></div>}
         {items.map((it) => {
-          if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow reply={it} onStop={() => stop.mutate(it.provider as RoomProvider)} disabled={!connected || stop.isPending} /></div>
+          if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow reply={it} running={room?.members[it.provider]?.status === 'running'}
+            onStop={() => stop.mutate(it.provider as RoomProvider)} disabled={!connected || stop.isPending} /></div>
           if (it.kind === 'task.started' || it.kind === 'task.completed') {
             const seq = it.kind === 'task.started' ? it.seq : it.payload.startedSeq
             if (it.kind === 'task.completed' && starts.has(seq)) return null
@@ -173,7 +174,7 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
       {stop.error && <div className={styles.error}>{stop.error.message}</div>}
       {configure.error && <div role="alert" className={styles.error}>{configure.error.message}</div>}
       {settings.error && <div role="alert" className={styles.error}>{settings.error.message}</div>}
-      <RoomComposer config={room.config} available={available} deepseek={settings.data?.deepseek} configuring={configure.isPending}
+      <RoomComposer config={room.config} available={available} members={room.members} deepseek={settings.data?.deepseek} configuring={configure.isPending}
         onToggle={(p) => configure.mutate({ enabled: room.config.enabled.includes(p) ? room.config.enabled.filter((m) => m !== p) : [...room.config.enabled, p] })}
         connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
         onSent={() => { pinned.current = true; if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }} />

@@ -12,13 +12,15 @@
   color: var(--ok);
 }
 /* 扫光：文字上叠一道亮带从左往右扫 */
-.shimmer {
-  background: linear-gradient(90deg, var(--text-3) 0%, var(--text-3) 35%, var(--text) 50%, var(--text-3) 65%, var(--text-3) 100%);
-  background-size: 200% 100%;
-  background-clip: text;
-  -webkit-background-clip: text;
-  color: transparent;
-  animation: sweep 3s linear infinite;
+@media (prefers-reduced-motion: no-preference) {
+  .shimmer {
+    background-image: linear-gradient(90deg, currentColor 35%, var(--text) 50%, currentColor 65%);
+    background-size: 200% 100%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: sweep 3s linear infinite;
+  }
 }
 @keyframes sweep {
   from {
@@ -26,12 +28,6 @@
   }
   to {
     background-position: -200% 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .shimmer {
-    animation: none;
-    color: var(--text-3);
   }
 }
 .copy {

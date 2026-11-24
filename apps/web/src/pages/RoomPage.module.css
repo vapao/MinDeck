@@ -29,6 +29,8 @@
 .separator { margin-inline: var(--separator-gap); }
 .replyStatus { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; white-space: nowrap; color: var(--text-3); }
 .replyStatus::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--running); }
+.shimmer { composes: shimmer from '../components/TurnRow.module.css'; }
+.replyStatus .shimmer, .status .shimmer { color: var(--text-2); }
 .replyCopy {
   display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 0; border: 0; background: none;
   font: inherit; color: var(--text-3); cursor: pointer; flex-shrink: 0; opacity: 0; transition: opacity 120ms ease;
