@@ -4,7 +4,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { MessagesSquare, Square } from 'lucide-react'
 import { roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type Session } from '@mindeck/shared'
 import { api } from '../api'
-import { providerName } from '../format'
+import { formatModel, formatTime, providerName } from '../format'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { AssistantMessage, CopyMessage } from '../components/AssistantMessage'
 import { QuestionCard } from '../components/QuestionCard'
@@ -22,16 +22,28 @@ import { roomBusy, useRoomStream, type RoomReply } from '../session/useRoomStrea
 import { useMediaQuery } from '../session/useMediaQuery'
 import styles from './RoomPage.module.css'
 
-function RoomReplyCard({ reply, onStop, disabled }: { reply: RoomReply; onStop: () => void; disabled: boolean }) {
+function replyModelLabel(provider: RoomReply['provider'], model: string | null) {
+  const label = formatModel(provider, model)
+  if (!label) return ''
+  const prefix = providerName[provider] + ' '
+  return label.startsWith(prefix) ? label.slice(prefix.length) : label
+}
+
+function RoomReplyRow({ reply, onStop, disabled }: { reply: RoomReply; onStop: () => void; disabled: boolean }) {
+  const model = replyModelLabel(reply.provider, reply.model)
   return <article className={styles.reply}>
-    <header className={styles.cardHead}>
-      <code className={styles.identity}>{reply.provider}{reply.model && <span> · {reply.model}</span>}</code>
-      <span className={styles.grow} />
+    <header className={styles.replyMeta}>
+      <span className={styles.replySender}>{providerName[reply.provider]}</span>
+      {model && <span className={styles.replyModel}><span className={styles.separator} aria-hidden="true">·</span>{model}</span>}
       {reply.done ? <>
-        {reply.durationMs != null && <code className={styles.elapsed}>{formatElapsed(Math.round(reply.durationMs / 1000))}</code>}
-        <CopyMessage text={reply.text} className={styles.copy} />
-      </> : <><span className={styles.status} data-status="running">Replying</span>
-        <button className={styles.control} aria-label={`Stop ${providerName[reply.provider]}`} disabled={disabled} onClick={onStop}><Square size={12} />Stop</button></>}
+        {reply.createdAt && <span className={styles.replyTime}><span className={styles.separator} aria-hidden="true">·</span>{formatTime(reply.createdAt)}</span>}
+        {reply.durationMs != null && reply.durationMs > 0 && <span className={styles.replyDuration}><span className={styles.separator} aria-hidden="true">·</span>{formatElapsed(Math.round(reply.durationMs / 1000))}</span>}
+        {reply.text && <CopyMessage text={reply.text} className={styles.replyCopy} />}
+      </> : <>
+        <span className={styles.separator} aria-hidden="true">·</span>
+        <span className={styles.replyStatus}>Replying…</span>
+        <button type="button" className={styles.replyStop} aria-label={`Stop ${providerName[reply.provider]}`} disabled={disabled} onClick={onStop}><Square size={10} />Stop</button>
+      </>}
     </header>
     {reply.text && <AssistantMessage sessionId={reply.sessionId} draftKey="room" streaming={!reply.done} text={reply.text} />}
   </article>
@@ -140,14 +152,14 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
         {room && !items.length && <div className={styles.empty}><MessagesSquare size={28} /><h2>Start a conversation</h2>
           <p>{providerName[room.config.lead]} is the lead. Mention <code>@{available.find((p) => p !== room.config.lead)}</code> for a second opinion or <code>@all</code> to ask everyone.</p></div>}
         {items.map((it) => {
-          if (it.kind === 'reply') return <div key={it.key} data-row={it.key}><RoomReplyCard reply={it} onStop={() => stop.mutate(it.provider as RoomProvider)} disabled={!connected || stop.isPending} /></div>
+          if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow reply={it} onStop={() => stop.mutate(it.provider as RoomProvider)} disabled={!connected || stop.isPending} /></div>
           if (it.kind === 'task.started' || it.kind === 'task.completed') {
             const seq = it.kind === 'task.started' ? it.seq : it.payload.startedSeq
             if (it.kind === 'task.completed' && starts.has(seq)) return null
-            return <div key={'task-' + seq} data-row={'task-' + seq}><RoomTaskCard start={starts.get(seq)} end={ends.get(seq)} worker={room?.tasks.find((s) => s.id === it.sessionId)}
+            return <div key={'task-' + seq} data-row={'task-' + seq} className={styles.row}><RoomTaskCard start={starts.get(seq)} end={ends.get(seq)} worker={room?.tasks.find((s) => s.id === it.sessionId)}
               pending={!!room?.pendingRequests.some((r) => r.sessionId === it.sessionId)} /></div>
           }
-          return <div key={it.seq} data-row={it.seq}>{it.kind === 'user' ?
+          return <div key={it.seq} data-row={it.seq} className={styles.row}>{it.kind === 'user' ?
             <UserMessage room {...it.payload} at={it.createdAt} source={{ kind: 'user' }} /> : <ErrorCard message={[it.provider, it.payload.message].filter(Boolean).join(' · ')} />}</div>
         })}
       </div>

@@ -7,7 +7,7 @@ import type { StreamState } from './useSessionStream'
 export const roomBusy = (s?: Session) => s?.status === 'running' || s?.status === 'waiting_user'
 export type RoomReply = {
   kind: 'reply'; key: string; provider: Session['provider']; model: string | null; sessionId: string
-  messageId?: string; text: string; done: boolean; durationMs?: number | null
+  messageId?: string; text: string; done: boolean; durationMs?: number | null; createdAt?: string
 }
 type Item = RoomReply | Exclude<RoomEntry, { kind: 'assistant' }>
 type State = {
@@ -21,7 +21,7 @@ const initial: State = { items: [], first: 0, last: 0, hasMore: false, connectio
 function item(entry: RoomEntry): Item {
   if (entry.kind !== 'assistant') return entry
   return { kind: 'reply', key: 'entry-' + entry.seq, provider: entry.provider!, sessionId: entry.sessionId!,
-    model: entry.model, ...entry.payload, done: true }
+    model: entry.model, createdAt: entry.createdAt, ...entry.payload, done: true }
 }
 
 function mergeReply(items: Item[], next: RoomReply) {

@@ -222,12 +222,12 @@ sequenceDiagram
    - 右侧：R1 显示 `Lead: Codex` 标识（R2 变为切换下拉 + R3 桌面端 `Tasks` 抽屉开关）。
 3. **消息流（居中 880px 列）**：
    - 用户消息沿用靠右 `UserMessage` 气泡，`@claude` 等模型点名芯片使用高亮标签样式；
-   - 助手回复使用 `RoomReplyCard`：顶部单行等宽身份栏（`ProviderChip` 如 `claude · opus-5.5`，不上品牌彩色 + 右侧流式状态 / `Stop` / 完成后的耗时与 `Copy`），正文复用 `AssistantMessage`；
+   - 助手回复采用无边框纯聊天流（不套卡片外框），与 `UserMessage` 对称在正文上方展示轻量单行署名栏（Provider 名 · 模型简称 · 时间 / 耗时 + `Copy`，流式回复中显示蓝点 `Replying…` 与无边框 `Stop`），正文复用 `AssistantMessage`；
    - 任务卡片 `RoomTaskCard`：`--surface` 底、`--border-2` 边（待审批 `--accent`、出错 `--danger-border`），展示 `Scout` / `Execute`、项目别名、`ProviderChip`、状态点、目标与完成摘要，以及 `Changes (N)` / `Open session` 操作；
    - 同一轮多模型并发回复按顺序纵向排列（各自流式增长，已完成的先落款，不跳位）。
 4. **底部输入区**：
    - 待处理审批/提问区（仅在后台任务 `waiting_user` 时固定浮现，内嵌原 `ApprovalCard` / `QuestionCard`）；
-   - 成员出场芯片栏（展示可用 Provider 开关、Lead 星标与实时额度百分比，`@` 输入支持键盘补全模型名）；
+   - 成员出场栏（单行轻量无边框开关，选中用 `--accent-bg-2` / `--accent` 浅底高亮，展示 Lead 星标与实时额度百分比，`@` 输入支持键盘补全模型名）；
    - 多行输入框、附件上传与发送/停止按钮，发送锁与失败保留草稿行为与普通会话一致。
 
 ---

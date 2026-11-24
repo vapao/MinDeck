@@ -127,7 +127,9 @@ export function RoomComposer({ config, available, deepseek, configuring, onToggl
       const unavailable = !available.includes(p)
       return <button key={p} type="button" aria-pressed={enabled.includes(p)} disabled={unavailable || !connected || configuring || sending} onClick={() => onToggle(p)}
         title={unavailable ? 'Configure DeepSeek API key in Settings' : `Toggle ${providerName[p]} for future messages${meter ? ' · ' + meter.rateLimitType : ''}`}>
-        {p === config.lead && <Star size={12} />} {providerName[p]} {p !== 'deepseek' && <code data-danger={danger || undefined}>· {meter ? Math.round(meter.utilization * 100) + '%' : '—'}</code>}
+        {p === config.lead && <Star size={11} className={styles.leadStar} />}
+        <span>{providerName[p]}</span>
+        {p !== 'deepseek' && <code data-danger={danger || undefined}>{meter ? Math.round(meter.utilization * 100) + '%' : '—'}</code>}
       </button>
     })}</div>
     {files.length > 0 && <div className={composer.chips}>{files.map((f) => <div key={f.key} className={composer.chip} data-status={f.error ? 'error' : undefined}>
@@ -141,7 +143,7 @@ export function RoomComposer({ config, available, deepseek, configuring, onToggl
       <div className={composer.box} data-dragging={dragging || undefined}
         onDragOver={(e) => { e.preventDefault(); setDragging(e.dataTransfer.types.includes('Files')) }}
         onDragLeave={() => setDragging(false)} onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files) }}>
-        <textarea ref={input} className={composer.input} rows={2} value={text} readOnly={sending} placeholder="Message Room or @mention a member…" aria-label="Message Room"
+        <textarea ref={input} className={composer.input} rows={1} value={text} readOnly={sending} placeholder="Message Room or @mention…" aria-label="Message Room"
           aria-controls={options.length ? 'room-mentions' : undefined} aria-activedescendant={options.length ? 'mention-' + options[index] : undefined}
           onChange={(e) => { setText(e.target.value); syncMention(e.target) }} onKeyDown={keyDown} onBlur={() => setMention(null)}
           onClick={(e) => syncMention(e.currentTarget)} onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) syncMention(e.currentTarget) }}
