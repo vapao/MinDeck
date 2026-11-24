@@ -58,7 +58,9 @@ function TodoDialog({ init }: { init: Init }) {
   const sessionId = todo ? todo.sessionId : (init.sessionId ?? null)
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
   const queryClient = useQueryClient()
-  const draft = useMutation({
+  const draftRequested = useRef(false)
+  const { draftFrom } = init
+  const { mutate: requestDraft, isPending: drafting, error: draftError } = useMutation({
     mutationFn: api.todoDraft,
     onSuccess: (d) => {
       setTitle((t) => t || d.title)
@@ -66,8 +68,10 @@ function TodoDialog({ init }: { init: Init }) {
     },
   })
   useEffect(() => {
-    if (init.draftFrom) draft.mutate(init.draftFrom)
-  }, [])
+    if (!draftFrom || draftRequested.current) return
+    draftRequested.current = true
+    requestDraft(draftFrom)
+  }, [draftFrom, requestDraft])
   const done = () => {
     queryClient.invalidateQueries({ queryKey: ['todos'] })
     queryClient.invalidateQueries({ queryKey: ['inbox'] })
@@ -101,11 +105,11 @@ function TodoDialog({ init }: { init: Init }) {
           </button>
         </div>
         <div className={form.body}>
-          {draft.isPending && <div className={styles.hint}>Drafting from the conversation…</div>}
-          {draft.error && <div className={styles.hint}>Couldn't draft it: {draft.error.message}</div>}
+          {drafting && <div className={styles.hint}>Drafting from the conversation…</div>}
+          {draftError && <div className={styles.hint}>Couldn't draft it: {draftError.message}</div>}
           <label className={form.field}>
             <span>Title</span>
-            <input className={manage.input} value={title} autoFocus={!init.draftFrom} placeholder="What needs doing" onChange={(e) => setTitle(e.target.value)} />
+            <input className={manage.input} value={title} autoFocus={!draftFrom} placeholder="What needs doing" onChange={(e) => setTitle(e.target.value)} />
           </label>
           <label className={form.field}>
             <span>Note</span>
@@ -145,7 +149,7 @@ function TodoDialog({ init }: { init: Init }) {
           <button type="button" className={modal.secondary} onClick={() => el.current!.close()}>
             Cancel
           </button>
-          <button type="button" className={modal.primary} disabled={!title.trim() || save.isPending || draft.isPending} onClick={() => save.mutate()}>
+          <button type="button" className={modal.primary} disabled={!title.trim() || save.isPending || drafting} onClick={() => save.mutate()}>
             {todo ? 'Save' : 'Add'}
           </button>
         </div>

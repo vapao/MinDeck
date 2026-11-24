@@ -42,7 +42,7 @@ export default function App() {
   const inbox = useInbox(desktop || topLevel || !!sessionId)
   useMarkSeen(sessions.data, sessionId)
   const screenLock = useScreenLock()
-  const notifications = useNotifications(screenLock.locked, pathname, roomId, sessionId)
+  const notifications = useNotifications(screenLock.locked)
 
   const rooms = useQuery({ queryKey: ['rooms'], queryFn: api.listRooms, refetchInterval: 10_000 })
   const pending = inboxCount(inbox.data)

@@ -132,7 +132,7 @@ function formatJson(text: string): string | null {
     throw error
   }
   // 只改字符串之外的空白，保留大整数精度、键顺序与原始转义。
-  const tokens = text.match(/"(?:[^"\\]|\\.)*"|[^\s{}\[\],:]+|[{}\[\],:]/g)!
+  const tokens = text.match(/"(?:[^"\\]|\\.)*"|[^\s{}[\],:]+|[{}[\],:]/g)!
   let depth = 0
   return tokens.map((token, index) => {
     if (token === '{' || token === '[') {

@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { Notice, ServerMessage } from '@mindeck/shared'
-import { navigate } from '../router'
+import { navigate, roomIdFromPath } from '../router'
 
 export const notificationsSupported = 'Notification' in window
 
 const isForeground = () => document.visibilityState === 'visible' && document.hasFocus()
+
+function atTarget(notice: Notice, pathname: string) {
+  return pathname === notice.path || (notice.roomId
+    ? notice.roomId === roomIdFromPath(pathname)
+    : !!notice.sessionId && pathname === `/s/${notice.sessionId}`)
+}
 
 /** 通知权限；requestPermission 必须由用户手势触发，所以由按钮调用 */
 export function useNotificationPermission() {
@@ -46,23 +52,16 @@ export function useScreenLock() {
 }
 
 /** 单独一条 WS 告诉 Hub 这个页面的在线状态，变了就报；连接断开（含合盖后被 Hub 心跳断开）即算离开，见 push.ts */
-export function useNotifications(locked: boolean, pathname: string, activeRoomId?: string, activeSessionId?: string) {
+export function useNotifications(locked: boolean) {
   const queryClient = useQueryClient()
   const [notices, setNotices] = useState<Notice[]>([])
   const dismiss = useCallback((key: string) => setNotices((items) => items.filter((item) => item.key !== key)), [])
-  const atTarget = (notice: Notice) => pathname === notice.path || (notice.roomId
-    ? notice.roomId === activeRoomId
-    : !!notice.sessionId && notice.sessionId === activeSessionId)
-  const dismissActive = useEffectEvent(() => {
-    if (isForeground()) setNotices((items) => items.some(atTarget) ? items.filter((item) => !atTarget(item)) : items)
-  })
-  useEffect(() => { dismissActive() }, [pathname])
 
   const receive = useEffectEvent((notice: Notice) => {
     // 点击提醒时即可打开新条目，不必等 Inbox 下一次刷新。
     if (notice.path.startsWith('/inbox/')) void queryClient.invalidateQueries({ queryKey: ['inbox', false] })
     if (isForeground()) {
-      if (!atTarget(notice)) setNotices((items) => [...items.filter((item) => item.key !== notice.key), notice])
+      if (!atTarget(notice, location.pathname)) setNotices((items) => [...items.filter((item) => item.key !== notice.key), notice])
       return
     }
     dismiss(notice.key)
@@ -107,12 +106,21 @@ export function useNotifications(locked: boolean, pathname: string, activeRoomId
         if (!stopped) retryTimer = setTimeout(connect, Math.min(30_000, 1000 * 2 ** attempts++))
       }
     }
+    const dismissActive = () => {
+      if (!isForeground()) return
+      const pathname = location.pathname
+      setNotices((items) => {
+        const remaining = items.filter((item) => !atTarget(item, pathname))
+        return remaining.length === items.length ? items : remaining
+      })
+    }
     const changed = () => {
       connect()
       report.current()
       dismissActive()
       if (isForeground()) for (const n of shown.current) n.close()
     }
+    window.addEventListener('popstate', dismissActive)
     window.addEventListener('focus', changed)
     window.addEventListener('blur', changed)
     window.addEventListener('online', changed)
@@ -120,6 +128,7 @@ export function useNotifications(locked: boolean, pathname: string, activeRoomId
     connect()
     return () => {
       stopped = true
+      window.removeEventListener('popstate', dismissActive)
       window.removeEventListener('focus', changed)
       window.removeEventListener('blur', changed)
       window.removeEventListener('online', changed)
