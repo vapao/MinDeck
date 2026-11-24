@@ -69,7 +69,11 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
   const boundWorkspace = () => roomId === globalRoomId ? null : store.getWorkspace(roomId) ?? null;
   function state(): RoomState {
     const cursors = store.roomMembers(roomId);
-    const members = Object.fromEntries(cursors.map((m) => [m.provider, hub.getSession(m.sessionId)]));
+    const members = Object.fromEntries(cursors.map((m) => {
+      const session = hub.getSession(m.sessionId);
+      const turnStartedAt = busy(session) ? store.latestEvent(session.id, 'turn.started')?.createdAt : undefined;
+      return [m.provider, { ...session, turnStartedAt }];
+    }));
     const workers = [...tasks.keys()].map((id) => store.getSession(id)).filter((s): s is Session => !!s);
     const pendingRequests = [...cursors.map((m) => m.sessionId), ...tasks.keys()].flatMap(store.pendingBySession);
     const available = availableMembers();

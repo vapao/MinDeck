@@ -9,6 +9,8 @@ import { useDiscardChange } from './ChangesPanel'
 import { showDiff } from './FilePreview'
 import { ContentDialog } from './Dialog'
 import { AssistantMessage } from './AssistantMessage'
+import { LiveElapsed } from './TurnRow'
+import { formatElapsed } from './useElapsed'
 import { roomBusy } from '../session/useRoomStream'
 import styles from '../pages/RoomPage.module.css'
 
@@ -28,6 +30,7 @@ export function RoomTaskCard({ draftKey, start, end, worker, pending, sidebar = 
   const discard = useDiscardChange(target, files, roomBusy(worker))
   const status = end?.payload.outcome ?? (pending || worker?.status === 'waiting_user' ? 'waiting' : 'running')
   const label = { completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted', waiting: 'Waiting for you', running: 'Running' }[status]
+  const durationMs = start && end ? Date.parse(end.createdAt) - Date.parse(start.createdAt) : 0
   const title = start?.payload.title
   const goal = start?.payload.goal
   const summary = end?.payload.summary
@@ -38,7 +41,12 @@ export function RoomTaskCard({ draftKey, start, end, worker, pending, sidebar = 
       {scout ? <Search size={14} /> : <Terminal size={14} />}
       <strong>{scout ? 'Scout' : 'Execute'}</strong><span className={styles.alias}>{entry.payload.alias}</span>
       <code className={styles.identity}>{entry.provider}</code>
-      <span className={styles.status} data-status={status}><span className={status === 'running' ? styles.shimmer : undefined}>{label}</span></span>
+      <span className={styles.status} data-status={status}>
+        <span className={status === 'running' ? styles.shimmer : undefined}>
+          {label}{status === 'running' && start && <LiveElapsed since={start.createdAt} />}
+          {durationMs > 0 && <><span className={styles.separator} aria-hidden="true">·</span>{formatElapsed(Math.round(durationMs / 1000))}</>}
+        </span>
+      </span>
     </header>
     <div className={styles.taskBody}>
       {title && <strong>{title}</strong>}

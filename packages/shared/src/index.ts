@@ -595,7 +595,7 @@ export type RoomState = {
   workspace: Workspace | null;
   available: RoomProvider[];
   config: RoomConfig;
-  members: Partial<Record<RoomProvider, Session>>;
+  members: Partial<Record<RoomProvider, Session & { turnStartedAt?: string }>>;
   tasks: Session[];
   pendingRequests: PendingRequest[];
 };

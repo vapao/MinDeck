@@ -5,12 +5,16 @@ import { CopyMessage } from './AssistantMessage'
 import { formatElapsed, useElapsed } from './useElapsed'
 import styles from './TurnRow.module.css'
 
+export function LiveElapsed({ since }: { since: string }) {
+  const sec = useElapsed(since, true)
+  return <><span className={styles.separator} aria-hidden="true">·</span>{formatElapsed(sec)}</>
+}
+
 /** 一轮进行中：贴在消息流底部的扫光计时 */
 export function WorkingRow({ since }: { since: string }) {
-  const sec = useElapsed(since, true)
   return (
     <div className={styles.row}>
-      <span className={styles.shimmer}>Working<span className={styles.separator} aria-hidden="true">·</span>{formatElapsed(sec)}</span>
+      <span className={styles.shimmer}>Working<LiveElapsed since={since} /></span>
     </div>
   )
 }

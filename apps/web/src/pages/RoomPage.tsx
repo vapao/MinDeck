@@ -2,7 +2,7 @@ import { useChatViewport } from '../session/useChatViewport'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { MessagesSquare, PanelRight, Square } from 'lucide-react'
-import { globalRoomId, roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
+import { globalRoomId, roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
 import { api } from '../api'
 import { navigate } from '../router'
 import { formatModel, formatTime, providerName } from '../format'
@@ -18,6 +18,7 @@ import { ProjectSidebar, TasksTab, useSidebarToggle } from '../components/Projec
 import { RoomTasksPanel } from '../components/RoomTasksPanel'
 import panelStyles from '../components/ChangesPanel.module.css'
 import { RoomTaskCard } from '../components/RoomTaskCard'
+import { LiveElapsed } from '../components/TurnRow'
 import { RoomComposer } from '../components/RoomComposer'
 import { Select } from '../components/Select'
 import { NavigationTitle } from '../components/MobileNavigation'
@@ -34,8 +35,9 @@ function replyModelLabel(provider: RoomReply['provider'], model: string | null) 
   return label.startsWith(prefix) ? label.slice(prefix.length) : label
 }
 
-function RoomReplyRow({ reply, draftKey, running, onStop, disabled }: { reply: RoomReply; draftKey: string; running: boolean; onStop: () => void; disabled: boolean }) {
+function RoomReplyRow({ reply, draftKey, member, onStop, disabled }: { reply: RoomReply; draftKey: string; member: RoomState['members'][RoomProvider]; onStop: () => void; disabled: boolean }) {
   const model = replyModelLabel(reply.provider, reply.model)
+  const running = member?.status === 'running'
   return <article className={styles.reply}>
     <header className={styles.replyMeta}>
       <span className={styles.replySender}>{providerName[reply.provider]}</span>
@@ -46,7 +48,9 @@ function RoomReplyRow({ reply, draftKey, running, onStop, disabled }: { reply: R
         {reply.text && <CopyMessage text={reply.text} className={styles.replyCopy} />}
       </> : <>
         <span className={styles.separator} aria-hidden="true">·</span>
-        <span className={styles.replyStatus}><span className={running ? styles.shimmer : undefined}>Replying…</span></span>
+        <span className={styles.replyStatus} data-running={running || undefined}>
+          <span className={running ? styles.shimmer : undefined}>Replying…{member?.turnStartedAt && <LiveElapsed since={member.turnStartedAt} />}</span>
+        </span>
         <button type="button" className={styles.replyStop} aria-label={`Stop ${providerName[reply.provider]}`} disabled={disabled} onClick={onStop}><Square size={10} />Stop</button>
       </>}
     </header>
@@ -174,7 +178,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
         {room && !items.length && <div className={styles.empty}><MessagesSquare size={28} /><h2>Start a conversation in {roomName} Room</h2>
           <p>{room.config.lead ? <>{providerName[room.config.lead]} is the lead. Mention <code>@all</code> to ask everyone.</> : 'Enable a provider in Settings to send a message.'}</p></div>}
         {items.map((it) => {
-          if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow reply={it} draftKey={draftKey} running={room?.members[it.provider]?.status === 'running'}
+          if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow reply={it} draftKey={draftKey} member={room?.members[it.provider]}
             onStop={() => stop.mutate(it.provider as RoomProvider)} disabled={!connected || stop.isPending} /></div>
           if (it.kind === 'task.started' || it.kind === 'task.completed') {
             const seq = it.kind === 'task.started' ? it.seq : it.payload.startedSeq

@@ -68,6 +68,16 @@
 .status[data-status='waiting']::before { background: var(--accent); }
 .status[data-status='failed']::before, .status[data-status='interrupted']::before { background: var(--danger); }
 .status[data-status='completed']::before { background: var(--ok); }
+.replyStatus, .replyDuration, .status { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: no-preference) {
+  .replyStatus[data-running]::before, .status[data-status='running']::before {
+    animation: breathe 1.8s ease-in-out infinite;
+  }
+}
+@keyframes breathe {
+  0%, 100% { opacity: .75; box-shadow: 0 0 0 0 transparent; }
+  50% { opacity: 1; box-shadow: 0 0 3px 2px var(--running-border); }
+}
 .taskBody { margin-block: 8px; white-space: normal; }
 .taskBody > p { margin: 4px 0; white-space: pre-wrap; }
 .taskBody > strong { color: var(--text-strong); font-weight: 500; }
