@@ -39,10 +39,10 @@
 .taskBody { margin-block: 8px; white-space: normal; }
 .taskBody > p { margin: 4px 0; white-space: pre-wrap; }
 .taskBody > strong { color: var(--text-strong); font-weight: 500; }
-.actions, .members { display: flex; align-items: center; gap: 6px; }
-.members { flex-wrap: wrap; }
-.members button { white-space: nowrap; }
-.actions button, .members button { padding: 3px 9px; }
+.goalPreview { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.failurePreview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--danger); }
+.actions, .members { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.actions button, .members button { padding: 3px 9px; white-space: nowrap; }
 .changedFiles { padding: 8px; max-height: 60dvh; overflow: auto; }
 .changedFiles button { width: 100%; justify-content: space-between; text-align: left; border-color: transparent; overflow-wrap: anywhere; }
 .footer { flex: none; padding: 8px 0 16px; border-top: 1px solid var(--border); background: var(--bg); }

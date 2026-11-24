@@ -18,6 +18,7 @@ export function RoomTaskCard({ start, end, worker, pending }: Props) {
   const id = entry.sessionId!
   const scout = entry.payload.mode === 'scout'
   const [open, setOpen] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const changes = useQuery({ queryKey: ['changes', id], queryFn: () => api.listChanges(id), refetchInterval: roomBusy(worker) ? 10_000 : false })
   const { refetch } = changes
   useEffect(() => { if (end) void refetch() }, [end, refetch])
@@ -26,6 +27,10 @@ export function RoomTaskCard({ start, end, worker, pending }: Props) {
   const status = end?.payload.outcome ?? (pending || worker?.status === 'waiting_user' ? 'waiting' : 'running')
   const label = { completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted', waiting: 'Waiting for you', running: 'Running' }[status]
   const title = start?.payload.title
+  const goal = start?.payload.goal
+  const summary = end?.payload.summary
+  const detailGoal = goal !== title ? goal : undefined
+  const reason = status === 'failed' || status === 'interrupted' ? summary?.trim().split('\n', 1)[0] : undefined
   return <article className={styles.task} data-status={status}>
     <header className={styles.cardHead}>
       {scout ? <Search size={14} /> : <Terminal size={14} />}
@@ -35,10 +40,15 @@ export function RoomTaskCard({ start, end, worker, pending }: Props) {
     </header>
     <div className={styles.taskBody}>
       {title && <strong>{title}</strong>}
-      {start && start.payload.goal !== title && <p>{start.payload.goal}</p>}
-      {end?.payload.summary && <AssistantMessage sessionId={id} draftKey="room" text={end.payload.summary} streaming={false} />}
+      {!title && !expanded && goal && <strong className={styles.goalPreview}>{goal}</strong>}
+      {!expanded && reason && <p className={styles.failurePreview}>{reason}</p>}
+      {expanded && detailGoal && <p>{detailGoal}</p>}
+      {expanded && summary && <AssistantMessage sessionId={id} draftKey="room" text={summary} streaming={false} />}
     </div>
     <div className={styles.actions}>
+      {(summary || detailGoal) && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {summary ? (expanded ? 'Hide report' : 'Report') : (expanded ? 'Hide details' : 'Details')}
+      </button>}
       <button onClick={() => setOpen(true)}><FileDiff size={14} />Changes ({changes.data ? files.length : '…'})</button>
       <button onClick={() => navigate('/s/' + id)}>Open session <ArrowUpRight size={14} /></button>
     </div>

@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { maxAttachmentsPerMessage, roomProviders, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type RoomProvider, type RoomServerMessage, type RoomState, type Session } from '@mindeck/shared';
+import { maxAttachmentsPerMessage, roomProviders, type EventPayloads, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type RoomProvider, type RoomServerMessage, type RoomState, type Session } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import { sharedMemoryList } from './steward';
 import type { Store } from './store/db';
@@ -15,7 +15,7 @@ const noRepeat = '以自己的身份独立发言。已有其他模型发言时�
 function role(provider: RoomProvider, kind: 'lead' | 'advisor') {
   const name = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', deepseek: 'DeepSeek' }[provider];
   return `你是 MinDeck Room 的 ${name} ` + (kind === 'lead'
-    ? '主力。具体项目的调查与修改都通过 room_dispatch 派到已注册项目。收到任务结果时核对用户要求和已有证据，向群聊简明汇报。'
+    ? '主力。具体项目的调查与修改都通过 room_dispatch 派到已注册项目。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
     : '参谋。根据群聊、附件与探路摘要讨论方案。');
 }
 
@@ -157,17 +157,20 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     finish(start, session, outcome, end?.type === 'error' || end?.type === 'turn.failed' ? end.payload.message : reply);
   }
 
+  function publishReply(s: Session, message: EventPayloads['message.completed'], stats?: EventPayloads['turn.completed']) {
+    if (store.hasRoomReply(s.id, message.messageId)) return;
+    publish(store.appendRoomEntry('assistant', { ...message, durationMs: stats?.durationMs ?? null, costUsd: stats?.costUsd ?? null }, s, actualModel(s)));
+  }
+
   function publishReplies(s: Session) {
-    // message.completed 已在 Hub 落库。进程在轮末发布前退出时，可从同一段事件幂等补齐。
+    // message.completed 已在 Hub 落库。Room 漏收实时事件时，从同一轮幂等补齐。
     const from = store.latestEvent(s.id, 'turn.started')?.seq;
     if (from === undefined) return;
     const events = store.eventsAfter(s.id, from);
     const replies = events.filter((e) => e.type === 'message.completed');
     const end = events.findLast((e) => e.type === 'turn.completed');
     for (const reply of replies) {
-      if (store.hasRoomReply(s.id, reply.payload.messageId)) continue;
-      const stats = reply === replies.at(-1) ? end?.payload : undefined;
-      publish(store.appendRoomEntry('assistant', { ...reply.payload, durationMs: stats?.durationMs ?? null, costUsd: stats?.costUsd ?? null }, s, actualModel(s)));
+      publishReply(s, reply.payload, reply === replies.at(-1) ? end?.payload : undefined);
     }
   }
 
@@ -180,6 +183,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         return;
       }
       const e = msg.event;
+      if (member && e.type === 'message.completed') publishReply(s, e.payload);
       if (member && (e.type === 'turn.completed' || e.type === 'turn.failed' || e.type === 'error')) {
         publishReplies(s);
         if (e.type !== 'turn.completed') errorEntry(s, e.payload.message);

@@ -121,7 +121,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   });
 
   if (caller?.roomKind === 'lead' && room) tool('room_dispatch', {
-    description: 'Delegate a Room task to a registered workspace. Scout investigates read-only with the selected provider (default Codex). Execute uses the selected provider and its Settings defaults. The result returns to Room automatically.',
+    description: 'Delegate a Room task to a registered workspace. Scout investigates read-only with the selected provider (default Codex). Execute uses the selected provider and its Settings defaults. After dispatch succeeds, end your current turn immediately. The result will return to Room and wake the lead automatically. Do not wait or poll with get_session or search_room_history.',
     inputSchema: { mode: z.enum(['scout', 'execute']), workspace: z.string(), goal: z.string().trim().min(1), title: z.string().optional(), provider: z.enum(providerIds).optional() },
   }, (args) => json(room.dispatch(callerId, args)));
 

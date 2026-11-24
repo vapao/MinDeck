@@ -65,6 +65,26 @@ function fixture(t: TestContext) {
   return { store, hub, room, live, reply, project, root, attachments, steward, connect };
 }
 
+test('a completed Room message is published before dispatch and is not duplicated at turn end or recovery', async (t) => {
+  const { room, live, project } = fixture(t);
+  await room.send({ text: 'Investigate' });
+  const lead = room.state().members.codex!;
+  const { onEvent } = live.get(lead.id)!.options;
+  const published: number[] = [];
+  const stop = room.subscribe(0, (msg) => {
+    if (msg.type === 'room.entry' && msg.entry.kind === 'assistant') published.push(msg.entry.seq);
+  });
+  onEvent({ type: 'message.completed', payload: { messageId: 'intro', text: 'I will check.' } });
+  const { startedSeq } = room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'Inspect the changes' });
+  assert.equal(published.length, 1);
+  assert.ok(published[0] < startedSeq);
+  onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 25, costUsd: 0 } });
+  room.recover();
+  assert.deepEqual(room.page().entries.filter((e) => e.kind === 'assistant').map((e) => e.seq), published);
+  assert.equal(published.length, 1);
+  stop();
+});
+
 test('advisor receives new task result after speaking during the scout, including on replay and across pages', async (t) => {
   const { room, hub, live, project, reply, store, attachments } = fixture(t);
   const file = attachments.save('room', 'capture.png', 'image/png', Buffer.from('capture'));
