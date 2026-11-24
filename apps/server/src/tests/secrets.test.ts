@@ -19,10 +19,12 @@ test('a submitted secret value is stored only in the secrets table', () => {
   const value = 'sk-test-7f3a9c1e';
   try {
     store.createWorkspace({ id: 'workspace', path: dir, alias: 'test', createdAt: new Date().toISOString() });
-    // 没配 Key 的 DeepSeek 会话：存完密钥后唤醒会话时失败，测试不会真拉起 Provider
+    // 在会话创建后移除 Key，使密钥落盘后的唤醒失败。
+    store.setDeepseekApiKey('test');
     const session = hub.createSession('deepseek', dir);
+    store.setDeepseekApiKey('');
     const request = hub.fileSecretRequest(session.id, { name: 'API_TOKEN', description: 'test', shared: false });
-    assert.throws(() => hub.resolvePending(request.id, { kind: 'question', answers: {}, response: value }), /DeepSeek API Key/);
+    assert.throws(() => hub.resolvePending(request.id, { kind: 'question', answers: {}, response: value }), /DeepSeek API key/i);
 
     const secret = store.listSecrets().find((s) => s.name === 'API_TOKEN');
     assert.equal(secret?.workspaceId, 'workspace');

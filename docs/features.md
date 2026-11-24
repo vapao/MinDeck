@@ -113,7 +113,7 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 
 - 空闲、已连接的空会话有三张起手卡：Clarify an idea、Coordinate a task、Simplify project。Clarify 在输入框上方显示可取消的模式标签，支持附件。已有对话也可就地澄清，直接发送即可沿用当前话题。Simplify 在空会话就地梳理整个项目，可用 Focus 限定目录或里程碑。
 - Workflows 菜单按当前会话与独立子会话分组。Review plan 审视当前方案；Review changes 审核未提交改动及未忽略的新文件，桌面 Changes 栏的 Review 直接打开其配置。有对话时 Simplify project 派生子会话，默认带入背景，可关闭。运行中、等待用户或有后台任务时不可发起；代码审核和项目梳理还要求同工作区任务已结束。
-- 子会话启动时选择 Reviewer，并沿用该 Provider 的模型、思考等级和权限默认值。Codex 原会话默认推荐 Claude，其余默认推荐 Codex；浏览器按原 Provider 记住交叉选择。旧设置中的 reviewer 字段继续兼容。
+- 子会话启动时选择 Reviewer，并沿用该 Provider 的模型、思考等级和权限默认值。Codex 原会话默认推荐 Claude，其余默认推荐 Codex；浏览器按原 Provider 记住交叉选择。Settings 可选择偏好的 Reviewer，浏览器优先用上次选择的可用成员；直接调用 API 省略 Reviewer 时沿用跨 Provider 推荐。
 - Coordinate 在当前会话启动。空会话必填一句 Goal，附件不能代替目标。已有对话默认沿用讨论，也能另填目标。默认推进到实施与验证（`execute`）并保留未提交改动（`keep`），可选分阶段本地提交（`local_commits`）。只做方案（`plan`）时传 Git 策略会返回 400。角色默认自动决定，显式选择时至少一项，可选 Implement、Verify、UI、Research、Review，服务端去重。补充约束最多 2000 字符。
 - Coordinate 面板列出 Settings 中四个 Provider 的默认执行权限。Start & allow 一次授权当前会话自动派生及接收不限次数的结果回调。已授权时显示 Start coordinating。Hub 检查会话状态、后台任务、配置、目标、工作区写锁、附件及 Provider 可用配置，接受消息后写入授权。可随时用顶栏开关撤销，子会话仍使用各自 Provider 的 Settings 默认权限。
 - 调度指令要求当前会话区分用户已确认事项与助手提议，通过 `ask_user` 补齐关键决策，用 `create_session` 和 `send_message` 分工、协调共享文件或设备。统筹者核对交付依据，执行会话负责具体调查、实现与验收。只做方案时止于调研和方案，执行时遵循本次提交策略。两种模式均禁止 push 和对外发布。每项交付最多自动返工三轮，之后报告阻塞或提问。这些行为由 Provider 指令约束。
@@ -141,13 +141,20 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 - Fork 标题加 ` (fork)`。Rewind 沿用原标题，前端跳转后调 DELETE 删除原会话，删除失败时提示。
 - **不做**文件回滚。
 
-## Gemini 接入
+## Provider 启用开关
+
+- Settings → Providers 可分别停用五个 Provider。开关保留模型、思考等级、权限和密钥。旧设置缺少开关时按启用读取，旧客户端保存时保留已存开关；DeepSeek 还需配置 Key。
+- 禁用后仍可查看历史及中断当前轮。新建、切入、续发、插话、唤醒、分叉和派工会在调用前被拒绝。无人值守任务记录执行错误。标题模型不可用时，自动标题、空闲审查和待办起草跳过模型调用。
+- Room 的成员、Lead、点名补全和广播只使用可用成员。手动点名不可用成员时整条消息被拒绝。Lead 不可用时回退至首个可用成员，全部不可用时暂停，重新启用后补投待处理的任务结果。
+
+## Gemini 与 Claude (AGY) 接入
 
 - 在运行 Hub 的 macOS 用户下安装 Antigravity CLI，执行一次 `agy acp --login`。在 New session 中选 Gemini 即可使用本机 Google 登录。已验证 CLI 1.5.15、Gemini 3.8 Flash；思考等级支持 Low、Medium、High。
 - Hub 通过 ACP 接收流式回复、工具步骤和审批，请求里带图片时传入图片内容。原生会话 ID 随 MinDeck 会话保存，Hub 重启后用它续聊。普通追加指令走 ACP steer；等待审批时到达的指令在原请求完成后发送，整轮只记一次结束。中断会作废未处理的审批与追加指令。MinDeck MCP 复用现有会话身份和派生审批。
 - Antigravity 的会话和策略分别保存在 `~/.gemini/mindeck-approval/` 和 `~/.gemini/mindeck-bypass/`。Hub 管理这两个目录的工具权限设置，沿用个人 CLI 的 deny 规则；approval 模式还沿用 ask 规则，对命令和文件写入请求审批。审批卡只授予单次许可。
 - Gemini 可用于普通会话、工作流、定时任务和管家。支持手动发送裸 `/compact` 和用 `$` 选择技能。原生历史分叉和 AI 标题暂未接入。
-- Gemini 每轮结束后，Hub 在后台从本机 CLI 状态栏读取账号额度。首次读到数据后，侧栏按 Claude / Codex 的样式显示已用百分比、周进度参考线和重置倒计时。侧栏轮询只读 Hub 缓存，读取失败时保留上次成功的结果。
+- 独立成员 `@agy-claude` 显示为 Claude (AGY)，通过相同 ACP 适配器使用 Opus 5.5 或 Sonnet 5.5，默认 Opus 5.5 / Medium。可与 `@gemini` 并发。两者新建及恢复时均显式应用模型和思考等级，核对两项回包后才发送提示；均支持裸 `/compact`、技能和会话恢复，不支持预约压缩、原生分叉和 AI 标题。
+- 两个 ACP Provider 任一启用时，两者任一轮末都会在后台刷新同一份账号快照。`gemini-*` 属于 Gemini，`3p-5h` 和 `3p-weekly` 属于 Claude (AGY)，两套周窗口均显示周进度；原生 Claude 订阅独立。额度条只显示已启用成员，读取失败保留上次缓存。
 
 ## DeepSeek 接入
 

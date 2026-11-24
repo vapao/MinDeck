@@ -77,7 +77,7 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
   const [paging, setPaging] = useState(false)
   const [pageError, setPageError] = useState('')
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
-  const available = roomProviders.filter((p) => p !== 'deepseek' || settings.data?.deepseek.apiKeyConfigured)
+  const available = room?.available ?? []
   const configure = useMutation({ mutationFn: api.configureRoom })
   function changeLead(next: RoomProvider) {
     if (!room || next === room.config.lead || !available.includes(next)) return
@@ -133,9 +133,9 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
     <header className={styles.topbar}>
       <MessagesSquare size={18} /><h1>Room</h1><span className={styles.activity}>{status || (room ? 'Idle' : '')}</span>
       {room && <div className={styles.lead}>Lead
-        <Select ariaLabel="Room lead" value={room.config.lead} placeholder={providerName[room.config.lead]}
+        <Select ariaLabel="Room lead" value={room.config.lead ?? ''} placeholder="No available lead"
           options={available.map((p) => ({ value: p, label: providerName[p] }))}
-          disabled={!connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
+          disabled={!available.length || !connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
       </div>}
     </header>
     <ConnectionBanner connection={state.connection} replay={state.replay} />
@@ -150,7 +150,7 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
         {state.hasMore && <button className={styles.earlier} onClick={() => void older()} disabled={paging}>{paging ? 'Loading…' : 'Load earlier messages'}</button>}
         {pageError && <ErrorCard message={pageError} />}
         {room && !items.length && <div className={styles.empty}><MessagesSquare size={28} /><h2>Start a conversation</h2>
-          <p>{providerName[room.config.lead]} is the lead. Mention <code>@{available.find((p) => p !== room.config.lead)}</code> for a second opinion or <code>@all</code> to ask everyone.</p></div>}
+          <p>{room.config.lead ? <>{providerName[room.config.lead]} is the lead. Mention <code>@all</code> to ask everyone.</> : 'Enable a provider in Settings to send a message.'}</p></div>}
         {items.map((it) => {
           if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow reply={it} onStop={() => stop.mutate(it.provider as RoomProvider)} disabled={!connected || stop.isPending} /></div>
           if (it.kind === 'task.started' || it.kind === 'task.completed') {

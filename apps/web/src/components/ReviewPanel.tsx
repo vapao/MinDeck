@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ChevronRight, X } from 'lucide-react'
-import { defaultReviewer, providerIds, type ProviderId, type SendMessageBody } from '@mindeck/shared'
+import { availableProviders, defaultReviewer, type ProviderId, type SendMessageBody } from '@mindeck/shared'
 import { CoordinateForm } from './CoordinateForm'
 import { api } from '../api'
 import { providerName } from '../format'
@@ -34,7 +34,11 @@ export function ReviewPanel({ page, sessionId, provider, empty, spawnGranted, di
   const inline = page === 'inline-simplify'
   const kind = page === 'inline-simplify' ? 'simplify' : page
   const preference = `workflow:reviewer:${provider}`
-  const [reviewer, setReviewer] = useState<ProviderId>(() => providerIds.find((p) => p !== provider && p === localStorage.getItem(preference)) ?? defaultReviewer(provider))
+  const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
+  const available = availableProviders(settings.data)
+  const [preferred, setReviewer] = useState<string | null>(() => localStorage.getItem(preference))
+  const recommended = defaultReviewer(provider, settings.data?.reviewer.provider)
+  const reviewer = available.find((p) => p === preferred) ?? available.find((p) => p === recommended) ?? available[0]
   const [focus, setFocus] = useState('')
   const [autoNotify, setAutoNotify] = useState(kind !== 'simplify')
   const [includeContext, setIncludeContext] = useState(true)
@@ -88,12 +92,12 @@ export function ReviewPanel({ page, sessionId, provider, empty, spawnGranted, di
         <CoordinateForm empty={empty} spawnGranted={spawnGranted} disabledReason={disabledReason}
           pending={start.isPending} error={start.error?.message} onStart={(message) => start.mutate(message)} />
       ) : (
-        <form onSubmit={(e) => { e.preventDefault(); if (!disabledReason && !start.isPending) start.mutate() }}>
+        <form onSubmit={(e) => { e.preventDefault(); if ((inline || reviewer) && !disabledReason && !start.isPending) start.mutate() }}>
           <fieldset className={styles.body} disabled={start.isPending}>
             {!inline && <div className={styles.field}>
               <span id="workflow-reviewer">Reviewer</span>
               <div className={styles.options} role="group" aria-labelledby="workflow-reviewer">
-                {providerIds.map((p) => <button key={p} type="button" aria-pressed={p === reviewer} onClick={() => chooseReviewer(p)}>{providerName[p]}</button>)}
+                {available.map((p) => <button key={p} type="button" aria-pressed={p === reviewer} onClick={() => chooseReviewer(p)}>{providerName[p]}</button>)}
               </div>
             </div>}
             <label className={styles.field}>
@@ -107,7 +111,7 @@ export function ReviewPanel({ page, sessionId, provider, empty, spawnGranted, di
             {disabledReason && <p className={styles.note}>{disabledReason}</p>}
           </fieldset>
           <div className={modal.actions}>
-            <button type="submit" className={modal.primary} disabled={!!disabledReason || start.isPending}>{start.isPending ? 'Starting…' : 'Start workflow'}</button>
+            <button type="submit" className={modal.primary} disabled={(!inline && !reviewer) || !!disabledReason || start.isPending}>{start.isPending ? 'Starting…' : 'Start workflow'}</button>
           </div>
         </form>
       )}

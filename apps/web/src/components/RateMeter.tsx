@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import type { ProviderId, UsageInfo } from '@mindeck/shared'
+import { availableProviders, isAcpProvider, type UsageInfo } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
 import styles from './RateMeter.module.css'
@@ -24,9 +24,12 @@ export function weekPace(u: UsageInfo) {
 }
 export function RateMeter() {
   const usage = useQuery({ queryKey: ['usage'], queryFn: api.getUsage, refetchInterval: 5000 })
-  const groups = (['claude', 'codex'] as ProviderId[]).map((p) => ({ provider: p, items: shownTypes.flatMap((k) => (usage.data?.[k]?.provider === p ? [usage.data[k]] : [])) })).filter((g) => g.items.length > 0)
-  const gemini = Object.values(usage.data ?? {}).filter((u) => u.provider === 'gemini')
-  if (gemini.length) groups.push({ provider: 'gemini', items: gemini })
+  const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
+  const groups = availableProviders(settings.data).map((provider) => ({
+    provider,
+    items: isAcpProvider(provider) ? Object.values(usage.data ?? {}).filter((u) => u.provider === provider)
+      : shownTypes.flatMap((key) => usage.data?.[key]?.provider === provider ? [usage.data[key]] : []),
+  })).filter((g) => g.items.length)
   if (groups.length === 0) return null
   return (
     <div className={styles.wrap}>

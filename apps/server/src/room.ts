@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { maxAttachmentsPerMessage, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type RoomProvider, type RoomServerMessage, type RoomState, type Session } from '@mindeck/shared';
+import { getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type RoomProvider, type RoomServerMessage, type RoomState, type Session } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import { sharedMemoryList } from './steward';
 import type { Store } from './store/db';
@@ -13,7 +13,7 @@ export type Room = ReturnType<typeof createRoom>;
 const busy = (s: Session) => s.status === 'running' || s.status === 'waiting_user';
 const noRepeat = '以自己的身份独立发言。已有其他模型发言时，跳过共识，只补充遗漏、反例或替代方案。';
 function role(provider: RoomProvider, kind: 'lead' | 'advisor') {
-  const name = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', deepseek: 'DeepSeek' }[provider];
+  const name = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', 'agy-claude': 'Claude (AGY)', deepseek: 'DeepSeek' }[provider];
   const identity = kind === 'lead' ? '主力' : '参谋';
   const boundary = '你没有本地文件读写、终端或联网权限。严禁调用 read_file 等本地工具、执行命令或访问网络，即使工具列表中出现了这些工具。';
   return `你是 MinDeck Room 的 ${name} ${identity}。${boundary}` + (kind === 'lead'
@@ -47,14 +47,17 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     store.setState(receiptKey, Math.min(store.lastRoomResultSeq(), oldCursor));
   }
   const deliveredMemory = new Map<RoomProvider, string>();
-  const available = (p: RoomProvider) => p !== 'deepseek' || !!store.getDeepseekApiKey();
-  function requireAvailable(p: RoomProvider) {
-    if (!available(p)) throw new HubError(400, 'Configure the DeepSeek API key first');
+  function availableMembers() {
+    const settings = hub.settings();
+    return roomProviders.filter((p) => !getProviderUnavailableReason(settings, p));
   }
-  function config(): RoomConfig {
+  const requireAvailable = hub.requireAvailable;
+  function config(available = availableMembers()): RoomConfig {
     const lead = store.getState<RoomProvider>('room.lead') ?? 'codex';
     const enabled = store.getState<RoomProvider[]>('room.enabled') ?? ['codex'];
-    return { lead: available(lead) ? lead : 'codex', enabled: enabled.filter(available) };
+    const current = available.includes(lead) ? lead : available[0] ?? null;
+    const speakers = enabled.length === 1 && enabled[0] === lead && current ? [current] : enabled.filter((p) => available.includes(p));
+    return { lead: current, enabled: speakers };
   }
   const broadcast = (msg: RoomServerMessage) => { for (const listener of listeners) listener(msg); };
   const publish = (entry: RoomEntry) => broadcast({ type: 'room.entry', entry });
@@ -63,7 +66,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const members = Object.fromEntries(cursors.map((m) => [m.provider, hub.getSession(m.sessionId)]));
     const workers = [...tasks.keys()].map((id) => store.getSession(id)).filter((s): s is Session => !!s);
     const pendingRequests = [...cursors.map((m) => m.sessionId), ...tasks.keys()].flatMap(store.pendingBySession);
-    return { config: config(), members, tasks: workers, pendingRequests };
+    const available = availableMembers();
+    return { available, config: config(available), members, tasks: workers, pendingRequests };
   }
   const changed = () => { if (listeners.size) broadcast({ type: 'room.state', state: state() }); };
   const unwatch = (id: string) => { watched.get(id)?.(); watched.delete(id); };
@@ -110,6 +114,11 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
   function speak(provider: RoomProvider, through: number, user?: RoomEntry<'user'>, fileText = '', speakers: RoomProvider[] = []) {
     const member = store.roomMembers().find((m) => m.provider === provider);
     let session = member && hub.getSession(member.sessionId);
+    const reason = getProviderUnavailableReason(hub.settings(), provider);
+    if (reason) {
+      if (session) errorEntry(session, reason);
+      return;
+    }
     const previous = member?.lastSyncedSeq ?? 0;
     const cutoff = user ? through - 1 : through;
     const from = !user && previous >= through ? through - 1 : previous;
@@ -160,7 +169,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
   }
 
   function wakeLead(seq: number) {
-    if (seq > store.getState<number>(receiptKey)!) speak(config().lead, seq);
+    const { lead } = config();
+    if (lead && seq > store.getState<number>(receiptKey)!) speak(lead, seq);
   }
 
   function finish(start: RoomEntry<'task.started'>, session: Session, outcome: 'completed' | 'interrupted' | 'failed', summary: string) {
@@ -257,7 +267,11 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       }
       wakeLead(store.lastRoomResultSeq());
     },
-    state,
+    state, config,
+    settingsChanged(wasPaused: boolean) {
+      changed();
+      if (wasPaused) wakeLead(store.lastRoomResultSeq());
+    },
     page: (before = Number.MAX_SAFE_INTEGER, limit = 80) => store.roomPage(before, limit),
     configure({ lead, enabled }: UpdateRoomConfigBody) {
       if (lead) requireAvailable(lead);
@@ -287,9 +301,11 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
           remaining -= body.length;
         }
       }
-      const { lead, enabled } = config();
-      const selected = roomSpeakers(text.match(roomMention) ?? [], enabled, roomProviders.filter(available), speakers);
+      const available = availableMembers();
+      const { lead, enabled } = config(available);
+      const selected = roomSpeakers(text.match(roomMention) ?? [], enabled, available, speakers);
       selected.forEach(requireAvailable);
+      if (!lead) throw new HubError(400, 'No available Room providers. Enable a provider in Settings.');
       const ordered = [lead, ...roomProviders.filter((p) => p !== lead)].filter((p) => selected.has(p));
       if (!ordered.length) throw new HubError(400, 'Select or mention a Room member');
       if (selected.has('deepseek') && hub.settings().deepseek.model === 'deepseek-v4-pro' && files.some((f) => f.mimeType.startsWith('image/'))) {
@@ -308,7 +324,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       return { ok: true };
     },
     dispatch(caller: string, { workspace, mode, goal, title, provider = 'codex' }: RoomDispatchBody) {
-      const lead = store.roomMembers().find((m) => m.provider === config().lead);
+      const current = config().lead;
+      const lead = store.roomMembers().find((m) => m.provider === current);
       if (lead?.sessionId !== caller || store.getSession(caller)?.roomKind !== 'lead') throw new HubError(403, 'Only the current Room lead can dispatch');
       const project = store.getWorkspaceByPath(workspace);
       if (!project) throw new HubError(400, 'Select a registered workspace');
@@ -330,7 +347,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         hub.sendMessage(session.id, goal, [], { sessionId: caller }, [goal,
           mode === 'scout' && '只读调查。用不超过 1500 字总结发现，保留文件路径、行号与依据。',
           mode === 'scout' && provider !== 'codex' && '你没有终端命令执行权限。严禁调用 run_command、Bash 等命令执行工具。',
-          mode === 'scout' && provider === 'gemini' && '仅可用 read_file 读取已知路径的文件。',
+          mode === 'scout' && isAcpProvider(provider) && '仅可用 read_file 读取已知路径的文件。',
           '最终回复自动回到 Room。说明实际结果、验证与未完成项。',
         ].filter(Boolean).join('\n\n'));
       } catch (error) {

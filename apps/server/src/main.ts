@@ -9,7 +9,7 @@ import { z } from 'zod';
 import websocket from '@fastify/websocket';
 import { registerAttachmentRoutes } from './attachment-routes';
 import fastifyStatic from '@fastify/static';
-import { maxAttachmentsPerMessage, providerIds, roomProviders, secretNamePattern } from '@mindeck/shared';
+import { getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, providerIds, roomProviders, secretNamePattern } from '@mindeck/shared';
 import type { RoomMessageBody, RoomInterruptBody, UpdateRoomConfigBody, StewardMessageBody } from '@mindeck/shared';
 import type { StartReviewBody } from '@mindeck/shared';
 import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleConfig, UpdateSecretBody, SendMessageBody, ServerMessage, SkillsResponse, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
@@ -205,9 +205,9 @@ app.get('/api/settings', (_req, reply) => reply.header('cache-control', 'no-stor
 app.post('/api/settings/deepseek/reveal-key', (_req, reply) => reply.header('cache-control', 'no-store').send({ apiKey: store.getDeepseekApiKey() }));
 
 app.post('/api/settings/deepseek/test', async () => {
+  hub.requireAvailable('deepseek');
   const { baseUrl, model } = hub.settings().deepseek;
   const apiKey = store.getDeepseekApiKey();
-  if (!apiKey) throw new HubError(400, '请先保存 DeepSeek API Key');
   try {
     return await verifyDeepseekConnection(repoRoot, { baseUrl, apiKey }, model);
   } catch (error) {
@@ -219,13 +219,15 @@ app.post('/api/settings/deepseek/test', async () => {
 const providerDefaults = {
   type: 'object',
   required: ['model', 'effort', 'permissionMode'],
-  properties: { model: { type: 'string' }, effort: { type: 'string' }, permissionMode: { type: 'string' } },
+  properties: { enabled: { type: 'boolean' }, model: { type: 'string' }, effort: { type: 'string' }, permissionMode: { type: 'string' } },
 };
 app.put<{ Body: UpdateSettingsBody }>(
   '/api/settings',
-  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { reviewer: { type: 'object', required: ['provider'], additionalProperties: false, properties: { provider: { enum: providerIds } } }, titles: { type: 'object', required: ['enabled', 'provider', 'model'], properties: { enabled: { type: 'boolean' }, provider: { type: 'string' }, model: { type: 'string' } } }, steward: { type: 'object', required: ['provider', 'model', 'effort', 'briefTime'], properties: { provider: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, briefTime: { type: 'string' } } }, claude: providerDefaults, gemini: providerDefaults, codex: { ...providerDefaults, properties: { ...providerDefaults.properties, customInstructions: { type: 'string' } } }, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
+  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { reviewer: { type: 'object', required: ['provider'], additionalProperties: false, properties: { provider: { enum: providerIds } } }, titles: { type: 'object', required: ['enabled', 'provider', 'model'], properties: { enabled: { type: 'boolean' }, provider: { type: 'string' }, model: { type: 'string' } } }, steward: { type: 'object', required: ['provider', 'model', 'effort', 'briefTime'], properties: { provider: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, briefTime: { type: 'string' } } }, claude: providerDefaults, 'agy-claude': providerDefaults, gemini: providerDefaults, codex: { ...providerDefaults, properties: { ...providerDefaults.properties, customInstructions: { type: 'string' } } }, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
   (req) => {
+    const wasPaused = room.config().lead === null;
     hub.updateSettings(req.body);
+    room.settingsChanged(wasPaused);
     return hub.settings();
   },
 );
@@ -322,7 +324,8 @@ app.get<{ Params: { id: string }; Querystring: { q?: string } }>('/api/sessions/
 
 app.get<{ Params: { id: string } }>('/api/sessions/:id/skills', async (req): Promise<SkillsResponse> => {
   const { provider, cwd, permissionMode, providerSessionId } = hub.getSession(req.params.id);
-  if (provider === 'gemini') return { skills: await listGeminiSkills(cwd, permissionMode, providerSessionId) };
+  if (getProviderUnavailableReason(hub.settings(), provider)) return { skills: [] };
+  if (isAcpProvider(provider)) return { skills: await listGeminiSkills(cwd, permissionMode, providerSessionId) };
   // Codex 内置（system）和插件带的 skill 不进补全列表；只是不显示，Agent 照样能用，手打 $name 也照样生效
   const skills = provider === 'codex' ? (await listCodexSkills(cwd)).filter((s) => s.scope !== 'system' && !s.pluginId) : await listClaudeSkills(cwd);
   return { skills: skills.map(({ name, description }) => ({ name, description })) };

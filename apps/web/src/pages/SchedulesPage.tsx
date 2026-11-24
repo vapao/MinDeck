@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil, Play, Plus, Power, Trash2, X } from 'lucide-react'
-import { getEffortOptions, modelOptions, permissionModeOptions, type PermissionMode, type ProviderId, type Schedule, type ScheduleConfig, type ScheduleKind } from '@mindeck/shared'
+import { availableProviders, getEffortOptions, modelOptions, permissionModeOptions, type PermissionMode, type ProviderId, type Schedule, type ScheduleConfig, type ScheduleKind } from '@mindeck/shared'
 import { api } from '../api'
 import { formatModel, providerName } from '../format'
 import { navigate } from '../router'
@@ -170,10 +170,12 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
   }, [])
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
-  const [draft, setDraft] = useState<Omit<ScheduleConfig, 'model' | 'effort'> & { model?: string; effort?: string }>(() => schedule ? { ...config(schedule), allowChildSessions: schedule.allowChildSessions } : {
+  const [input, setDraft] = useState<Omit<ScheduleConfig, 'model' | 'effort'> & { model?: string; effort?: string }>(() => schedule ? { ...config(schedule), allowChildSessions: schedule.allowChildSessions } : {
     name: '', provider: 'claude', workspaceId: '', permissionMode: 'approval', prompt: '', kind: 'weekdays', time: '09:00', enabled: true, allowChildSessions: false,
   })
   // 新建时模型 / 思考等级跟设置走，和新建会话一样；保存的是具体值
+  const available = availableProviders(settings.data)
+  const draft = !schedule && available.length && !available.includes(input.provider) ? { ...input, provider: available[0] } : input
   const defaults = settings.data?.[draft.provider]
   const model = draft.model ?? defaults?.model ?? ''
   const effort = draft.effort ?? defaults?.effort ?? ''
@@ -218,7 +220,7 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
           </div>
           <div className={form.field}>
             <span>Agent</span>
-            <Select ariaLabel="Agent" value={draft.provider} onChange={(v) => set({ provider: v as ProviderId, model: undefined, effort: undefined })} options={(Object.keys(providerName) as ProviderId[]).map((p) => ({ value: p, label: providerName[p] }))} />
+            <Select ariaLabel="Agent" value={draft.provider} onChange={(v) => set({ provider: v as ProviderId, model: undefined, effort: undefined })} options={available.map((p) => ({ value: p, label: providerName[p] }))} />
           </div>
           <div className={form.pair}>
             <div className={form.field}>
@@ -253,7 +255,7 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
           <button
             type="button"
             className={modal.primary}
-            disabled={!workspaceId || !draft.name.trim() || !draft.prompt.trim() || !draft.time || save.isPending}
+            disabled={!available.includes(draft.provider) || !workspaceId || !draft.name.trim() || !draft.prompt.trim() || !draft.time || save.isPending}
             onClick={async () => {
               if (
                 draft.permissionMode === 'bypass' && schedule?.permissionMode !== 'bypass' &&

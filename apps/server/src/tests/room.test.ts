@@ -8,7 +8,8 @@ import { setImmediate } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { RoomServerMessage } from '@mindeck/shared';
+import { providerIds, type UsageInfo, type RoomServerMessage } from '@mindeck/shared';
+import { quotaWindows } from '../providers/gemini/quota';
 import { createHub } from '../hub';
 import { createMcpServer, mindeckMcpFor } from '../mcp';
 import { claudeRoomPermission, claudeToolOptions } from '../providers/claude';
@@ -22,7 +23,7 @@ import { createServices } from '../services';
 import { createAttachmentStore } from '../store/attachments';
 import { openStore } from '../store/db';
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async () => []) {
   const root = mkdtempSync(join(tmpdir(), 'mindeck-room-'));
   const project = join(root, 'project');
   const store = openStore(':memory:');
@@ -43,7 +44,7 @@ function fixture(t: TestContext) {
     };
   };
   const hub = createHub(store, attachments, (id) => mindeckMcpFor('http://localhost:0/mcp', id), createPush(store),
-    { codex: start, claude: start, deepseek: start, gemini: start });
+    { codex: start, claude: start, deepseek: start, gemini: start, 'agy-claude': start }, readQuota);
   const room = createRoom(store, hub, attachments, join(root, 'room'));
   const services = createServices(store, join(root, 'logs'));
   const steward = createSteward(store, hub, services, join(root, 'steward'));
@@ -446,7 +447,7 @@ test('Claude and DeepSeek SDK restrict tools and MCP per Room role', () => {
 
 test('DeepSeek availability and image constraints are enforced before appending a user entry', async (t) => {
   const { room, attachments, store, hub, project, live } = fixture(t);
-  assert.deepEqual((await room.send({ text: 'hi @ALL' })).speakers, ['codex', 'claude', 'gemini']);
+  assert.deepEqual((await room.send({ text: 'hi @ALL' })).speakers, ['codex', 'claude', 'gemini', 'agy-claude']);
   const lead = room.state().members.codex!;
   assert.deepEqual((await room.send({ text: 'mail@DeepSeek @deepseek-test' })).speakers, ['codex']);
   const before = room.page().entries;
@@ -461,7 +462,7 @@ test('DeepSeek availability and image constraints are enforced before appending 
   await assert.rejects(room.send({ text: '@all', attachmentIds: [file.id] }), { statusCode: 400, message: /Remove the image or deselect/ });
   assert.deepEqual(room.page().entries, before);
   assert.deepEqual((await room.send({ text: '@gemini', attachmentIds: [file.id] })).speakers, ['gemini']);
-  assert.deepEqual((await room.send({ text: '@all' })).speakers, ['deepseek', 'codex', 'claude', 'gemini']);
+  assert.deepEqual((await room.send({ text: '@all' })).speakers, ['deepseek', 'codex', 'claude', 'gemini', 'agy-claude']);
   for (const provider of ['codex', 'claude', 'gemini', 'deepseek'] as const) {
     const task = room.dispatch(room.state().members.deepseek!.id, { mode: 'scout', provider, workspace: project, goal: 'inspect' });
     assert.equal(hub.getSession(task.sessionId).provider, provider);
@@ -544,4 +545,99 @@ test('R1 migration preserves a delivered callback when the lead changes', async 
     upgraded.recover();
     assert.equal(upgraded.state().members.claude, undefined);
   } finally { upgraded.close(); }
+});
+
+test('legacy settings preserve disabled providers and active turns remain interruptible', async (t) => {
+  const { store, hub, project, live } = fixture(t);
+  const legacy = hub.settings();
+  for (const p of providerIds) delete legacy[p].enabled;
+  const { 'agy-claude': omitted, ...oldClient } = legacy;
+  store.setSettings(legacy);
+  assert.equal(hub.settings().claude.enabled, true);
+  const session = hub.createSession('claude', project);
+  const empty = hub.createSession('codex', project);
+  hub.sendMessage(session.id, 'first', []);
+  hub.updateSettings({ ...legacy, claude: { ...legacy.claude, enabled: false },
+    'agy-claude': { ...omitted, enabled: false, model: 'claude-sonnet-5-5' } });
+  hub.updateSettings(oldClient);
+  assert.equal(hub.settings().claude.enabled, false);
+  assert.equal(hub.settings()['agy-claude'].enabled, false);
+  assert.equal(hub.settings()['agy-claude'].model, 'claude-sonnet-5-5');
+  assert.equal(hub.getSession(session.id).status, 'running');
+  const before = store.lastSeq(session.id);
+  assert.throws(() => hub.createSession('claude', project), /claude is disabled/);
+  assert.throws(() => hub.setProvider(empty.id, 'claude'), /claude is disabled/);
+  assert.throws(() => hub.sendMessage(session.id, 'steer', []), /claude is disabled/);
+  assert.equal(store.lastSeq(session.id), before);
+  const settings = hub.settings();
+  hub.updateSettings({ ...settings, titles: { ...settings.titles, enabled: true, provider: 'claude' } });
+  assert.deepEqual(await hub.todoDraft(session.id), { title: '', note: '' });
+  assert.equal(live.get(session.id)!.sent.length, 1);
+  await hub.interrupt(session.id);
+  assert.equal(hub.getSession(session.id).status, 'idle');
+  await assert.rejects(hub.forkSession(session.id, undefined, false), /claude is disabled/);
+  assert.throws(() => hub.sendMessage(session.id, 'resume', []), /claude is disabled/);
+});
+
+test('Room routes hyphenated mentions and pauses lead callbacks until a provider is available', async (t) => {
+  const { room, hub, project, reply, live } = fixture(t);
+  const cfg = hub.settings();
+  hub.updateSettings({ ...cfg, codex: { ...cfg.codex, enabled: false } });
+  assert.equal(room.state().config.lead, 'claude');
+  assert.deepEqual((await room.send({ text: '@AGY-CLAUDE @claude' })).speakers, ['claude', 'agy-claude']);
+  const lead = room.state().members.claude!;
+  const worker = room.dispatch(lead.id, { mode: 'scout', workspace: project, provider: 'claude', goal: 'inspect' });
+  const disabled = hub.settings();
+  for (const p of providerIds) disabled[p].enabled = false;
+  hub.updateSettings(disabled);
+  assert.equal(room.state().config.lead, null);
+  const history = room.page().entries;
+  for (const input of [{ text: '@agy-claude' }, { text: '@all', speakers: ['claude' as const] }, { text: '@all' }]) {
+    await assert.rejects(room.send(input), { statusCode: 400 });
+  }
+  assert.deepEqual(room.page().entries, history);
+  reply(worker.sessionId, 'Done');
+  assert.equal(live.get(lead.id)!.sent.length, 1);
+  hub.updateSettings({ ...disabled, gemini: { ...cfg.gemini, enabled: true } });
+  room.settingsChanged(true);
+  const next = room.state().members.gemini!;
+  assert.equal(room.state().config.lead, 'gemini');
+  assert.match(live.get(next.id)!.sent[0].text, /Done/);
+  assert.deepEqual((await room.send({ text: '@all' })).speakers, ['gemini']);
+});
+
+test('either ACP provider refreshes both quota groups while preserving native Claude usage', async (t) => {
+  let reads = 0;
+  const snapshots = () => quotaWindows({
+    'gemini-5h': { remaining_fraction: 0.8 }, 'gemini-weekly': { remaining_fraction: 0.7 },
+    '3p-5h': { remaining_fraction: 0.5 }, '3p-weekly': { remaining_fraction: 0.25 },
+    unrelated: { remaining_fraction: 1 },
+  });
+  const { hub, project, reply, live } = fixture(t, async () => { reads++; return snapshots(); });
+  const cfg = hub.settings();
+  const g = hub.createSession('gemini', project);
+  const a = hub.createSession('agy-claude', project);
+  const c = hub.createSession('claude', project);
+  hub.sendMessage(c.id, 'go', []);
+  const native: UsageInfo = { provider: 'claude', rateLimitType: 'five_hour', utilization: .1, windowMinutes: 300, resetsAt: null };
+  live.get(c.id)!.options.onEvent({ type: 'usage.updated', payload: native });
+  hub.sendMessage(g.id, 'go', []);
+  hub.sendMessage(a.id, 'go', []);
+  hub.updateSettings({ ...cfg, gemini: { ...cfg.gemini, enabled: false } });
+  reply(g.id, 'done');
+  await setImmediate();
+  assert.equal(reads, 1);
+  assert.deepEqual(Object.keys(hub.usage).sort(), ['3p-5h', '3p-weekly', 'five_hour', 'gemini-5h', 'gemini-weekly']);
+  for (const [key, value] of Object.entries(hub.usage)) {
+    if (key === 'five_hour') assert.deepEqual(value, native);
+    else assert.equal(value.provider, key.startsWith('3p-') ? 'agy-claude' : 'gemini');
+    if (key.endsWith('weekly')) assert.equal(value.windowMinutes, 10080);
+  }
+  hub.updateSettings({ ...cfg, 'agy-claude': { ...cfg['agy-claude'], enabled: false } });
+  reply(a.id, 'done');
+  assert.equal(reads, 2);
+  hub.sendMessage(g.id, 'again', []);
+  hub.updateSettings({ ...hub.settings(), gemini: { ...cfg.gemini, enabled: false } });
+  reply(g.id, 'done');
+  assert.equal(reads, 2);
 });

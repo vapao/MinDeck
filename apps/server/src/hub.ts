@@ -2,7 +2,7 @@ import { askSideModel, generateTitle } from './providers/title';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
-import { defaultReviewer, providerIds, isImageMime, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
+import { acpDefaults, getProviderUnavailableReason, isAcpProvider, defaultReviewer, providerIds, isImageMime, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
 import type { Store } from './store/db';
 import type { AttachmentStore } from './store/attachments';
 import type { MindeckMcp, OutgoingMessage, ProviderSession, StartOptions } from './providers/types';
@@ -15,9 +15,9 @@ import { coordinateConfigSchema, inlinePrompt, reviewContext, reviewPrompt, revi
 import type { EventPayloads, InlineWorkflow, SendMessageBody, StartReviewBody, WorkflowResult } from '@mindeck/shared';
 import type { Push } from './push';
 
-const providers: Record<Session['provider'], (o: StartOptions) => ProviderSession> = { gemini: startGeminiSession, claude: startClaudeSession, codex: startCodexSession, deepseek: startClaudeSession };
+const providers: Record<Session['provider'], (o: StartOptions) => ProviderSession> = { 'agy-claude': (o) => startGeminiSession(o, 'agy-claude'), gemini: startGeminiSession, claude: startClaudeSession, codex: startCodexSession, deepseek: startClaudeSession };
 /** 从 anchor 分叉出新的 Provider 会话，返回其 id；原会话记录不动 */
-const forks: Record<Exclude<Session['provider'], 'gemini'>, (providerSessionId: string, anchor: string, cwd: string) => Promise<string>> = { claude: forkClaudeSession, codex: forkCodexThread, deepseek: forkClaudeSession };
+const forks: Record<Exclude<Session['provider'], keyof typeof acpDefaults>, (providerSessionId: string, anchor: string, cwd: string) => Promise<string>> = { claude: forkClaudeSession, codex: forkCodexThread, deepseek: forkClaudeSession };
 
 export class HubError extends Error {
   constructor(public statusCode: number, message: string) {
@@ -40,7 +40,7 @@ const draftInstructions = `From the tail of a conversation between a developer a
 const overlaps = (a: string, b: string) => a === b || a.startsWith(b + sep) || b.startsWith(a + sep);
 
 // Hub：Session 元数据 + append-only 事件流 + 多端 fan-out。Provider 会话在首条消息时才拉起。
-export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (sessionId: string) => MindeckMcp, push: Push, startProviders = providers) {
+export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (sessionId: string) => MindeckMcp, push: Push, startProviders = providers, readQuota = refreshGeminiQuota) {
   const live = new Map<string, ProviderSession>();
   /** 订阅者收到的是落库后的事件（带 seq）或不落库的流式片段 */
   type LiveMessage = { type: 'event'; event: AgentEvent } | MessageDelta;
@@ -195,7 +195,13 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       const interrupted = events.some((e) => e.type === 'turn.completed' && e.payload.reason === 'interrupted');
       if (instructions && awaitingAnswer && !interrupted) continue;
       parents.delete(parentId);
-      if (!store.getSession(parentId)) continue;
+      const recipient = store.getSession(parentId);
+      if (!recipient) continue;
+      const reason = getProviderUnavailableReason(settings(), recipient.provider);
+      if (reason) {
+        emit(parentId, { type: 'error', payload: { message: reason } });
+        continue;
+      }
       const wakes = autoWakes.get(parentId) ?? 0;
       if (!store.canSpawn(parentId) && wakes >= maxAutoWakes) {
         const message = `Skipped the result of session ${childId}: ${maxAutoWakes} automatic wake-ups in a row without your input. Send a message to continue.`;
@@ -226,7 +232,16 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     if (!parents.size) watchers.delete(childId);
   }
 
-  const emptyDefaults: Settings = { gemini: { model: '', effort: '', permissionMode: 'approval' }, reviewer: { provider: 'codex' }, titles: { enabled: false, provider: 'claude', model: 'claude-haiku-4-5' }, steward: { provider: 'codex', model: '', effort: '', briefTime: '08:00' }, claude: { model: '', effort: '', permissionMode: 'approval' }, codex: { model: '', effort: '', permissionMode: 'approval', customInstructions: '' }, deepseek: { model: 'deepseek-flash', effort: '', permissionMode: 'approval', baseUrl: 'https://api.deepseek.com/anthropic', apiKeyConfigured: false } };
+  const emptyDefaults: Settings = {
+    'agy-claude': { ...acpDefaults['agy-claude'], permissionMode: 'approval' },
+    gemini: { ...acpDefaults.gemini, permissionMode: 'approval' },
+    claude: { model: '', effort: '', permissionMode: 'approval' },
+    codex: { model: '', effort: '', permissionMode: 'approval', customInstructions: '' },
+    deepseek: { model: 'deepseek-flash', effort: '', permissionMode: 'approval', baseUrl: 'https://api.deepseek.com/anthropic', apiKeyConfigured: false },
+    reviewer: { provider: 'codex' },
+    titles: { enabled: false, provider: 'claude', model: 'claude-haiku-4-5' },
+    steward: { provider: 'codex', model: '', effort: '', briefTime: '08:00' },
+  };
   function settings(): Settings {
     const stored = store.getSettings();
     // 补 permissionMode 这种后加的字段：旧库存的 JSON 里没有，兜底成安全默认值，不然老装置升级后直接 undefined
@@ -234,11 +249,22 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       titles: { ...emptyDefaults.titles, ...stored?.titles },
       reviewer: stored?.reviewer ?? emptyDefaults.reviewer,
       steward: { ...emptyDefaults.steward, ...stored?.steward },
-      gemini: { ...emptyDefaults.gemini, ...stored?.gemini },
-      claude: { ...emptyDefaults.claude, ...stored?.claude },
-      codex: { ...emptyDefaults.codex, ...stored?.codex },
-      deepseek: { ...emptyDefaults.deepseek, ...stored?.deepseek, apiKeyConfigured: !!store.getDeepseekApiKey() },
+      'agy-claude': { enabled: true, ...emptyDefaults['agy-claude'], ...stored?.['agy-claude'] },
+      gemini: { enabled: true, ...emptyDefaults.gemini, ...stored?.gemini },
+      claude: { enabled: true, ...emptyDefaults.claude, ...stored?.claude },
+      codex: { enabled: true, ...emptyDefaults.codex, ...stored?.codex },
+      deepseek: { enabled: true, ...emptyDefaults.deepseek, ...stored?.deepseek, apiKeyConfigured: !!store.getDeepseekApiKey() },
     };
+  }
+
+  function requireAvailable(provider: Session['provider']) {
+    if (!Object.hasOwn(providers, provider)) throw new HubError(400, 'Unknown provider ' + provider);
+    const reason = getProviderUnavailableReason(settings(), provider);
+    if (reason) throw new HubError(400, reason);
+  }
+
+  function canUseSideModel(config: Settings) {
+    return config.titles.enabled && !isAcpProvider(config.titles.provider) && !getProviderUnavailableReason(config, config.titles.provider);
   }
 
   function getSession(id: string): Session {
@@ -323,10 +349,10 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   }
 
   function ensureProvider(session: Session): ProviderSession {
+    requireAvailable(session.provider);
     const existing = live.get(session.id);
     if (existing) return existing;
     const deepseek = session.provider === 'deepseek' ? { baseUrl: settings().deepseek.baseUrl, apiKey: store.getDeepseekApiKey() } : undefined;
-    if (deepseek && !deepseek.apiKey) throw new HubError(400, '请先在设置中配置 DeepSeek API Key');
     const provider = startProviders[session.provider]({
       deepseek,
       roomKind: session.roomKind,
@@ -343,12 +369,15 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         if (!store.getSession(session.id)) return;
         if (event.type === 'session.started') store.setProviderSessionId(session.id, event.payload.providerSessionId);
         if (event.type === 'usage.updated') usage[event.payload.rateLimitType] = event.payload;
-        if (session.provider === 'gemini' && (event.type === 'turn.completed' || event.type === 'turn.failed')) {
-          // ACP 只推送上下文用量；轮末另读账号额度，侧栏轮询只取缓存。
-          void refreshGeminiQuota().then((windows) => {
-            for (const [key, info] of Object.entries(usage)) if (info.provider === 'gemini') delete usage[key];
-            for (const window of windows) usage[window.rateLimitType] = window;
-          }, (err: Error) => console.warn(`Gemini quota unavailable: ${err.message}`));
+        if ((event.type === 'turn.completed' || event.type === 'turn.failed') && isAcpProvider(session.provider)) {
+          const config = settings();
+          if (config.gemini.enabled !== false || config['agy-claude'].enabled !== false) {
+            // ACP 只推送上下文用量；轮末另读账号额度，侧栏轮询只取缓存。
+            void readQuota().then((windows) => {
+              for (const [key, info] of Object.entries(usage)) if (isAcpProvider(info.provider)) delete usage[key];
+              for (const window of windows) usage[window.rateLimitType] = window;
+            }, (err: Error) => console.warn(`Antigravity quota unavailable: ${err.message}`));
+          }
         }
         if (event.type === 'context.updated') contextTokens.set(session.id, event.payload.tokens);
         if (event.type === 'background.changed') {
@@ -409,7 +438,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     const session = getSession(sessionId);
     const tokens = contextTokens.get(sessionId);
     // 管家和 Room 成员会轮换底层会话。
-    if (session.provider === 'codex' || session.provider === 'gemini' || session.steward || session.roomKind === 'lead' || session.roomKind === 'advisor' || tokens === undefined || tokens < compactHintTokens || background.has(sessionId)) return;
+    if (session.provider === 'codex' || isAcpProvider(session.provider) || session.steward || session.roomKind === 'lead' || session.roomKind === 'advisor' || tokens === undefined || tokens < compactHintTokens || background.has(sessionId)) return;
     compactHinted.add(sessionId);
     sendMessage(sessionId, `[MinDeck] Your context is ${Math.round(tokens / 1000)}K tokens. Call compact_after_turn now with instructions on what to keep for whatever comes next in this session, then end your turn without doing anything else. Pass continueWith only if you stopped with unfinished steps to resume on your own.`, [], 'agent');
     quietTurns.add(sessionId);
@@ -436,7 +465,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
 
   /** 空字符串 = 交给 Provider 默认，落库为 null；DeepSeek 没有 Provider 默认，回到 Flash */
   function normalizeModel(provider: Session['provider'], model: string): string | null {
-    const value = model.trim() || (provider === 'deepseek' ? 'deepseek-flash' : null);
+    const fallback = isAcpProvider(provider) ? acpDefaults[provider].model : provider === 'deepseek' ? 'deepseek-flash' : null;
+    const value = model.trim() || fallback;
     if (value && !modelOptions[provider].some((o) => o.value === value)) throw new HubError(400, `${provider} does not support model ${value}`);
     return value;
   }
@@ -502,9 +532,9 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       else fileLines.push(`- ${JSON.stringify(a.name)} (${a.mimeType}, ${formatAttachmentSize(a.size)}): ${path}`);
     }
     if (images.length && session.provider === 'deepseek' && session.model === 'deepseek-v4-pro') throw new HubError(400, 'DeepSeek Pro 不支持图片，请新建 Flash 会话');
-    const compact = attachmentOwner !== 'room' && !workflow && isCompactCommand(session.provider === 'gemini' ? text.trimStart() : text);
+    const compact = attachmentOwner !== 'room' && !workflow && isCompactCommand(isAcpProvider(session.provider) ? text.trimStart() : text);
     if (compact) {
-      if (session.provider === 'gemini' && text.trim() !== '/compact') throw new HubError(400, "Send /compact on its own in Gemini sessions");
+      if (isAcpProvider(session.provider) && text.trim() !== '/compact') throw new HubError(400, "Send /compact on its own in Antigravity sessions");
       // 压缩是独占的一轮：插进进行中的轮次在两边都没有明确语义
       if (session.status === 'running' || session.status === 'waiting_user') throw new HubError(409, "Can't compact while a turn is running");
       if (isEmptySession(session)) throw new HubError(409, 'Nothing to compact yet');
@@ -520,7 +550,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       ? { kind: 'session', sessionId: sender.id, title: sender.title, provider: sender.provider }
       : { kind: origin === 'user' ? 'user' : 'system' } } });
     // /compact 是 Provider 原生命令，附加署名或回报提示会把它变成普通对话；来源仍保存在事件里。
-    if (compact && session.provider === 'gemini') providerText = '/compact';
+    if (compact && isAcpProvider(session.provider)) providerText = '/compact';
     else if (sender && compact) providerText = text;
     else if (sender) providerText = [
       '[MinDeck session message]',
@@ -539,7 +569,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     if (steered) provider.send(message);
     else dispatch(sessionId, provider, message);
     const config = settings();
-    if (firstText && config.titles.enabled && !session.steward && !session.roomKind && !session.title) {
+    if (firstText && canUseSideModel(config) && !session.steward && !session.roomKind && !session.title) {
       const controller = new AbortController();
       titleJobs.set(sessionId, controller);
       const connection = config.titles.provider === 'deepseek' ? { baseUrl: config.deepseek.baseUrl, apiKey: store.getDeepseekApiKey() } : undefined;
@@ -586,7 +616,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     if (!(provider in providers)) throw new HubError(400, `Unknown provider ${provider}`);
     const defaults = settings()[provider];
     const model = normalizeModel(provider, override.model ?? defaults.model);
-    const effort = (override.effort ?? defaults.effort).trim() || null;
+    const effort = (override.effort ?? defaults.effort).trim() || (isAcpProvider(provider) ? acpDefaults[provider].effort : null);
     const permissionMode = override.permissionMode ?? defaults.permissionMode;
     if (effort && !getEffortOptions(provider, model).some((o) => o.value === effort)) throw new HubError(400, `${provider} model ${model ?? 'Default'} does not support effort ${effort}`);
     if (!permissionModeOptions.some((o) => o.value === permissionMode)) throw new HubError(400, `Unsupported permission mode ${permissionMode}`);
@@ -615,8 +645,10 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       recoveredCallbacks.clear();
     },
     resolveSessionConfig,
+    requireAvailable,
     /** steward：管家会话，cwd 是服务端自己的 data/steward，不走 allowlist；权限模式固定 approval */
     createSession(provider: Session['provider'], cwd: string, override: { model?: string; effort?: string; permissionMode?: PermissionMode; parentId?: string; scheduleId?: string; steward?: boolean; roomKind?: Session['roomKind'] } = {}): Session {
+      requireAvailable(provider);
       // cwd 只能是 UI 里添加过的工作区（方案 §11.3 allowlist）
       if (!override.steward && override.roomKind !== 'lead' && override.roomKind !== 'advisor' && !store.getWorkspaceByPath(cwd)) throw new HubError(400, `cwd is not a registered workspace`);
       const { model, effort, permissionMode } = resolveSessionConfig(provider, override.steward ? { ...override, permissionMode: 'approval' } : override);
@@ -629,7 +661,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
 
     settings,
     updateSettings(next: UpdateSettingsBody) {
-      const defaults = { ...next, gemini: next.gemini ?? settings().gemini };
+      const previous = settings();
+      const defaults = { ...next, gemini: next.gemini ?? previous.gemini, 'agy-claude': next['agy-claude'] ?? previous['agy-claude'] };
       for (const provider of providerIds) {
         const model = defaults[provider].model.trim();
         const effort = defaults[provider].effort.trim();
@@ -638,12 +671,14 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         if (effort && !getEffortOptions(provider, model).some((o) => o.value === effort)) throw new HubError(400, `${provider} model ${model ?? 'Default'} does not support effort ${effort}`);
         if (!permissionModeOptions.some((o) => o.value === permissionMode)) throw new HubError(400, `Unsupported permission mode ${permissionMode}`);
       }
-      const titles = next.titles ?? settings().titles;
-      const reviewer = next.reviewer ?? settings().reviewer;
+      function withEnabled<P extends Session['provider']>(provider: P) {
+        return { ...defaults[provider], enabled: defaults[provider].enabled ?? previous[provider].enabled ?? true };
+      }
+      const titles = next.titles ?? previous.titles;
+      const reviewer = next.reviewer ?? previous.reviewer;
       if (!Object.hasOwn(modelOptions, reviewer.provider)) throw new HubError(400, 'Invalid review provider');
-      if (titles.provider === 'gemini' || typeof titles.enabled !== 'boolean' || !Object.hasOwn(modelOptions, titles.provider) || !modelOptions[titles.provider].some((o) => o.value === titles.model)) throw new HubError(400, 'Invalid title provider or model');
-      if (titles.enabled && titles.provider === 'deepseek' && !(next.deepseek.apiKey === undefined ? store.getDeepseekApiKey() : next.deepseek.apiKey.trim())) throw new HubError(400, '请先配置 DeepSeek API Key');
-      const steward = next.steward ?? settings().steward;
+      if (isAcpProvider(titles.provider) || typeof titles.enabled !== 'boolean' || !Object.hasOwn(modelOptions, titles.provider) || !modelOptions[titles.provider].some((o) => o.value === titles.model)) throw new HubError(400, 'Invalid title provider or model');
+      const steward = next.steward ?? previous.steward;
       if (!Object.hasOwn(modelOptions, steward.provider)) throw new HubError(400, 'Invalid steward provider');
       if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(steward.briefTime)) throw new HubError(400, 'Invalid steward brief time');
       const stewardConfig = resolveSessionConfig(steward.provider, { model: steward.model, effort: steward.effort });
@@ -651,10 +686,15 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       let url: URL;
       try { url = new URL(baseUrl); } catch { throw new HubError(400, 'DeepSeek API 地址不是有效 URL'); }
       if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new HubError(400, 'DeepSeek API 地址必须是无凭据、查询参数或片段的 HTTP(S) URL');
-      const { apiKey, ...deepseek } = next.deepseek;
+      const { apiKey, ...deepseek } = withEnabled('deepseek');
       if (apiKey !== undefined) store.setDeepseekApiKey(apiKey.trim());
-      const codex = { ...next.codex, customInstructions: next.codex.customInstructions?.trim() ?? settings().codex.customInstructions };
-      store.setSettings({ titles, reviewer, steward: { provider: steward.provider, model: stewardConfig.model ?? '', effort: stewardConfig.effort ?? '', briefTime: steward.briefTime }, claude: next.claude, gemini: defaults.gemini, codex, deepseek: { ...deepseek, baseUrl, model: deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() } });
+      const codex = { ...withEnabled('codex'), customInstructions: next.codex.customInstructions?.trim() ?? previous.codex.customInstructions };
+      store.setSettings({
+        titles, reviewer, codex,
+        steward: { provider: steward.provider, model: stewardConfig.model ?? '', effort: stewardConfig.effort ?? '', briefTime: steward.briefTime },
+        claude: withEnabled('claude'), gemini: withEnabled('gemini'), 'agy-claude': withEnabled('agy-claude'),
+        deepseek: { ...deepseek, baseUrl, model: deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() },
+      });
     },
 
     getSession: (id: string) => withBackground(getSession(id)),
@@ -695,14 +735,14 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
 
     /** 换 Provider 只对空会话开放：Provider 进程在首条消息时才惰性启动，之前换只是改一列；有过消息就不该换（上下文在 Provider 那边） */
     setProvider(sessionId: string, provider: Session['provider']): Session {
-      if (!(provider in providers)) throw new HubError(400, `Unknown provider ${provider}`);
+      requireAvailable(provider);
       const session = getSession(sessionId);
       if (session.roomKind) throw new HubError(409, 'Room sets the provider for this session');
       if (session.provider === provider) return session;
       if (!isEmptySession(session)) throw new HubError(409, 'Session already has messages; start a new session to use another agent');
       // model / effort 两个 Provider 不通用，按新 Provider 的设置默认值重来；permissionMode 与 Provider 无关，保留
-      const defaults = settings()[provider];
-      store.setSessionProvider(sessionId, provider, defaults.model.trim() || null, defaults.effort.trim() || null);
+      const { model, effort } = resolveSessionConfig(provider, {});
+      store.setSessionProvider(sessionId, provider, model, effort);
       return getSession(sessionId);
     },
 
@@ -712,7 +752,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       if (!isEmptySession(session)) throw new HubError(409, 'Session already has messages; start a new session to change the model');
       const nextModel = normalizeModel(session.provider, model);
       const nextEffort = effort.trim() && getEffortOptions(session.provider, nextModel).some((o) => o.value === effort.trim()) ? effort.trim() : null;
-      store.setSessionProvider(sessionId, session.provider, nextModel, nextEffort);
+      store.setSessionProvider(sessionId, session.provider, nextModel, nextEffort ?? (isAcpProvider(session.provider) ? acpDefaults[session.provider].effort : null));
       return getSession(sessionId);
     },
 
@@ -722,6 +762,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
      */
     async forkSession(sessionId: string, beforeSeq: number | undefined, rewind: boolean): Promise<Session> {
       const source = getSession(sessionId);
+      requireAvailable(source.provider);
       if (source.status === 'running' || source.status === 'waiting_user') throw new HubError(409, 'Session is running; stop it or wait for it to finish before forking');
       if (source.roomKind === 'lead' || source.roomKind === 'advisor' || source.roomKind === 'scout') throw new HubError(409, 'This Room session has a restricted tool policy and cannot be forked');
       const events = store.eventsAfter(sessionId, 0);
@@ -733,10 +774,11 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       const lastEnd = kept.findLast((e) => e.type === 'turn.completed' || e.type === 'turn.failed');
       let providerSessionId: string | null = null;
       if (lastStart) {
-        if (source.provider === 'gemini') throw new HubError(409, 'Antigravity does not provide a fork point for this turn');
+        if (isAcpProvider(source.provider)) throw new HubError(409, 'Antigravity does not provide a fork point for this turn');
         const anchor = lastEnd && lastEnd.seq > lastStart.seq ? lastEnd.payload.anchor : undefined;
         if (!anchor || !source.providerSessionId) throw new HubError(409, 'Cannot fork here: the previous turn has no fork point (it ran before forking was supported, or was cut short by a Hub restart)');
         providerSessionId = await forks[source.provider](source.providerSessionId, anchor, source.cwd);
+        requireAvailable(source.provider);
       }
       const now = new Date().toISOString();
       const session: Session = {
@@ -875,7 +917,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
 
     /** 当前轮结束后压缩上下文；Codex 的 /compact 不接受压缩指示，不支持 */
     compactAfterTurn(sessionId: string, instructions: string, continueWith?: string) {
-      if (getSession(sessionId).provider === 'gemini') throw new HubError(400, 'Gemini sessions support manual /compact only');
+      if (isAcpProvider(getSession(sessionId).provider)) throw new HubError(400, 'Antigravity sessions support manual /compact only');
       if (getSession(sessionId).provider === 'codex') throw new HubError(400, 'Codex sessions do not support compaction instructions');
       pendingCompacts.set(sessionId, { instructions, continueWith });
     },
@@ -976,7 +1018,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
      */
     async reviewIdleSessions(now: Date) {
       const config = settings();
-      if (reviewJob || closing || !config.titles.enabled || now.getTime() < reviewPausedUntil) return;
+      if (reviewJob || closing || !canUseSideModel(config) || now.getTime() < reviewPausedUntil) return;
       store.archiveFinished(new Date(now.getTime() - 7 * 86_400_000).toISOString());
       const target = store.nextSessionToReview(new Date(now.getTime() - 86_400_000).toISOString());
       if (!target) return;
@@ -1033,6 +1075,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       getSession(sessionId);
       const config = settings();
       if (!config.titles.enabled) throw new HubError(400, 'Turn on AI titles in Settings to draft todos');
+      if (!canUseSideModel(config)) return { title: '', note: '' };
       const text = await askSideModel(config.titles, draftInstructions, JSON.stringify({ conversation_tail: transcript(sessionId) }), 4096, new AbortController(), sideConnection(config));
       const draft = jsonIn(text);
       if (typeof draft.title !== 'string' || !draft.title.trim()) throw new HubError(502, 'The model returned no title');
@@ -1066,6 +1109,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       const request = store.getPending(requestId);
       if (!request) throw new HubError(404, 'Request not found');
       if (resolution.kind !== request.kind) throw new HubError(400, `Request kind is ${request.kind}, got ${resolution.kind}`);
+      if (request.kind === 'question' && request.delivery === 'async' && !request.secret) requireAvailable(getSession(request.sessionId).provider);
       if (request.kind === 'question' && request.secret && resolution.kind === 'question') {
         // 值只进 secrets 表：resolution、user_input.resolved 事件和发回的消息里都不带
         const value = resolution.response ?? '';

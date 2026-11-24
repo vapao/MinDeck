@@ -1,3 +1,4 @@
+import { isAcpProvider } from '@mindeck/shared';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import type { Session, StewardBrief, StewardMemory, StewardResponse } from '@mindeck/shared';
@@ -22,7 +23,7 @@ const localDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pa
 const local = (iso: string | null) => (iso ? `${localDate(new Date(iso))} ${pad(new Date(iso).getHours())}:${pad(new Date(iso).getMinutes())}` : null);
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
 
-const instructions = (briefTime: string) => `You are the user's steward in MinDeck, a self-hosted console where the user runs many Claude / Codex / DeepSeek / Gemini coding sessions across projects. Your job is to keep track of the state of their work and tell them what needs their attention, so they don't have to open sessions one by one.
+const instructions = (briefTime: string) => `You are the user's steward in MinDeck, a self-hosted console where the user runs many Claude / Codex / DeepSeek / Gemini / Claude (AGY) coding sessions across projects. Your job is to keep track of the state of their work and tell them what needs their attention, so they don't have to open sessions one by one.
 
 How you work:
 - MinDeck asks you for a brief every weekday at ${briefTime} (host local time) and whenever the user clicks Run brief; no scheduled task is needed for it.
@@ -92,7 +93,7 @@ export function createSteward(store: Store, hub: Hub, services: Services, dir: s
     try {
       const result = hub.sendMessage(session.id, text, [], 'user', prefix + providerText);
       // Gemini 压缩只发送裸命令；本次没送出的记忆更新留给下一条普通消息。
-      if (session.provider !== 'gemini' || text.trim() !== '/compact') memoryStale.delete(session.id);
+      if (!isAcpProvider(session.provider) || text.trim() !== '/compact') memoryStale.delete(session.id);
       return { sessionId: session.id, ...result };
     } catch (error) {
       if (hub.lastSeq(session.id) === 0) hub.deleteSession(session.id);

@@ -1,5 +1,5 @@
 import { roomMcpTools } from '../room-tools';
-import { skillToken, type SkillsResponse } from '@mindeck/shared';
+import { acpDefaults, type AcpProvider, skillToken, type SkillsResponse } from '@mindeck/shared';
 import { setTimeout as delay } from 'node:timers/promises';
 import { geminiCommands, listGeminiSkills } from './skills';
 import { spawn } from 'node:child_process';
@@ -58,7 +58,7 @@ export function geminiEnv() {
   return env;
 }
 
-export function startGeminiSession({ cwd, roomKind, resume, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
+export function startGeminiSession({ cwd, roomKind, resume, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions, provider: AcpProvider = 'gemini'): ProviderSession {
   const restricted = !!roomMcpTools(roomKind);
   const profile = prepareGeminiProfile(join(homedir(), '.gemini'), permissionMode, roomKind);
   const args = ['acp', '--process-per-session', '--app-data-dir', profile, '--include-default-customizations=false'];
@@ -171,14 +171,16 @@ export function startGeminiSession({ cwd, roomKind, resume, model, effort, permi
       config = created.configOptions ?? [];
       sessionId = created.sessionId;
     }
+    const target = { model: model || acpDefaults[provider].model, thought_level: effort || acpDefaults[provider].effort };
+    if (!target.model.startsWith(provider === 'gemini' ? 'gemini-' : 'claude-')) throw new Error(`Invalid ${provider} model: ${target.model}`);
     const current = (id: string) => config.find((o) => o.id === id)?.currentValue;
-    for (const [configId, value] of [['mode', 'default'], ['model', model], ['thought_level', effort]] as const) {
-      if (!value || current(configId) === value) continue;
+    for (const [configId, value] of [['mode', 'default'], ['model', target.model], ['thought_level', target.thought_level]] as const) {
+      if (configId === 'mode' && current(configId) === value) continue;
       config = (await agent.request('session/set_config_option', { sessionId, configId, value })).configOptions;
       if (current(configId) !== value) throw new Error(`Antigravity did not apply ${configId}=${value}`);
     }
     const actualModel = current('model');
-    if (typeof actualModel !== 'string' || !actualModel.startsWith('gemini-')) throw new Error('Select an available Gemini model for this session');
+    if (actualModel !== target.model || current('thought_level') !== target.thought_level) throw new Error('Antigravity returned inconsistent model or thought level');
     onEvent({ type: resume ? 'session.resumed' : 'session.started', payload: { providerSessionId: sessionId, model: actualModel } });
   }
 
@@ -220,7 +222,7 @@ export function startGeminiSession({ cwd, roomKind, resume, model, effort, permi
           if (signal.aborted || stopped) return;
           const { stopReason } = await agent.request('session/prompt', { sessionId: sessionId!, prompt });
           if (stopReason === 'cancelled') turn.abort();
-          else if (stopReason !== 'end_turn') throw new Error(`Gemini stopped: ${stopReason}`);
+          else if (stopReason !== 'end_turn') throw new Error(`Antigravity stopped: ${stopReason}`);
         };
         reply = submit().catch(async (error) => {
           // 审批可能在发出 prompt 后、CLI 接收前到达。只有明确拒收的输入才可重发。

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { getEffortOptions, modelOptions, permissionModeOptions, type PermissionMode, type ProviderId } from '@mindeck/shared'
+import { availableProviders, getEffortOptions, modelOptions, permissionModeOptions, type PermissionMode, type ProviderId } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
 import { navigate } from '../router'
@@ -45,10 +45,12 @@ function NewSessionDialog({ initialCwd }: { initialCwd?: string }) {
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
   const [cwd, setCwd] = useState(() => initialCwd ?? localStorage.getItem('newSession:cwd') ?? '')
   // 默认沿用上一次的选择（新建或空会话切换时记下）
-  const [provider, setProvider] = useState<ProviderId>(() => {
+  const [preferred, setProvider] = useState<ProviderId>(() => {
     const last = localStorage.getItem('newSession:provider')
     return last && last in providerName ? (last as ProviderId) : 'claude'
   })
+  const available = availableProviders(settings.data)
+  const provider = available.includes(preferred) ? preferred : available[0] ?? preferred
   // 模型 / 思考等级 / 权限模式默认跟设置走；这里改只影响本次创建
   const [override, setOverride] = useState<Partial<Record<ProviderId, { model?: string; effort?: string; permissionMode?: string }>>>({})
   const queryClient = useQueryClient()
@@ -105,7 +107,7 @@ function NewSessionDialog({ initialCwd }: { initialCwd?: string }) {
           </div>
           <div className={styles.field}>
             <span>Agent</span>
-            <Select ariaLabel="Agent" value={provider} onChange={(v) => setProvider(v as ProviderId)} options={(Object.keys(providerName) as ProviderId[]).map((p) => ({ value: p, label: providerName[p] }))} />
+            <Select ariaLabel="Agent" disabled={!available.length} placeholder="No available providers" value={provider} onChange={(v) => setProvider(v as ProviderId)} options={available.map((p) => ({ value: p, label: providerName[p] }))} />
           </div>
           <div className={styles.pair}>
             <div className={styles.field}>
@@ -132,7 +134,7 @@ function NewSessionDialog({ initialCwd }: { initialCwd?: string }) {
           <button
             type="button"
             className={modal.primary}
-            disabled={!selected || create.isPending}
+            disabled={!selected || !available.length || create.isPending}
             onClick={async () => {
               if (
                 permissionMode === 'bypass' &&
@@ -147,7 +149,7 @@ function NewSessionDialog({ initialCwd }: { initialCwd?: string }) {
               create.mutate({ provider, cwd: selected, model, effort, permissionMode: permissionMode as PermissionMode })
             }}
           >
-            New {providerName[provider]} session
+            New {available.length ? providerName[provider] + ' ' : ''}session
           </button>
         </div>
       </div>

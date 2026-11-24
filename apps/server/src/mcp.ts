@@ -148,14 +148,14 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       prompt: z.string().min(1).describe('First message for the new session'),
       workspace: z.string().optional().describe('Project path from list_workspaces; defaults to your own project'),
       model: z.string().optional().describe(`Only when the user asked for a specific model; defaults to MinDeck settings. ${Object.entries(modelOptions).map(([p, options]) => `${p}: ${options.map((o) => o.value).join(', ')}`).join('; ')}`),
-      effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort; defaults to MinDeck settings. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')} (ultra not on every model); deepseek: none; gemini: ${effortOptions.gemini.map((o) => o.value).join(', ')}`),
+      effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort; defaults to MinDeck settings. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')} (ultra not on every model); deepseek: none; gemini and agy-claude: ${effortOptions.gemini.map((o) => o.value).join(', ')}`),
       notify: z.boolean().optional().describe(notifyDescription),
     },
   }, async ({ provider, prompt, workspace, model, effort, notify = false }) => {
     const cwd = workspace ?? hub.getSession(callerId).cwd;
     // 先校验再弹卡，不让人批一张注定失败的请求
     if (!store.getWorkspaceByPath(cwd)) throw new HubError(400, `${cwd} is not a MinDeck project; see list_workspaces`);
-    if (provider === 'deepseek' && !hub.settings().deepseek.apiKeyConfigured) throw new HubError(400, 'DeepSeek API Key is not configured in MinDeck settings');
+    hub.requireAvailable(provider);
     // 解析成具体值再上审批卡：批准的就是实际要用的，审批期间改设置也不会换掉
     const config = hub.resolveSessionConfig(provider, { model, effort });
     if (!hub.canSpawn(callerId)) {
@@ -413,7 +413,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       time: z.string().describe(timeDesc),
       workspace: z.string().optional().describe('Project path from list_workspaces; defaults to your own project'),
       model: z.string().optional().describe(`Only when the user asked for a specific model. ${Object.entries(modelOptions).map(([p, options]) => `${p}: ${options.map((o) => o.value).join(', ')}`).join('; ')}`),
-      effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')}; deepseek: none; gemini: ${effortOptions.gemini.map((o) => o.value).join(', ')}`),
+      effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')}; deepseek: none; gemini and agy-claude: ${effortOptions.gemini.map((o) => o.value).join(', ')}`),
     },
   }, async ({ name, provider, prompt, kind, time, workspace, model, effort }) => {
     const resolved = hub.resolveSessionConfig(provider, { model, effort });

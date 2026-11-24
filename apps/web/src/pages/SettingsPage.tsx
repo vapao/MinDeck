@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronLeft, Eye, EyeOff } from 'lucide-react'
-import { providerIds, getEffortOptions, modelOptions, permissionModeOptions, type ProviderId, type Settings, type UpdateSettingsBody } from '@mindeck/shared'
+import { availableProviders, isAcpProvider, providerIds, getEffortOptions, modelOptions, permissionModeOptions, type ProviderId, type Settings, type UpdateSettingsBody } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
 import { backToTab } from '../router'
@@ -15,7 +15,7 @@ import layout from './SettingsPage.module.css'
 // 应用级默认值：新建会话时用；已有会话不受影响。是否生效看会话头部的模型标签。
 
 type SettingsTab = 'providers' | 'features' | 'mac' | 'secrets'
-type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'titles' | 'steward'
+type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'reviewer' | 'titles' | 'steward'
 
 const tabs: readonly { id: SettingsTab; label: string }[] = [
   { id: 'providers', label: 'Providers' },
@@ -498,13 +498,21 @@ export function SettingsPage() {
                     <button
                       type="button"
                       className={styles.secondary}
-                      disabled={savingCount > 0 || testConnection.isPending || keyDirty || Boolean(sectionErrors.deepseekBaseUrl)}
+                      disabled={settings.deepseek.enabled === false || savingCount > 0 || testConnection.isPending || keyDirty || Boolean(sectionErrors.deepseekBaseUrl)}
                       onClick={() => void onTestDeepseek()}
                     >
                       {testConnection.isPending ? 'Testing…' : 'Test connection'}
                     </button>
                   )}
                 </div>
+                <label className={`${styles.field} ${layout.field}`}>
+                  <span>Enabled</span>
+                  <input type="checkbox" aria-label={providerName[p] + ' enabled'} checked={settings[p].enabled !== false}
+                    onChange={(e) => {
+                      const enabled = e.currentTarget.checked
+                      void commitServer(p, (base) => ({ ...base, [p]: { ...base[p], enabled } }))
+                    }} />
+                </label>
                 {p === 'deepseek' && <>
                   <div className={`${styles.field} ${layout.field}`}>
                     <label htmlFor="deepseek-base-url">API endpoint</label>
@@ -656,6 +664,16 @@ export function SettingsPage() {
             ))}
 
           {tab === 'features' && settings && <>
+            <section className={layout.section} aria-labelledby="reviewer-heading">
+              <div className={layout.sectionHead}><h2 id="reviewer-heading">Reviews</h2></div>
+              <div className={`${styles.field} ${layout.field}`}>
+                <span>Preferred reviewer</span>
+                <Select ariaLabel="Default reviewer" value={settings.reviewer.provider}
+                  options={availableProviders(settings).map((value) => ({ value, label: providerName[value] }))}
+                  onChange={(value) => void commitServer('reviewer', (base) => ({ ...base, reviewer: { provider: value as ProviderId } }))} />
+              </div>
+              {sectionErrors.reviewer && <div className={styles.error}>{sectionErrors.reviewer}</div>}
+            </section>
             {settings.titles && (
               <section className={layout.section} aria-labelledby="titles-heading">
                 <div className={layout.sectionHead}><h2 id="titles-heading">AI session titles</h2></div>
@@ -673,7 +691,7 @@ export function SettingsPage() {
                   <Select
                     ariaLabel="Title provider"
                     value={settings.titles.provider}
-                    options={providerIds.filter((p) => p !== 'gemini').map((value) => ({ value, label: providerName[value] }))}
+                    options={availableProviders(settings).filter((p) => !isAcpProvider(p)).map((value) => ({ value, label: providerName[value] }))}
                     onChange={(v) => {
                       const provider = v as ProviderId
                       void commitServer('titles', (base) => ({ ...base, titles: { ...base.titles, provider, model: modelOptions[provider][0]!.value } }))
@@ -702,7 +720,7 @@ export function SettingsPage() {
                   <Select
                     ariaLabel="Steward provider"
                     value={settings.steward.provider}
-                    options={providerIds.map((value) => ({ value, label: providerName[value] }))}
+                    options={availableProviders(settings).map((value) => ({ value, label: providerName[value] }))}
                     onChange={(v) => {
                       const provider = v as ProviderId
                       void commitServer('steward', (base) => ({

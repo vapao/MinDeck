@@ -1,7 +1,14 @@
 // Domain 类型与 REST / WS 契约。只定义当前切片用到的部分（方案 §7.2、§14）。
 
-export const providerIds = ['claude', 'codex', 'deepseek', 'gemini'] as const;
+export const providerIds = ['claude', 'codex', 'deepseek', 'gemini', 'agy-claude'] as const;
 export type ProviderId = typeof providerIds[number];
+
+export type AcpProvider = 'gemini' | 'agy-claude';
+export const isAcpProvider = (p: ProviderId): p is AcpProvider => p === 'gemini' || p === 'agy-claude';
+export const acpDefaults = {
+  gemini: { model: 'gemini-4-neon', effort: 'high' },
+  'agy-claude': { model: 'claude-opus-5-5', effort: 'medium' },
+} as const;
 
 export type SessionStatus = 'idle' | 'running' | 'waiting_user' | 'error';
 
@@ -59,12 +66,13 @@ export const permissionModeOptions: readonly SelectOption[] = [
 ];
 
 /** 应用级默认值：新建会话时未覆盖就用它；model / effort 空字符串 = 交给 Provider 默认 */
-export type ProviderDefaults = { model: string; effort: string; permissionMode: PermissionMode };
+export type ProviderDefaults = { enabled?: boolean; model: string; effort: string; permissionMode: PermissionMode };
 export type TitleSettings = { enabled: boolean; provider: ProviderId; model: string };
 /** 管家用的 Provider / 模型 / 思考等级；model / effort 空字符串 = Provider 默认。改了之后下一条消息起换新会话 */
 /** briefTime：工作日自动简报的时间，HH:mm，主机本地时间 */
 export type StewardSettings = { provider: ProviderId; model: string; effort: string; briefTime: string };
 export type Settings = {
+  'agy-claude': ProviderDefaults;
   gemini: ProviderDefaults;
   claude: ProviderDefaults;
   codex: ProviderDefaults & { customInstructions: string };
@@ -74,8 +82,21 @@ export type Settings = {
   deepseek: ProviderDefaults & { baseUrl: string; apiKeyConfigured: boolean };
 };
 
+export function getProviderUnavailableReason(settings: Settings, provider: ProviderId): string | undefined {
+  if (settings[provider].enabled === false) return `${provider} is disabled in Settings`;
+  if (provider === 'deepseek' && !settings.deepseek.apiKeyConfigured) return 'Configure the DeepSeek API key in Settings';
+}
+
+export function availableProviders(settings?: Settings): ProviderId[] {
+  return settings ? providerIds.filter((p) => !getProviderUnavailableReason(settings, p)) : [];
+}
+
 /** 各 Provider 支持的模型，手工维护的硬编码列表，不做动态拉取；出新模型时手动改这里 */
 export const modelOptions: Record<ProviderId, readonly SelectOption[]> = {
+  'agy-claude': [
+    { value: 'claude-opus-5-5', label: 'Opus 5.5' },
+    { value: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
+  ],
   gemini: [
     { value: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
     { value: 'gemini-4-neon', label: 'Gemini 4 Neon' },
@@ -102,12 +123,14 @@ export const modelOptions: Record<ProviderId, readonly SelectOption[]> = {
 };
 
 /** 各 Provider 接受的思考等级（Claude：SDK EffortLevel；Codex：model_reasoning_effort），同样手工维护 */
+const acpEfforts = [
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+];
 export const effortOptions: Record<ProviderId, readonly SelectOption[]> = {
-  gemini: [
-    { value: 'low', label: 'Low' },
-    { value: 'medium', label: 'Medium' },
-    { value: 'high', label: 'High' },
-  ],
+  gemini: acpEfforts,
+  'agy-claude': acpEfforts,
   deepseek: [],
   claude: [
     { value: 'low', label: 'Low' },
@@ -323,7 +346,8 @@ export type CoordinateRole = typeof coordinateRoles[number];
 export const maxCoordinateConstraints = 2000;
 export type CoordinateConfig = { stopAt: CoordinateStopAt; gitPolicy?: CoordinateGitPolicy; roles?: CoordinateRole[]; constraints?: string };
 export type InlineWorkflow = { kind: 'clarify' } | { kind: 'simplify' } | { kind: 'coordinate'; config: CoordinateConfig };
-export const defaultReviewer = (provider: ProviderId): ProviderId => provider === 'codex' ? 'claude' : 'codex';
+export const defaultReviewer = (provider: ProviderId, preferred?: ProviderId): ProviderId =>
+  preferred && preferred !== provider ? preferred : provider === 'codex' ? 'claude' : 'codex';
 
 export type StartReviewBody = { kind: 'clarify' | 'plan' | 'code' | 'simplify'; focus?: string; provider?: ProviderId; autoNotify?: boolean; includeContext?: boolean };
 export type StartReviewResponse = Session;
@@ -512,7 +536,8 @@ export type StewardMessageResponse = SendMessageResponse & { sessionId: string }
 
 /** GET / PUT /api/settings */
 export type SettingsResponse = Settings;
-export type UpdateSettingsBody = Omit<Settings, 'gemini' | 'codex' | 'deepseek' | 'steward' | 'reviewer'> & {
+export type UpdateSettingsBody = Omit<Settings, 'agy-claude' | 'gemini' | 'codex' | 'deepseek' | 'steward' | 'reviewer'> & {
+  'agy-claude'?: ProviderDefaults;
   gemini?: ProviderDefaults;
   codex: ProviderDefaults & { customInstructions?: string };
   steward?: StewardSettings;
@@ -532,9 +557,9 @@ export type ResolvePendingResponse = { seq: number };
 
 // ---- Room ----
 
-export const roomProviders = ['codex', 'claude', 'gemini', 'deepseek'] as const;
+export const roomProviders = ['codex', 'claude', 'gemini', 'deepseek', 'agy-claude'] as const;
 export type RoomProvider = typeof roomProviders[number];
-export const roomMention = /((?<=^|\s)@(?:codex|claude|gemini|deepseek|all)(?![a-z0-9_-]))/gi;
+export const roomMention = /((?<=^|\s)@(?:codex|claude|gemini|deepseek|agy-claude|all)(?![a-z0-9_-]))/gi;
 export function roomSpeakers(mentions: string[], enabled: RoomProvider[], available: RoomProvider[], speakers: RoomProvider[] = []) {
   const selected = new Set(mentions.length || speakers.length ? speakers : enabled);
   for (const token of mentions) {
@@ -546,7 +571,7 @@ export function roomSpeakers(mentions: string[], enabled: RoomProvider[], availa
 }
 export type RoomTaskMode = 'scout' | 'execute';
 export type RoomKind = 'lead' | 'advisor' | RoomTaskMode;
-export type RoomConfig = { lead: RoomProvider; enabled: RoomProvider[] };
+export type RoomConfig = { lead: RoomProvider | null; enabled: RoomProvider[] };
 export type RoomTask = { mode: RoomTaskMode; workspace: string; alias: string };
 export type RoomPayloads = {
   user: { text: string; attachments: Attachment[] };
@@ -559,6 +584,7 @@ export type RoomEntry<K extends keyof RoomPayloads = keyof RoomPayloads> = {
   [P in K]: { seq: number; kind: P; provider: ProviderId | null; model: string | null; sessionId: string | null; payload: RoomPayloads[P]; createdAt: string }
 }[K];
 export type RoomState = {
+  available: RoomProvider[];
   config: RoomConfig;
   members: Partial<Record<RoomProvider, Session>>;
   tasks: Session[];
@@ -566,7 +592,7 @@ export type RoomState = {
 };
 export type RoomPage = { entries: RoomEntry[]; hasMore: boolean };
 export type RoomResponse = RoomState & RoomPage;
-export type UpdateRoomConfigBody = Partial<RoomConfig>;
+export type UpdateRoomConfigBody = { lead?: RoomProvider; enabled?: RoomProvider[] };
 export type RoomInterruptBody = { provider?: RoomProvider };
 /** 本轮取 @ 点名与 speakers 的并集，两者均为空时使用常驻开关。 */
 export type RoomMessageBody = { text: string; attachmentIds?: string[]; speakers?: RoomProvider[] };

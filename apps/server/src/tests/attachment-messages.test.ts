@@ -16,7 +16,7 @@ test('dispatch and steer pass file paths only to the provider and keep native im
   const files = createAttachmentStore(store, join(root, 'uploads'));
   const sent: OutgoingMessage[] = [];
   const start = () => ({ send: (message: OutgoingMessage) => sent.push(message), close() {}, async interrupt() {} });
-  const hub = createHub(store, files, (id) => mindeckMcpFor('http://localhost:0/mcp', id), createPush(store), { claude: start, codex: start, deepseek: start, gemini: start });
+  const hub = createHub(store, files, (id) => mindeckMcpFor('http://localhost:0/mcp', id), createPush(store), { claude: start, codex: start, deepseek: start, gemini: start, 'agy-claude': start });
   t.after(() => { hub.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
   store.createWorkspace({ id: 'w', path: root, alias: 'test', createdAt: new Date().toISOString() });
   store.setDeepseekApiKey('test');

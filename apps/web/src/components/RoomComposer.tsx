@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, File, LoaderCircle, Paperclip, Square, Star, X } from 'lucide-react'
-import { maxAttachmentBytes, maxAttachmentsPerMessage, roomMention, roomProviders, roomSpeakers, type Attachment, type RoomConfig, type RoomProvider, type Settings } from '@mindeck/shared'
+import { maxAttachmentBytes, maxAttachmentsPerMessage, roomMention, isAcpProvider, roomSpeakers, type Attachment, type RoomConfig, type RoomProvider, type Settings } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
 import { readDraft, saveDraft } from '../session/drafts'
@@ -31,7 +31,7 @@ export function RoomComposer({ config, available, deepseek, configuring, onToggl
   const [dragging, setDragging] = useState(false)
   const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null)
   const [index, setIndex] = useState(0)
-  const options = mention ? [...available, 'all' as const].filter((p) => p.startsWith(mention.query.toLowerCase())) : []
+  const options = mention && available.length ? [...available, 'all' as const].filter((p) => p.startsWith(mention.query.toLowerCase())) : []
   const enabled = config.enabled
   const usage = useQuery({ queryKey: ['usage'], queryFn: api.getUsage, refetchInterval: 5000 })
   useEffect(() => { saveDraft('room', text) }, [text])
@@ -70,10 +70,10 @@ export function RoomComposer({ config, available, deepseek, configuring, onToggl
   const speakers = roomSpeakers(mentions, enabled, available)
   const hasImage = files.some((f) => (f.attachment?.mimeType ?? f.mimeType).startsWith('image/'))
   const imageConflict = speakers.has('deepseek') && hasImage && deepseek?.model === 'deepseek-v4-pro'
-  const preflight = speakers.has('deepseek') && deepseek && !deepseek.apiKeyConfigured ? 'Configure the DeepSeek API key in Settings.'
-    : imageConflict ? 'DeepSeek Pro does not accept images. Remove the image or deselect DeepSeek.' : ''
+  const unavailable = [...speakers].find((p) => !available.includes(p))
+  const preflight = unavailable ? providerName[unavailable] + ' is unavailable in Settings.' : imageConflict ? 'DeepSeek Pro does not accept images. Remove the image or deselect DeepSeek.' : ''
   const waitingForSettings = !deepseek && (speakers.has('deepseek') || mentions.some((m) => m.toLowerCase() === '@all'))
-  const eligible = connected && !sending && !configuring && !preflight && !waitingForSettings && speakers.size > 0 &&
+  const eligible = !!config.lead && connected && !sending && !configuring && !preflight && !waitingForSettings && speakers.size > 0 &&
     files.every((f) => f.attachment) && (!!text.trim() || files.length > 0)
   async function send() {
     if (!eligible || locked.current) return
@@ -94,7 +94,7 @@ export function RoomComposer({ config, available, deepseek, configuring, onToggl
   }
   function syncMention(el: HTMLTextAreaElement) {
     const end = el.selectionStart
-    const match = el.value.slice(0, end).match(/(?:^|\s)@([a-z]*)$/i)
+    const match = el.value.slice(0, end).match(/(?:^|\s)@([a-z-]*)$/i)
     setMention(match ? { start: end - match[1].length - 1, end, query: match[1] } : null)
     setIndex(0)
   }
@@ -117,16 +117,15 @@ export function RoomComposer({ config, available, deepseek, configuring, onToggl
   }
   const hint = preflight || error || files.find((f) => f.error)?.error
   return <div className={styles.composer}>
-    <div className={styles.members} aria-label="Room members">{roomProviders.map((p) => {
-      const windows = Object.values(usage.data ?? {}).filter((u) => u.provider === p && (p === 'gemini' || shownTypes.includes(u.rateLimitType)))
+    <div className={styles.members} aria-label="Room members">{available.map((p) => {
+      const windows = Object.values(usage.data ?? {}).filter((u) => u.provider === p && (isAcpProvider(p) || shownTypes.includes(u.rateLimitType)))
       const meter = windows.sort((a, b) => b.utilization - a.utilization || Number(weekPace(b) !== null) - Number(weekPace(a) !== null))[0]
       const danger = windows.some((u) => {
         const pace = weekPace(u)
         return u.utilization >= .9 || (pace !== null && u.utilization > pace)
       })
-      const unavailable = !available.includes(p)
-      return <button key={p} type="button" aria-pressed={enabled.includes(p)} disabled={unavailable || !connected || configuring || sending} onClick={() => onToggle(p)}
-        title={unavailable ? 'Configure DeepSeek API key in Settings' : `Toggle ${providerName[p]} for future messages${meter ? ' · ' + meter.rateLimitType : ''}`}>
+      return <button key={p} type="button" aria-pressed={enabled.includes(p)} disabled={!connected || configuring || sending} onClick={() => onToggle(p)}
+        title={`Toggle ${providerName[p]} for future messages${meter ? ' · ' + meter.rateLimitType : ''}`}>
         {p === config.lead && <Star size={11} className={styles.leadStar} />}
         <span>{providerName[p]}</span>
         {p !== 'deepseek' && <code data-danger={danger || undefined}>{meter ? Math.round(meter.utilization * 100) + '%' : '—'}</code>}

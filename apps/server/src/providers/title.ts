@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import type { TitleSettings } from '@mindeck/shared';
+import { isAcpProvider, type TitleSettings } from '@mindeck/shared';
 import { childEnv } from './claude';
 import { generateCodexTitle } from './codex';
 
@@ -18,6 +18,7 @@ export async function generateTitle(config: TitleSettings, text: string, control
 
 /** 用 AI 标题那套 Provider / 模型做一次无工具、不留会话的独立请求，返回原始文本；60 秒超时 */
 export async function askSideModel(config: TitleSettings, instructions: string, prompt: string, maxTokens: number, controller: AbortController, connection?: { baseUrl: string; apiKey: string }): Promise<string> {
+  if (isAcpProvider(config.provider)) throw new Error('Antigravity does not support AI titles');
   const timeout = setTimeout(() => controller.abort(new Error('Side model request timed out')), 60_000);
   try {
     controller.signal.throwIfAborted();

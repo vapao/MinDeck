@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, ChevronUp, Workflow, DollarSign, File, Folder, FoldVertical, FolderOpen, Hash, Paperclip, LoaderCircle, MessageSquare, MessageSquarePlus, Sparkles, Square, SquareSlash, SquareTerminal, X } from 'lucide-react'
-import { baseMimeType, formatAttachmentSize, isImageMime, maxAttachmentBytes, maxAttachmentsPerMessage, getEffortOptions, modelOptions, type Attachment, skillToken, type EntriesResponse, type ProviderId, type InlineWorkflow, type Session, type SkillsResponse } from '@mindeck/shared'
+import { availableProviders, getProviderUnavailableReason, isAcpProvider, baseMimeType, formatAttachmentSize, isImageMime, maxAttachmentBytes, maxAttachmentsPerMessage, getEffortOptions, modelOptions, type Attachment, skillToken, type EntriesResponse, type ProviderId, type InlineWorkflow, type Session, type SkillsResponse } from '@mindeck/shared'
 import { api } from '../api'
 import { Select } from './Select'
 import { ReviewPanel, type ReviewPage } from './ReviewPanel'
@@ -94,6 +94,8 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
   }, [draftKey])
 
   // 空会话的 Agent / 模型 / 思考等级平时只显示成一段文字，点开才在输入框上方弹出下拉，不占输入区
+  const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
+  const unavailable = settings.data && getProviderUnavailableReason(settings.data, provider)
   const switchable = onSwitchProvider !== undefined && drafts.length === 0
   const [switching, setSwitching] = useState(false)
   const switcher = useRef<HTMLDivElement>(null)
@@ -248,7 +250,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
     let start: number
     if (kind === '/compact') {
       const rest = text.replace(/^\/compact\b\s*/, '')
-      setText(provider === 'gemini' || !rest ? '/compact' : `/compact ${rest}`)
+      setText(isAcpProvider(provider) || !rest ? '/compact' : `/compact ${rest}`)
       requestAnimationFrame(() => {
         el.focus()
         el.setSelectionRange(8, 8)
@@ -316,13 +318,13 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
   const uploading = drafts.some((d) => d.status === 'uploading')
   const failed = drafts.find((d) => d.status === 'error')
   const ids = drafts.flatMap((d) => (d.status === 'done' ? [d.id] : []))
-  const compactNeedsEmptyDraft = provider === 'gemini' && ((text.trim() !== '' && text.trim() !== '/compact') || drafts.length > 0)
-  const canSend = !disabled && !sending && !uploading && !failed && (uploadsAllowed || drafts.length === 0) && (!clarifying || !workflowDisabledReason) && (text.trim() !== '' || ids.length > 0 || (clarifying && !emptyConversation))
+  const compactNeedsEmptyDraft = isAcpProvider(provider) && ((text.trim() !== '' && text.trim() !== '/compact') || drafts.length > 0)
+  const canSend = !unavailable && !disabled && !sending && !uploading && !failed && (uploadsAllowed || drafts.length === 0) && (!clarifying || !workflowDisabledReason) && (text.trim() !== '' || ids.length > 0 || (clarifying && !emptyConversation))
   // 轮次进行中才提示"会排队"，且只在真的写了东西时——空输入框没必要一直挂着
   const queued = running && (text.trim() !== '' || ids.length > 0)
 
   const progressHint = uploading ? 'Uploading files…' : sending ? 'Sending…' : ''
-  const errorHint = failed?.message || (!progressHint && (selectionError || (hintError && hint)))
+  const errorHint = unavailable || failed?.message || (!progressHint && (selectionError || (hintError && hint)))
   const activeHint = failed?.message || progressHint || selectionError || hint
 
   const submit = async () => {
@@ -404,7 +406,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
           <div ref={switcher} className={styles.switcher}>
             <div className={styles.switchField}>
               Agent
-              <Select ariaLabel="Agent" disabled={switchingPending} value={provider} onChange={(p) => onSwitchProvider(p as ProviderId)} options={(Object.keys(providerName) as ProviderId[]).map((p) => ({ value: p, label: providerName[p] }))} />
+              <Select ariaLabel="Agent" disabled={switchingPending} value={provider} onChange={(p) => onSwitchProvider(p as ProviderId)} options={availableProviders(settings.data).map((p) => ({ value: p, label: providerName[p] }))} />
             </div>
             {modelSelect && (
               <>

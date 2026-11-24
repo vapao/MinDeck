@@ -7,15 +7,17 @@ import { geminiEnv } from './index';
 
 type Bucket = { remaining_fraction?: number; reset_time?: string; disabled?: boolean };
 
-function geminiWindows(buckets: Record<string, Bucket>): UsageInfo[] {
+export function quotaWindows(buckets: Record<string, Bucket>): UsageInfo[] {
   return Object.entries(buckets).flatMap(([rateLimitType, bucket]) => {
     const left = bucket.remaining_fraction;
-    if (!rateLimitType.startsWith('gemini-') || bucket.disabled || typeof left !== 'number' || !(left >= 0 && left <= 1)) return [];
+    const provider = rateLimitType.startsWith('gemini-') ? 'gemini'
+      : rateLimitType === '3p-5h' || rateLimitType === '3p-weekly' ? 'agy-claude' : null;
+    if (!provider || bucket.disabled || typeof left !== 'number' || !(left >= 0 && left <= 1)) return [];
     const reset = Date.parse(bucket.reset_time ?? '');
     return [{
-      provider: 'gemini', rateLimitType, utilization: 1 - left,
+      provider, rateLimitType, utilization: 1 - left,
       resetsAt: Number.isFinite(reset) ? Math.floor(reset / 1000) : null,
-      windowMinutes: rateLimitType === 'gemini-weekly' ? 7 * 1440 : null,
+      windowMinutes: rateLimitType.endsWith('-weekly') ? 7 * 1440 : rateLimitType.endsWith('-5h') ? 300 : null,
     }];
   });
 }
@@ -48,11 +50,11 @@ if (quota && Object.keys(quota).length) {
     try {
       for await (const change of watch(dir, { signal: stop.signal })) {
         if (change.filename !== 'snapshot.json') continue;
-        const windows = geminiWindows(JSON.parse(await readFile(join(dir, 'snapshot.json'), 'utf8')));
-        if (!windows.length) throw new Error('Antigravity reported no percentage-based Gemini quota for this account.');
+        const windows = quotaWindows(JSON.parse(await readFile(join(dir, 'snapshot.json'), 'utf8')));
+        if (!windows.length) throw new Error('Antigravity reported no percentage-based Antigravity quota for this account.');
         return windows;
       }
-      throw new Error('Gemini quota snapshot unavailable');
+      throw new Error('Antigravity quota snapshot unavailable');
     } catch (e) {
       throw stop.signal.aborted ? stop.signal.reason : e;
     } finally {

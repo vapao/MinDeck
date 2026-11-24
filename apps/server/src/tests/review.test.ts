@@ -102,7 +102,7 @@ function fixture(t: TestContext) {
     send(message: OutgoingMessage) { sent.push({ message, options }); },
     close() {}, async interrupt() {},
   });
-  const create = () => createHub(store, files, (id) => mindeckMcpFor('http://localhost:0/mcp', id), createPush(store), { claude: start, codex: start, deepseek: start, gemini: start });
+  const create = () => createHub(store, files, (id) => mindeckMcpFor('http://localhost:0/mcp', id), createPush(store), { claude: start, codex: start, deepseek: start, gemini: start, 'agy-claude': start });
   let hub = create();
   const restart = () => { hub.close(); hub = create(); hub.deliverRecoveredCallbacks(); return hub; };
   store.createWorkspace({ id: 'w', path: root, alias: 'test', createdAt: new Date().toISOString() });
@@ -162,8 +162,10 @@ test('coordinate rejects invalid configuration and requires a goal in an empty c
   assert.equal(hub.canSpawn(id), false);
   assert.equal(store.lastSeq(id), 0);
   assert.equal(sent.length, 0);
+  store.setDeepseekApiKey('test');
   const noKey = hub.createSession('deepseek', root);
-  assert.throws(() => hub.sendUserMessage(noKey.id, { text: 'Investigate', workflow: { kind: 'coordinate', config: { stopAt: 'plan' } } }), /Key/);
+  store.setDeepseekApiKey('');
+  assert.throws(() => hub.sendUserMessage(noKey.id, { text: 'Investigate', workflow: { kind: 'coordinate', config: { stopAt: 'plan' } } }), /DeepSeek API key/i);
   assert.equal(hub.canSpawn(noKey.id), false);
 });
 

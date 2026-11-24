@@ -115,6 +115,10 @@
   padding: 6px 0;
 }
 
+.field > input[type="checkbox"] {
+  justify-self: start;
+}
+
 .field > span:first-child,
 .field > label {
   color: var(--text);
