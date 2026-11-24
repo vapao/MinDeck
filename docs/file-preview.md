@@ -75,7 +75,7 @@ bash scripts/install-finder-helper.sh
 - Hub folder：例如 `/Users/you`
 - Mounted folder on this Mac：例如 `/Volumes/aka`
 
-点击设置页底部的 Save changes 后，用 Test Finder 打开映射根目录，在 Finder 中确认。未保存的修改会禁用测试按钮。映射只保存在当前浏览器。同一浏览器更换 Hub 地址会有独立设置。映射按完整目录前缀匹配，不将 `/Users/aka-other` 当成 `/Users/aka` 的子目录。
+修改后失焦或回车即自动保存，随后可用 Test Finder 打开映射根目录，在 Finder 中确认；必填路径为空或格式无效时禁用测试按钮。映射只保存在当前浏览器。同一浏览器更换 Hub 地址会有独立设置。映射按完整目录前缀匹配，不将 `/Users/aka-other` 当成 `/Users/aka` 的子目录。
 
 点击 Show in Finder 后，浏览器可能首次要求允许启动辅助应用。文件在 Finder 中选中；目录直接打开。辅助应用只接收路径并调用系统 Finder API，不将参数传给 shell。路径不存在时提示检查挂载和映射。网页无法可靠判断辅助应用是否安装或操作是否成功。设置页测试、项目页、会话输入框和文件预览的 Finder / Terminal 入口直接唤起助手，不弹出常规打开提示；安装及排查步骤收在设置页的 Nothing opens?。缺少目录映射或 SSH 主机时仍弹出具体配置提示，Open setup 直接定位设置页安装区域。
 
@@ -85,7 +85,7 @@ bash scripts/install-finder-helper.sh
 
 ## 项目 SSH 终端
 
-远程模式下，桌面输入框底部的 Open in Terminal 图标位于 Start fresh 左侧。Settings → iTerm2 on this Mac 中填写 MacBook `~/.ssh/config` 的主机别名（如 `mac-mini`），也可填写 `user@hostname`；端口、密钥等放在 SSH config 中。点击页尾 Save changes 后，该设置只保存在当前浏览器；未配置时按钮提示设置。Test SSH 使用已保存的主机，在 Hub folder（未填时为 `/`）打开 SSH，由用户在 iTerm2 中确认结果，不在网页上报告连接成功。
+远程模式下，桌面输入框底部的 Open in Terminal 图标位于 Start fresh 左侧。Settings → This Mac → iTerm2 on this Mac 中填写 MacBook `~/.ssh/config` 的主机别名（如 `mac-mini`），也可填写 `user@hostname`；端口、密钥等放在 SSH config 中。失焦或回车自动保存到当前浏览器；未配置时按钮提示设置。Test SSH 使用已保存的主机，在 Hub folder（未填时为 `/`）打开 SSH，由用户在 iTerm2 中确认结果，不在网页上报告连接成功。
 
 重新运行安装脚本更新辅助应用。首次调用可能要求允许 MinDeck Finder 控制 iTerm2；可在 macOS「系统设置 → 隐私与安全性 → 自动化」管理。辅助应用会在已有 iTerm2 窗口新建标签页，没有窗口则新建窗口，执行 SSH 并进入会话原始 cwd，随后启动远端登录 Shell。新建 session 先启动 `/bin/zsh -l`，再输入 SSH 命令；SSH 失败或结束后保留本地提示符，便于查看错误和重试。不会使用 Finder 映射，不会向已有 session 写命令。SSH 密码和主机确认在终端中处理。
 

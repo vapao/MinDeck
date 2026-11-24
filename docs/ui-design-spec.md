@@ -148,8 +148,8 @@ Automations（`/schedules`）：顶栏标题 + New task（描边按钮）；内�
 - Claude、Codex、DeepSeek 是同级选项；设置页以轻量分组展示，内容最大宽度 800px；不使用外层卡片描边，仅在分组标题下使用分隔线，字段行上下内边距 6px、分组间距 20px。分组标题 16px / 600 / `--text-strong`，字段标题 13px / 500 / `--text`；桌面端左侧标题、右侧控件，600px 以下改为上下排列。DeepSeek 包含 API 地址、API Key、Flash / Pro 模型列表与默认权限。
 - 项目页与设置页同样不套外层卡片，内容最大宽度 960px：标题行右侧放 Add project；列表为平铺分隔线行，桌面每个项目单行（别名固定 200px 列 + 等宽路径截尾 + 行操作图标），600px 以下路径换到别名下方。
 - DeepSeek 的「验证连接」放在分组标题右侧，「清除密钥」作为密钥说明行的轻量文字按钮；验证结果放在分组底部，不在连接配置与模型设置之间插入独立操作行。
-- API Key 默认密码形式；已保存时显示黑点占位，眼睛按钮可读取并显示原文，再点隐藏。普通设置查询不传密钥；隐藏已保存原文时从组件状态移除。支持替换、清除，保存后恢复隐藏态。
-- 验证连接使用已保存配置；修改未保存或尚未配置密钥时隐藏按钮。底部不显示验证费用及新会话默认值的常驻提示。
+- API Key 默认密码形式；已保存时显示黑点占位，眼睛按钮可读取并显示原文，再点隐藏。普通设置查询不传密钥；隐藏已保存原文时从组件状态移除。支持行内保存替换与确认后立即清除，保存后恢复隐藏态。
+- 验证连接使用已保存配置；保存进行中、API Key 有未保存输入或端点校验失败时禁用，尚未配置密钥时隐藏按钮。底部不显示验证费用及新会话默认值的常驻提示。
 - 空会话的 Agent 切换改为三选一下拉，输入框底部菜单向上展开；已有图片草稿时先移除图片再切换。DeepSeek Pro 的图片按钮禁用并说明原因。
 - 选择 Agent、模型或思考等级后，底部设置弹层保持打开，方便连续调整；保存期间仅禁用选择控件。点击弹层外、再次点击入口或按 Escape 关闭。
 
@@ -160,13 +160,13 @@ Automations（`/schedules`）：顶栏标题 + New task（描边按钮）；内�
 - HTML 内嵌预览中的图片和图片文件链接打开上层图片弹窗；点遮罩、图片周围空白或按 Escape 返回报告并保留滚动位置。标题栏提供上一张 / 下一张、序号及原有缩放控件，左右方向键切换，首尾按钮禁用。
 - 图片弹窗的视口高度和工具栏位置不随图片缩放变化，Fit / 百分比占用固定宽度。支持触控板双指缩放及放大后按住图片拖动，普通滚动平移图片，不带动底层报告。
 - 操作为 Show in Finder / Download to this device，点击任一操作后立即关闭预览弹层，不等待外部应用或下载完成。Finder 按当前浏览器的目录映射交给 Mac 本地辅助应用，路径不存在时由辅助应用提示。Changes 面板点击文件即打开同一个预览弹窗。
-- Settings 增加 Finder on this Mac，映射仍只存于当前浏览器，与 Provider 设置共用页尾 Save changes。详细使用说明见 `docs/file-preview.md`。
-- 桌面 Composer 底部在 Start fresh 左侧紧邻放置 SquareTerminal 图标（符号自带外框），tooltip / aria-label 为 Open in iTerm2；手机不显示。点击使用当前会话 cwd 打开 SSH 终端，未配置主机时使用统一提示弹窗。Settings 的 iTerm2 on this Mac 也通过页尾 Save changes 保存 SSH host 到当前浏览器，不应用 Finder 路径映射。
+- Settings 增加 Finder on this Mac，映射仍只存于当前浏览器，失焦或回车自动保存。详细使用说明见 `docs/file-preview.md`。
+- 桌面 Composer 底部在 Start fresh 左侧紧邻放置 SquareTerminal 图标（符号自带外框），tooltip / aria-label 为 Open in iTerm2；手机不显示。点击使用当前会话 cwd 打开 SSH 终端，未配置主机时使用统一提示弹窗。Settings 的 iTerm2 on this Mac 同样失焦或回车自动保存 SSH host 到当前浏览器，不应用 Finder 路径映射。
 - 终端图标左侧放置 FolderOpen 图标，aria-label 为 Open in Finder；同样仅桌面显示。点击将当前会话 cwd 按 Finder 映射交给辅助应用直接打开目录；无匹配映射时用统一弹窗提示配置 Settings → Finder on this Mac。
 
 ## AI 会话标题（2026-09-22）
 
-设置页在 Provider 设置之后增加 `AI session titles`，沿用现有 section / 两列字段布局，提供 `Automatic titles`（Off / On）、`Provider`、`Model`。切换标题 Provider 时模型重置为该 Provider 的首个选项；初始为关闭、Claude / Haiku。复用页尾 Save changes。说明首条文字会额外发送到所选 Provider、消耗额度，标题最多 15 字符、只生成一次、失败保留原文预览。会话页和侧栏沿用原有标题位置，不增加加载状态。
+设置页在 Features 下提供 `AI session titles`，沿用现有 section / 两列字段布局，提供 `Automatic titles`（Off / On）、`Provider`、`Model`。切换标题 Provider 时模型重置为该 Provider 的首个选项；初始为关闭、Claude / Haiku。修改后自动保存。说明首条文字会额外发送到所选 Provider、消耗额度，标题最多 15 字符、只生成一次、失败保留原文预览。会话页和侧栏沿用原有标题位置，不增加加载状态。
 
 ## Codex 模型与思考等级（2026-09-23）
 
@@ -184,7 +184,7 @@ Automations（`/schedules`）：顶栏标题 + New task（描边按钮）；内�
 - Workflows 使用 Workflow 图标，是整个会话的操作，不附在消息落款上。桌面放在 Composer 底部 Finder 左侧；手机放在 Commands 右侧，同时将上传图片收进 Commands 菜单，桌面保留独立上传图标。
 - 点击向上展开靠右的面板，手机与输入框同宽。头部显示 Settings 选择的 Provider；三个字段为 Scenario（Clarify the problem、Review a plan、Review code changes、Simplify the project）、Context（只读，当前会话截至启动）、Focus（可选多行输入，阶段梳理可补充阶段、目录、提交或相关会话）。场景说明随选择变化，阶段梳理明确默认整个项目、只提出建议。沿用 Select 与 Dialog 的头尾、按钮样式。
 - 面板说明问题在子会话或 Inbox 回答，解决后结论回传。面板外点击、Escape、Cancel 或关闭按钮收起；打开时入口琥珀高亮。空会话和当前会话运行 / 等待 / 有后台任务时入口禁用。开始后保留当前页面，在输入框下显示子会话入口；结果在原会话里继续讨论。
-- Settings → Workflows 只提供 Provider 选择，默认 Codex，模型和思考等级沿用对应 Provider 默认值，统一走 Save changes。
+- Settings → Workflows 只提供 Provider 选择，默认 Codex，模型和思考等级沿用对应 Provider 默认值，选中即保存。
 
 ## 空闲更新通知
 
@@ -195,6 +195,12 @@ Automations（`/schedules`）：顶栏标题 + New task（描边按钮）；内�
 
 Settings → Finder & Terminal 提供独立助手安装命令和 Copy install command，命令完整换行显示，复制结果原地提示；明确在浏览器所在 Mac 的终端执行。页面只展示安装操作，不解释仓库配置、CI 或发布准备等内部原因；源码构建未配置有效仓库时提供源码安装步骤，不提供占位下载命令。
 
-远程模式下，Finder / iTerm2 分组标题右侧分别放 Test Finder / Test SSH，使用现有次级按钮样式。测试使用已保存的本机配置，修改未保存或必需字段为空时禁用。Finder 打开映射根目录，SSH 进入 Hub folder（未填则 `/`）；界面提示在对应应用中确认结果，不声称网页检测到安装或连接成功。
+远程模式下，Finder / iTerm2 分组标题右侧分别放 Test Finder / Test SSH，使用现有次级按钮样式。测试使用已保存的本机配置，点击测试前自动校验并保存当前输入，必需字段为空或校验失败时禁用。Finder 打开映射根目录，SSH 进入 Hub folder（未填则 `/`）；界面提示在对应应用中确认结果，不声称网页检测到安装或连接成功。
 
 Finder / Terminal 的常规打开与测试直接唤起助手，不弹出打开提示框；设置页 Nothing opens? 收纳安装、浏览器授权、挂载与 SSH 排查步骤。缺少目录映射或 SSH 主机时仍使用统一配置提示弹窗。
+
+## 设置页改版：分类页签与自动保存
+
+- 设置页固定顶栏下方增加 4 个横向分类页签：`Providers`（Claude / Codex / DeepSeek / Gemini）、`Features`（Workflows / AI session titles / Steward）、`This Mac`（Finder & Terminal / Finder on this Mac / iTerm2 on this Mac）、`Secrets`；沿用 Inbox / Todos 同款芯片样式，手机端单行横向滚动。通过 `/settings#desktop-helper` 跳转时自动切至 `This Mac` 并定位安装区。
+- 移除页底全局 `Save changes` 按钮：下拉项选中即保存；`Permissions` 切至 `Bypass approval` 时立即弹危险确认框，确认后保存、取消则保持原值；文本与时间输入在失焦、回车或停止输入防抖后校验保存；`DeepSeek API Key` 保留行内 `Save` 与确认后立即生效的 `Clear`。
+- 顶栏右侧显示轻量保存状态（`Saving…` / 带绿勾的 `Saved`，2 秒后淡出）；各分组校验或请求错误直接在对应字段 / 分组原地显示，互不阻塞其它分组保存。
