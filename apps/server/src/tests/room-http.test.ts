@@ -62,6 +62,13 @@ test('Room HTTP and WS preserve running sessions and replay task completion by i
   const patch = await fetch(url + '/api/room/config', json('PATCH', { enabled: ['claude'] }));
   assert.deepEqual(await patch.json(), { lead: 'codex', enabled: ['claude'] });
   assert.deepEqual(store.getState('room.enabled'), ['claude']);
+  const change = (body: unknown) => fetch(url + '/api/room/config', json('PATCH', body));
+  for (const body of [{}, { lead: 'deepseek' }, { lead: 'gemini', enabled: ['deepseek'] }, { lead: 'unknown' }]) {
+    assert.equal((await change(body)).status, 400);
+  }
+  assert.deepEqual(await (await change({ lead: 'gemini' })).json(), { lead: 'gemini', enabled: ['claude'] });
+  assert.equal(store.getState('room.lead'), 'gemini');
+  assert.deepEqual((await (await fetch(url + '/api/room')).json()).config, { lead: 'gemini', enabled: ['claude'] });
   assert.deepEqual(await (await fetch(url + '/api/room/interrupt', json('POST', {}))).json(), { ok: true });
   const socket = new WebSocket(url.replace('http:', 'ws:') + '/ws');
   try {

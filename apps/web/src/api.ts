@@ -1,6 +1,6 @@
 import type { ProjectFilesResponse, CreateServiceBody, ListServicesResponse, Service, ServiceLogResponse, UpdateServiceBody, CreateSessionBody, CreateSessionResponse, CreateWorkspaceBody, DeleteSessionResponse, DiffResponse, EntriesResponse, ForkSessionBody, ForkSessionResponse, FileResponse, InterruptResponse, ListChangesResponse, ListDirsResponse, ListSessionsResponse, ListWorkspacesResponse, ResolvePendingBody, ResolvePendingResponse, SendMessageBody, SendMessageResponse, SettingsResponse, SkillsResponse, UpdateSessionBody, UpdateSessionResponse, UpdateSettingsBody, UpdateWorkspaceBody, UploadAttachmentResponse, UsageResponse, Workspace } from '@mindeck/shared'
 import type { CreateTodoBody, InboxResponse, ListTodosResponse, Todo, TodoDraftResponse, UpdateTodoBody, ListSchedulesResponse, ListWakeupsResponse, RunScheduleResponse, Schedule, ScheduleConfig, UpdateStatusResponse } from '@mindeck/shared'
-import type { RoomConfig, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse } from '@mindeck/shared'
+import type { RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse } from '@mindeck/shared'
 import type { StewardMessageBody, StewardMessageResponse, StewardMemory, StewardResponse } from '@mindeck/shared'
 import type { StartReviewBody, StartReviewResponse } from '@mindeck/shared'
 import type { SaveSecretBody, Secret, SecretValueResponse, UpdateSecretBody } from '@mindeck/shared'
@@ -21,7 +21,7 @@ export type OutputFile = { path: string; name: string; size: number; mime: strin
 export const api = {
   room: () => request<RoomResponse>('/api/room'),
   roomEntries: (before: number) => request<RoomPage>(`/api/room/entries?beforeSeq=${before}&limit=80`),
-  configureRoom: (enabled: RoomProvider[]) => request<RoomConfig>('/api/room/config', { method: 'PATCH', body: JSON.stringify({ enabled }) }),
+  configureRoom: (body: UpdateRoomConfigBody) => request<RoomConfig>('/api/room/config', { method: 'PATCH', body: JSON.stringify(body) }),
   roomMessage: (body: RoomMessageBody) => request<RoomMessageResponse>('/api/room/messages', { method: 'POST', body: JSON.stringify(body) }),
   interruptRoom: (provider?: RoomProvider) => request<InterruptResponse>('/api/room/interrupt', { method: 'POST', body: JSON.stringify({ provider }) }),
   uploadRoomAttachment: (file: File) => {

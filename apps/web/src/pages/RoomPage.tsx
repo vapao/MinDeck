@@ -1,7 +1,7 @@
 import { useChatViewport } from '../session/useChatViewport'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { MessagesSquare, Square, Star } from 'lucide-react'
+import { MessagesSquare, Square } from 'lucide-react'
 import { roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type Session } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
@@ -14,6 +14,7 @@ import { ErrorCard } from '../components/ErrorCard'
 import { Loading } from '../components/Loading'
 import { RoomTaskCard } from '../components/RoomTaskCard'
 import { RoomComposer } from '../components/RoomComposer'
+import { Select } from '../components/Select'
 import { TabBar } from '../components/TabBar'
 import { formatElapsed } from '../components/useElapsed'
 import { useAutoHideScrollbar } from '../session/useAutoHideScrollbar'
@@ -63,6 +64,15 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
   const loading = useRef(false)
   const [paging, setPaging] = useState(false)
   const [pageError, setPageError] = useState('')
+  const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
+  const available = roomProviders.filter((p) => p !== 'deepseek' || settings.data?.deepseek.apiKeyConfigured)
+  const configure = useMutation({ mutationFn: api.configureRoom })
+  function changeLead(next: RoomProvider) {
+    if (!room || next === room.config.lead || !available.includes(next)) return
+    const { lead, enabled } = room.config
+    const members = enabled.length === 1 && enabled[0] === lead ? [next] : [...new Set([...enabled, next])]
+    configure.mutate({ lead: next, enabled: members })
+  }
   const stop = useMutation({ mutationFn: (provider?: RoomProvider) => api.interruptRoom(provider) })
   useAutoHideScrollbar(viewport)
   async function older() {
@@ -110,7 +120,11 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
   return <div ref={pageRef} className={styles.page}>
     <header className={styles.topbar}>
       <MessagesSquare size={18} /><h1>Room</h1><span className={styles.activity}>{status || (room ? 'Idle' : '')}</span>
-      <span className={styles.lead}><Star size={12} />Lead: Codex</span>
+      {room && <div className={styles.lead}>Lead
+        <Select ariaLabel="Room lead" value={room.config.lead} placeholder={providerName[room.config.lead]}
+          options={available.map((p) => ({ value: p, label: providerName[p] }))}
+          disabled={!connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
+      </div>}
     </header>
     <ConnectionBanner connection={state.connection} replay={state.replay} />
     <div className={styles.viewport} ref={viewport} onScroll={(e) => {
@@ -124,7 +138,7 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
         {state.hasMore && <button className={styles.earlier} onClick={() => void older()} disabled={paging}>{paging ? 'Loading…' : 'Load earlier messages'}</button>}
         {pageError && <ErrorCard message={pageError} />}
         {room && !items.length && <div className={styles.empty}><MessagesSquare size={28} /><h2>Start a conversation</h2>
-          <p>Message Codex or mention <code>@claude</code> for a second opinion.</p></div>}
+          <p>{providerName[room.config.lead]} is the lead. Mention <code>@{available.find((p) => p !== room.config.lead)}</code> for a second opinion or <code>@all</code> to ask everyone.</p></div>}
         {items.map((it) => {
           if (it.kind === 'reply') return <div key={it.key} data-row={it.key}><RoomReplyCard reply={it} onStop={() => stop.mutate(it.provider as RoomProvider)} disabled={!connected || stop.isPending} /></div>
           if (it.kind === 'task.started' || it.kind === 'task.completed') {
@@ -145,7 +159,11 @@ export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
         return <PendingCard key={r.id} request={r} session={session} alias={starts.get(session.roomStartedSeq ?? 0)?.payload.alias ?? workspaces.data?.find((w) => w.path === session.cwd)?.alias ?? (session.roomStartedSeq ? session.cwd.split('/').pop() : undefined)} />
       })}</div>}
       {stop.error && <div className={styles.error}>{stop.error.message}</div>}
-      <RoomComposer config={room.config} connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
+      {configure.error && <div role="alert" className={styles.error}>{configure.error.message}</div>}
+      {settings.error && <div role="alert" className={styles.error}>{settings.error.message}</div>}
+      <RoomComposer config={room.config} available={available} deepseek={settings.data?.deepseek} configuring={configure.isPending}
+        onToggle={(p) => configure.mutate({ enabled: room.config.enabled.includes(p) ? room.config.enabled.filter((m) => m !== p) : [...room.config.enabled, p] })}
+        connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
         onSent={() => { pinned.current = true; if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }} />
     </div></footer>}
     {!desktop && <TabBar />}

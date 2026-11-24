@@ -1,0 +1,11 @@
+import type { RoomKind } from '@mindeck/shared';
+
+const advisorTools = ['search_room_history'];
+const leadTools = [...advisorTools, 'room_dispatch', 'remember', 'forget', 'list_workspaces', 'get_session', 'send_message', 'interrupt', 'list_services', 'get_service_log', 'add_todo'];
+
+// undefined 表示普通工具策略。受限角色的注册和 Provider 授权共用同一份名单。
+export function roomMcpTools(kind?: RoomKind | null): readonly string[] | undefined {
+  if (kind === 'lead') return leadTools;
+  if (kind === 'advisor') return advisorTools;
+  if (kind === 'scout') return [];
+}

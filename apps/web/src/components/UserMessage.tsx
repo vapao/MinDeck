@@ -4,7 +4,7 @@ import { api } from '../api'
 import { showAttachment, showImage } from './FilePreview'
 import { CopyMessage } from './AssistantMessage'
 import { coordinateGitLabels, coordinateStopLabels, formatTime, providerName } from '../format'
-import { splitRefs } from '../refs'
+import { roomMention, splitRefs } from '../refs'
 import { navigate } from '../router'
 import styles from './UserMessage.module.css'
 
@@ -55,7 +55,7 @@ export function UserMessage({ text, attachments, source, workflow, at, skill, ro
         )}
         {body && (
           <div className={styles.text}>
-            {room ? body.split(/((?<=^|\s)@(?:codex|claude)(?![a-z0-9_-]))/gi).map((part, i) =>
+            {room ? body.split(roomMention).map((part, i) =>
               i % 2 ? <span key={i} className={styles.skill}>{part}</span> : part) : splitRefs(body, skill).map((s, i) => {
               if (s.kind === 'text') return s.text
               if (s.kind === 'session') return (

@@ -1,3 +1,4 @@
+import { roomMcpTools } from '../room-tools';
 import { skillToken, type SkillsResponse } from '@mindeck/shared';
 import { setTimeout as delay } from 'node:timers/promises';
 import { geminiCommands, listGeminiSkills } from './skills';
@@ -11,22 +12,30 @@ import { Readable, Writable } from 'node:stream';
 import { ClientApp, ndJsonStream, type ContentBlock, type McpServer, type NewSessionRequest, type NewSessionResponse, type SessionConfigOption } from '@agentclientprotocol/sdk';
 import type { ProviderSession, StartOptions } from '../types';
 
-export function prepareGeminiProfile(geminiDir: string, permissionMode: StartOptions['permissionMode']) {
+export function prepareGeminiProfile(geminiDir: string, permissionMode: StartOptions['permissionMode'], kind?: StartOptions['roomKind']) {
   // ACP 的 worker 没有继承外层 --settings；用原生独立目录固定审批策略，保留个人 CLI 的拒绝规则。
-  const profile = 'mindeck-' + permissionMode;
+  const restricted = !!roomMcpTools(kind);
+  const profile = restricted ? `mindeck-room-${kind}` : 'mindeck-' + permissionMode;
   const dir = join(geminiDir, profile);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const personalPath = join(geminiDir, 'antigravity-cli', 'settings.json');
   const personal = existsSync(personalPath) ? JSON.parse(readFileSync(personalPath, 'utf8')) : {};
   const settingsPath = join(dir, 'settings.json');
   const saved = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {};
-  const ask = ['write_file(*)', 'command(*)', 'unsandboxed(*)', 'read_url(*)', 'execute_url(*)'];
-  const settings = {
+  const localChangesAndNetwork = ['write_file(*)', 'command(*)', 'unsandboxed(*)', 'read_url(*)', 'execute_url(*)'];
+  const settings = restricted ? {
+    toolPermission: 'request-review',
+    permissions: {
+      deny: [...(personal.permissions?.deny ?? []), ...localChangesAndNetwork, kind === 'scout' ? 'mcp(*)' : 'read_file(*)'],
+      ask: kind === 'scout' ? [] : ['mcp(*)'],
+      allow: [],
+    },
+  } : {
     ...saved,
     toolPermission: permissionMode === 'bypass' ? 'always-proceed' : personal.toolPermission === 'strict' ? 'strict' : 'request-review',
     permissions: {
       deny: personal.permissions?.deny ?? [],
-      ask: permissionMode === 'approval' ? [...ask, ...(personal.permissions?.ask ?? [])] : [],
+      ask: permissionMode === 'approval' ? [...localChangesAndNetwork, ...(personal.permissions?.ask ?? [])] : [],
       allow: [],
     },
   };
@@ -37,6 +46,11 @@ export function prepareGeminiProfile(geminiDir: string, permissionMode: StartOpt
   return profile;
 }
 
+export function geminiRoomPermission(kind: StartOptions['roomKind'], name?: string | null) {
+  if (kind === 'scout') return ['read_file', 'view_file', 'list_dir', 'list_directory', 'grep_search', 'find_by_name'].includes(name ?? '');
+  return roomMcpTools(kind)?.some((t) => name === `mcp_mindeck_${t}`);
+}
+
 export function geminiEnv() {
   // 使用 agy 的本机登录，不让 Hub 环境里的 API Key / ADC 切换计费方式。
   const env = { ...process.env };
@@ -44,10 +58,11 @@ export function geminiEnv() {
   return env;
 }
 
-export function startGeminiSession({ cwd, resume, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
-  const profile = prepareGeminiProfile(join(homedir(), '.gemini'), permissionMode);
+export function startGeminiSession({ cwd, roomKind, resume, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
+  const restricted = !!roomMcpTools(roomKind);
+  const profile = prepareGeminiProfile(join(homedir(), '.gemini'), permissionMode, roomKind);
   const args = ['acp', '--process-per-session', '--app-data-dir', profile, '--include-default-customizations=false'];
-  if (permissionMode === 'bypass') args.push('--dangerously-skip-permissions');
+  if (!restricted && permissionMode === 'bypass') args.push('--dangerously-skip-permissions');
   const child = spawn('agy', args, { cwd, env: geminiEnv(), stdio: ['pipe', 'pipe', 'inherit'] });
   let sessionId: string | undefined;
   let stopped = false;
@@ -99,9 +114,13 @@ export function startGeminiSession({ cwd, resume, model, effort, permissionMode,
   app.onRequest('session/request_permission', async ({ params: { options, toolCall }, signal }) => {
     // allow_always 可能写进个人 CLI 配置；Hub 的单次授权只回传 allow_once。
     const once = options.find((o) => o.kind === 'allow_once');
-    if (once && !turn.signal.aborted && !signal.aborted && mindeckMcp.autoApprove.some((name) => toolCall.name === `mcp_mindeck_${name}`)) {
+    const allowed = geminiRoomPermission(roomKind, toolCall.name);
+    if (allowed === false || signal.aborted || turn.signal.aborted) return { outcome: { outcome: 'cancelled' } };
+    const autoApprove = roomKind === 'scout' || mindeckMcp.autoApprove.some((name) => toolCall.name === `mcp_mindeck_${name}`);
+    if (once && autoApprove) {
       return { outcome: { outcome: 'selected', optionId: once.optionId } };
     }
+    if (allowed && autoApprove) return { outcome: { outcome: 'cancelled' } };
     pendingPermissions++;
     const resolution = await onPending({
       kind: 'approval', toolName: toolCall.name || toolCall.kind || 'tool', toolUseId: toolCall.toolCallId,
@@ -137,7 +156,7 @@ export function startGeminiSession({ cwd, resume, model, effort, permissionMode,
     const init = await agent.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'MinDeck', version: '1' } });
     if (init.protocolVersion !== 1 || !init.agentCapabilities?.mcpCapabilities?.http) throw new Error('Install Antigravity CLI with ACP v1 and HTTP MCP support');
     const mcp: McpServer = { name: 'mindeck', type: 'http', url: mindeckMcp.url, headers: Object.entries(mindeckMcp.headers).map(([name, value]) => ({ name, value })) };
-    const params = { cwd, mcpServers: [mcp] };
+    const params = { cwd, mcpServers: roomKind === 'scout' ? [] : [mcp] };
     let config: SessionConfigOption[];
     if (resume) {
       const restored = await agent.request('session/resume', { ...params, sessionId: resume });
@@ -175,7 +194,7 @@ export function startGeminiSession({ cwd, resume, model, effort, permissionMode,
         const prompt: ContentBlock[] = await Promise.all(images.map(async ({ path, mimeType }) => ({
           type: 'image' as const, mimeType, data: await readFile(path, 'base64'),
         })));
-        const skill = skillToken(text);
+        const skill = !restricted && skillToken(text);
         if (skill) {
           if (!commands) await Promise.race([catalogReady, delay(5000, undefined, { ref: false })]);
           if (signal.aborted || stopped) return;

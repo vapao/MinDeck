@@ -408,8 +408,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   function hintCompact(sessionId: string) {
     const session = getSession(sessionId);
     const tokens = contextTokens.get(sessionId);
-    // 管家靠换会话控制上下文（steward.ts），不让用户看到压缩
-    if (session.provider === 'codex' || session.provider === 'gemini' || session.steward || session.roomKind === 'advisor' || tokens === undefined || tokens < compactHintTokens || background.has(sessionId)) return;
+    // 管家和 Room 成员会轮换底层会话。
+    if (session.provider === 'codex' || session.provider === 'gemini' || session.steward || session.roomKind === 'lead' || session.roomKind === 'advisor' || tokens === undefined || tokens < compactHintTokens || background.has(sessionId)) return;
     compactHinted.add(sessionId);
     sendMessage(sessionId, `[MinDeck] Your context is ${Math.round(tokens / 1000)}K tokens. Call compact_after_turn now with instructions on what to keep for whatever comes next in this session, then end your turn without doing anything else. Pass continueWith only if you stopped with unfinished steps to resume on your own.`, [], 'agent');
     quietTurns.add(sessionId);

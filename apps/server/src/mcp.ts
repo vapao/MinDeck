@@ -12,6 +12,7 @@ import type { Services } from './services';
 import type { createScheduler } from './schedules';
 import type { MindeckMcp } from './providers/types';
 import type { Steward } from './steward';
+import { roomMcpTools } from './providers/room-tools';
 import type { Room } from './room';
 
 // 会话编排 MCP：只给 Hub 自己拉起的 Provider 会话用，调用方靠按会话注入的请求头识别（外部客户端不支持，没有会话可挂派生审批卡）。
@@ -35,11 +36,10 @@ const secretScript = resolve(import.meta.dirname, '../../../scripts/secret.mjs')
 const secretCommand = `node ${secretScript} get`;
 
 // 管家 v1 只看和说：除了自己的四个工具，只给只读工具和 add_todo
-const leadTools = new Set(['room_dispatch', 'list_workspaces', 'get_session', 'send_message', 'interrupt', 'list_services', 'get_service_log', 'add_todo']);
 const stewardTools = new Set(['work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'list_services', 'get_service_log', 'list_schedules', 'add_todo']);
 
 /** Provider 侧免审批的工具：只读的，create_session 与定时任务写操作（它们由 Hub 自己弹审批卡，不再让 Provider 先审一次），以及只影响自己会话或只是交给用户看的 compact_after_turn / ask_user / report_to_user / wake_later / add_todo / request_secret / list_secrets（不返回值） */
-const autoApprove = ['room_dispatch', 'work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'list_services', 'get_service_log', 'compact_after_turn', 'ask_user', 'submit_review_result', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
+const autoApprove = ['search_room_history', 'room_dispatch', 'work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'list_services', 'get_service_log', 'compact_after_turn', 'ask_user', 'submit_review_result', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
 
 export function mindeckMcpFor(url: string, sessionId: string): MindeckMcp {
   return { url, headers: { [callerHeader]: sessionId }, timeoutSec: toolTimeoutSec, autoApprove };
@@ -71,9 +71,9 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   const caller = store.getSession(callerId);
   const isSteward = !!caller?.steward;
   // 管家会话只注册 stewardTools 里的工具；转型保留 registerTool 按 inputSchema 推导回调参数
+  const roomTools = roomMcpTools(caller?.roomKind);
   const tool = ((name: string, ...rest: unknown[]) => {
-    if (caller?.roomKind === 'advisor' || caller?.roomKind === 'scout') return;
-    if (caller?.roomKind === 'lead' && !leadTools.has(name)) return;
+    if (roomTools && !roomTools.includes(name)) return;
     if (isSteward && !stewardTools.has(name)) return;
     return (server.registerTool as (...args: unknown[]) => unknown).call(server, name, ...rest);
   }) as typeof server.registerTool;
@@ -111,8 +111,17 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     });
   }
 
+  if (caller?.roomKind === 'lead' || caller?.roomKind === 'advisor') tool('search_room_history', {
+    description: 'Search Room history by literal text for matching excerpts and seq, or supply aroundSeq for original entries around that seq. aroundSeq takes precedence. limit caps the total entries returned.',
+    inputSchema: { query: z.string().trim().min(1).refine((s) => !s.includes('\0'), 'Query contains a null character').optional(), aroundSeq: z.number().int().positive().optional(), limit: z.number().int().min(1).max(100).optional() },
+  }, ({ query, aroundSeq, limit }) => {
+    if (aroundSeq !== undefined) return json(store.roomAround(aroundSeq, limit ?? 21));
+    if (!query) throw new HubError(400, 'Provide query or aroundSeq');
+    return json(store.searchRoomHistory(query, limit ?? 20));
+  });
+
   if (caller?.roomKind === 'lead' && room) tool('room_dispatch', {
-    description: 'Delegate a Room task to a registered workspace. Scout investigates read-only with Codex. Execute uses the selected provider and its Settings defaults. The result returns to Room automatically.',
+    description: 'Delegate a Room task to a registered workspace. Scout investigates read-only with the selected provider (default Codex). Execute uses the selected provider and its Settings defaults. The result returns to Room automatically.',
     inputSchema: { mode: z.enum(['scout', 'execute']), workspace: z.string(), goal: z.string().trim().min(1), title: z.string().optional(), provider: z.enum(providerIds).optional() },
   }, (args) => json(room.dispatch(callerId, args)));
 
@@ -464,17 +473,19 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       description: 'Publish the brief to the top of the user\'s Steward page. Call once per brief request.',
       inputSchema: { body: z.string().min(1).describe('Markdown') },
     }, ({ body }) => json({ id: steward.publishBrief(callerId, body).id }));
+  }
 
+  if ((isSteward || caller?.roomKind === 'lead') && steward) {
     tool('remember', {
       description: 'Save one lasting fact about the user to your long-term memory: a preference, rule, goal or standing request. One self-contained sentence. Not for the state of work.',
       inputSchema: { text: z.string().min(1) },
-    }, ({ text }) => json({ id: steward.remember(text, false).id }));
+    }, ({ text }) => json({ id: steward.remember(text, !isSteward).id }));
 
     tool('forget', {
       description: 'Remove an item from your long-term memory that is wrong or outdated.',
       inputSchema: { id: z.string().describe('The id shown in brackets in your memory list') },
     }, ({ id }) => {
-      steward.forget(id, false);
+      steward.forget(id, !isSteward);
       return json({ ok: true });
     });
   }

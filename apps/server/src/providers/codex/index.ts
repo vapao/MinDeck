@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isCompactCommand, skillToken, type ApprovalDecision, type ProviderOutput, type QuestionSpec, type Resolution } from '@mindeck/shared';
 import type { ProviderSession, StartOptions } from '../types';
+import { roomMcpTools } from '../room-tools';
 import { RpcError, spawnAppServer, type AppServerRpc } from './rpc';
 import { createNormalizer, stripShellWrapper } from './normalize';
 import type { ServerNotification, ServerRequest } from './schema';
@@ -76,15 +77,44 @@ export function verifyCodexPolicy(policy: ReturnType<typeof codexPolicy>, res: P
   }
 }
 
-export function scoutRequest(method: ServerRequest['method']) {
+function noLocalTools(servers: string[]) {
+  const overrides: Record<string, boolean | string | number> = {
+    web_search: 'disabled', project_doc_max_bytes: 0, 'features.skip_host_skill_discovery': true,
+  };
+  for (const feature of ['shell_tool', 'unified_exec', 'apply_patch_freeform', 'apps', 'plugins', 'remote_plugin', 'tool_suggest', 'multi_agent', 'hooks', 'memories', 'goals', 'browser_use', 'computer_use', 'image_generation', 'view_image', 'skill_search', 'skill_mcp_dependency_install', 'shell_snapshot', 'workspace_dependencies', 'default_mode_request_user_input', 'code_mode', 'code_mode_host']) overrides[`features.${feature}`] = false;
+  for (const name of servers) overrides[`mcp_servers.${name}.enabled`] = false;
+  return overrides;
+}
+
+export function codexToolConfig(kind: StartOptions['roomKind'], mcp: StartOptions['mindeckMcp'], servers: string[]) {
+  const config: NonNullable<ThreadStartParams['config']> = {};
+  const tools = roomMcpTools(kind);
+  if (tools) {
+    if (kind === 'scout') {
+      for (const name of servers) config[`mcp_servers.${name}.enabled`] = false;
+      for (const feature of ['apps', 'plugins', 'remote_plugin', 'hooks', 'multi_agent', 'browser_use', 'computer_use', 'code_mode', 'code_mode_host', 'skill_mcp_dependency_install']) config[`features.${feature}`] = false;
+    } else Object.assign(config, noLocalTools(servers));
+  }
+  if (kind !== 'scout') {
+    delete config['mcp_servers.mindeck.enabled'];
+    config['mcp_servers.mindeck'] = {
+      ...(tools && { enabled: true, enabled_tools: [...tools] }), url: mcp.url, http_headers: mcp.headers, tool_timeout_sec: mcp.timeoutSec,
+      tools: Object.fromEntries(mcp.autoApprove.filter((t) => !tools || tools.includes(t)).map((t) => [t, { approval_mode: 'approve' }])),
+    };
+  }
+  return config;
+}
+
+export function restrictedCodexRequest(method: ServerRequest['method']) {
   if (method === 'item/fileChange/requestApproval' || method === 'item/commandExecution/requestApproval') return { decision: 'decline' };
   if (method === 'item/permissions/requestApproval') return { permissions: {}, scope: 'turn' };
-  throw new RpcError(-32601, `Room scout does not support ${method}`);
+  throw new RpcError(-32601, `Restricted Room session does not support ${method}`);
 }
 
 export function startCodexSession({ cwd, roomKind, resume, developerInstructions, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
   const { rpc, ready, threads } = appServer();
   const { normalize } = createNormalizer();
+  const restricted = !!roomMcpTools(roomKind);
   let threadId: string | null = null;
   let turnId: string | null = null;
   let lastCompletedTurnId: string | null = null;
@@ -116,7 +146,7 @@ export function startCodexSession({ cwd, roomKind, resume, developerInstructions
       }
       if (n.method === 'item/completed') {
         const item = n.params.item;
-        if (roomKind !== 'scout' && item.type === 'agentMessage' && item.delivery === 'async' && item.questions?.length) {
+        if (!restricted && item.type === 'agentMessage' && item.delivery === 'async' && item.questions?.length) {
           void onPending({
             kind: 'question', toolUseId: item.id, delivery: 'async',
             questions: item.questions.map((q) => ({ question: q.title, header: '', multiSelect: false, options: (q.options ?? []).map((label) => ({ label, description: '' })) })),
@@ -125,7 +155,9 @@ export function startCodexSession({ cwd, roomKind, resume, developerInstructions
       }
     },
     async onRequest(r) {
-      if (roomKind === 'scout') return scoutRequest(r.method);
+      if (restricted && !(roomKind === 'lead' && r.method === 'mcpServer/elicitation/request' && r.params.serverName === 'mindeck')) {
+        return restrictedCodexRequest(r.method);
+      }
       switch (r.method) {
         case 'item/commandExecution/requestApproval': {
           // availableDecisions 是实际回包里有、schema 未声明的字段：只有它给了 acceptForSession 才提供"本会话允许"
@@ -183,23 +215,8 @@ export function startCodexSession({ cwd, roomKind, resume, developerInstructions
   // bypass 是会话级选了"完全跳过审批"时才用，等价本机那份危险配置，风险自负（MinDeck 设置里配的）
   const policy = codexPolicy(permissionMode, roomKind === 'scout');
   const opened = ready.then(async () => {
-    const config: NonNullable<ThreadStartParams['config']> = {};
-    if (roomKind === 'lead' || roomKind === 'scout') {
-      // 外部 MCP 与宿主插件能在 Codex 沙箱之外执行动作。Room 只挂自己允许的工具。
-      const host = await rpc.request('config/read', { cwd }) as ConfigReadResponse;
-      for (const name of Object.keys(host.config.mcp_servers ?? {})) config[`mcp_servers.${name}.enabled`] = false;
-      for (const feature of ['apps', 'plugins', 'remote_plugin', 'hooks', 'multi_agent', 'browser_use', 'computer_use', 'code_mode', 'code_mode_host', 'skill_mcp_dependency_install']) config[`features.${feature}`] = false;
-      if (roomKind === 'lead') {
-        for (const feature of ['shell_tool', 'unified_exec', 'apply_patch_freeform']) config[`features.${feature}`] = false;
-      }
-    }
-    if (roomKind !== 'scout') {
-      delete config['mcp_servers.mindeck.enabled'];
-      config['mcp_servers.mindeck'] = {
-        ...(roomKind === 'lead' && { enabled: true }), url: mindeckMcp.url, http_headers: mindeckMcp.headers, tool_timeout_sec: mindeckMcp.timeoutSec,
-        tools: Object.fromEntries(mindeckMcp.autoApprove.map((t) => [t, { approval_mode: 'approve' }])),
-      };
-    }
+    const host = restricted ? await rpc.request('config/read', { cwd }) as ConfigReadResponse : undefined;
+    const config = codexToolConfig(roomKind, mindeckMcp, Object.keys(host?.config.mcp_servers ?? {}));
     const params = { cwd, model, developerInstructions, ...policy, config };
     const res = (resume ? await rpc.request('thread/resume', { threadId: resume, ...params }) : await rpc.request('thread/start', params)) as ThreadStartResponse;
     verifyCodexPolicy(policy, res);
@@ -233,7 +250,7 @@ export function startCodexSession({ cwd, roomKind, resume, developerInstructions
               return;
             }
             // $skill 只认消息开头；文本保留 $name，steer 时模型靠它才会照 skill 执行（只带 skill 项会被忽略）
-            const skill = skillToken(text);
+            const skill = !restricted && skillToken(text);
             const found = skill && (await listCodexSkills(cwd)).find((s) => s.name === skill);
             if (found) input.push({ type: 'skill', name: found.name, path: found.path });
             if (epoch !== sentAt) return;
@@ -290,7 +307,7 @@ export function startCodexSession({ cwd, roomKind, resume, developerInstructions
       asyncQuestions.abort();
       if (threadId) {
         threads.delete(threadId);
-        if (roomKind === 'lead') void rpc.request('thread/unsubscribe', { threadId }).catch(() => {});
+        if (restricted) void rpc.request('thread/unsubscribe', { threadId }).catch(() => {});
       }
     },
   };
@@ -318,11 +335,7 @@ export async function generateCodexTitle(cwd: string, model: string, prompt: str
   await ready;
   signal.throwIfAborted();
   const { config } = await rpc.request('config/read', { cwd }) as ConfigReadResponse;
-  const overrides: Record<string, boolean | string | number> = {
-    web_search: 'disabled', project_doc_max_bytes: 0, 'features.skip_host_skill_discovery': true,
-  };
-  for (const feature of ['shell_tool', 'unified_exec', 'apply_patch_freeform', 'apps', 'plugins', 'remote_plugin', 'tool_suggest', 'multi_agent', 'hooks', 'memories', 'goals', 'browser_use', 'computer_use', 'image_generation', 'view_image', 'skill_search', 'skill_mcp_dependency_install', 'shell_snapshot', 'workspace_dependencies', 'default_mode_request_user_input', 'code_mode', 'code_mode_host']) overrides[`features.${feature}`] = false;
-  for (const name of Object.keys((config.mcp_servers ?? {}) as object)) overrides[`mcp_servers.${name}.enabled`] = false;
+  const overrides = noLocalTools(Object.keys(config.mcp_servers ?? {}));
   signal.throwIfAborted();
   const res = await rpc.request('thread/start', {
     cwd, model, ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only', approvalsReviewer: 'user',

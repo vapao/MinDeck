@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -10,12 +11,13 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { RoomServerMessage } from '@mindeck/shared';
 import { createHub } from '../hub';
 import { createMcpServer, mindeckMcpFor } from '../mcp';
-import { claudeToolOptions } from '../providers/claude';
-import { codexPolicy, scoutRequest, verifyCodexPolicy } from '../providers/codex';
+import { claudeRoomPermission, claudeToolOptions } from '../providers/claude';
+import { codexPolicy, codexToolConfig, restrictedCodexRequest, verifyCodexPolicy } from '../providers/codex';
 import type { OutgoingMessage, StartOptions } from '../providers/types';
 import { createPush } from '../push';
 import { createRoom } from '../room';
 import { createScheduler } from '../schedules';
+import { createSteward } from '../steward';
 import { createServices } from '../services';
 import { createAttachmentStore } from '../store/attachments';
 import { openStore } from '../store/db';
@@ -43,13 +45,24 @@ function fixture(t: TestContext) {
   const hub = createHub(store, attachments, (id) => mindeckMcpFor('http://localhost:0/mcp', id), createPush(store),
     { codex: start, claude: start, deepseek: start, gemini: start });
   const room = createRoom(store, hub, attachments, join(root, 'room'));
+  const services = createServices(store, join(root, 'logs'));
+  const steward = createSteward(store, hub, services, join(root, 'steward'));
+  async function connect(id: string) {
+    const client = new Client({ name: 'test', version: '0' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const server = createMcpServer(hub, store, services, createScheduler(store, hub), id, new AbortController().signal, steward, room);
+    await server.connect(b);
+    await client.connect(a);
+    t.after(() => client.close());
+    return client;
+  }
   const reply = (id: string, text: string) => {
     const { onEvent } = live.get(id)!.options;
     onEvent({ type: 'message.completed', payload: { messageId: randomUUID(), text } });
     onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 25, costUsd: 0 } });
   };
   t.after(async () => { await setImmediate(); room.close(); hub.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
-  return { store, hub, room, live, reply, project, root, attachments };
+  return { store, hub, room, live, reply, project, root, attachments, steward, connect };
 }
 
 test('advisor receives new task result after speaking during the scout, including on replay and across pages', async (t) => {
@@ -92,28 +105,20 @@ test('advisor receives new task result after speaking during the scout, includin
 });
 
 test('Room sessions are hidden from ordinary MCP and unfinished review but retained for idle updates and repository locks', async (t) => {
-  const { room, store, hub, project, reply, root } = fixture(t);
+  const { room, store, hub, project, reply, connect } = fixture(t);
   const ordinary = hub.createSession('codex', project);
   await room.send({ text: 'start' });
   const lead = room.state().members.codex!;
   const worker = room.dispatch(lead.id, { workspace: project, mode: 'execute', goal: 'verify' });
   assert.ok(hub.listSessions().some((s) => s.id === worker.sessionId && s.status === 'running'));
   assert.ok(hub.repositoryBusyReason(project));
-  async function connect(id: string) {
-    const client = new Client({ name: 'test', version: '0' });
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    const server = createMcpServer(hub, store, createServices(store, join(root, 'logs')), createScheduler(store, hub), id, new AbortController().signal, undefined, room);
-    await server.connect(b);
-    await client.connect(a);
-    t.after(() => client.close());
-    return client;
-  }
   const client = await connect(ordinary.id);
+  assert.ok(!(await client.listTools()).tools.some((tool) => tool.name === 'search_room_history'));
   const result = await client.callTool({ name: 'list_sessions', arguments: {} });
   assert.deepEqual(JSON.parse((result.content as { text: string }[])[0].text).map((s: { id: string }) => s.id), [ordinary.id]);
   const leadClient = await connect(lead.id);
   assert.deepEqual((await leadClient.listTools()).tools.map((t) => t.name).sort(),
-    ['add_todo', 'get_service_log', 'get_session', 'interrupt', 'list_services', 'list_workspaces', 'room_dispatch', 'send_message']);
+    ['add_todo', 'forget', 'get_service_log', 'get_session', 'interrupt', 'list_services', 'list_workspaces', 'remember', 'room_dispatch', 'search_room_history', 'send_message']);
   reply(worker.sessionId, 'done');
   reply(lead.id, 'verified');
   assert.equal(store.nextSessionToReview('9999-01-01'), undefined);
@@ -123,9 +128,9 @@ test('Room sessions are hidden from ordinary MCP and unfinished review but retai
 
 test('advisor disables SDK tools and inherited MCP, scout refuses writable sandbox and permission requests', () => {
   const mcp = mindeckMcpFor('http://localhost:0/mcp', 'id');
-  const advisor = claudeToolOptions(true, mcp);
+  const advisor = claudeToolOptions('advisor', mcp);
   assert.deepEqual(advisor.tools, []);
-  assert.deepEqual(advisor.mcpServers, {});
+  assert.deepEqual(Object.keys(advisor.mcpServers!), ['mindeck']);
   assert.equal(advisor.strictMcpConfig, true);
   const policy = codexPolicy('bypass', true);
   assert.deepEqual(policy, { approvalPolicy: 'never', sandbox: 'read-only', approvalsReviewer: 'user' });
@@ -133,9 +138,9 @@ test('advisor disables SDK tools and inherited MCP, scout refuses writable sandb
   verifyCodexPolicy(policy, accepted);
   assert.throws(() => verifyCodexPolicy(policy, { ...accepted, sandbox: { type: 'dangerFullAccess' } }), /refusing to start/);
   assert.throws(() => verifyCodexPolicy(policy, { ...accepted, approvalPolicy: 'on-request' }), /refusing to start/);
-  assert.deepEqual(scoutRequest('item/fileChange/requestApproval'), { decision: 'decline' });
-  assert.deepEqual(scoutRequest('item/commandExecution/requestApproval'), { decision: 'decline' });
-  assert.deepEqual(scoutRequest('item/permissions/requestApproval'), { permissions: {}, scope: 'turn' });
+  assert.deepEqual(restrictedCodexRequest('item/fileChange/requestApproval'), { decision: 'decline' });
+  assert.deepEqual(restrictedCodexRequest('item/commandExecution/requestApproval'), { decision: 'decline' });
+  assert.deepEqual(restrictedCodexRequest('item/permissions/requestApproval'), { permissions: {}, scope: 'turn' });
 });
 
 test('pending worker decisions survive Room recovery and settle only their original task after lead rotation', async (t) => {
@@ -209,4 +214,219 @@ test('a hot member excludes its own long reply from catch-up while a replacement
   const replacement = room.state().members.codex!;
   assert.notEqual(replacement.id, old.id);
   assert.match(live.get(replacement.id)!.sent[0].text, /recent answer/);
+});
+
+test('Room history backfills R1 and indexes new entries atomically, with literal trigram and short queries', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'mindeck-room-index-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'room.db');
+  const legacy = new DatabaseSync(path);
+  legacy.exec(`CREATE TABLE room_entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, provider TEXT, model TEXT, session_id TEXT, payload TEXT, created_at TEXT)`);
+  legacy.prepare("INSERT INTO room_entries(kind,payload,created_at) VALUES('user',?,?)").run(JSON.stringify({
+    text: '轮换方案 contains "a+b" 50%_ and \\', attachments: [{ name: '会议照片.png' }],
+  }), new Date().toISOString());
+  legacy.close();
+  let store = openStore(path);
+  const reply = store.appendRoomEntry('assistant', { text: 'Timeline evidence', messageId: 'msg', durationMs: null, costUsd: null });
+  const task = { workspace: '/code/fizee', alias: '测试工程', mode: 'scout' } as const;
+  const start = store.appendRoomEntry('task.started', { ...task, title: 'unindexed', goal: 'unindexed' });
+  const end = store.appendRoomEntry('task.completed', { ...task, startedSeq: start.seq, outcome: 'completed', summary: 'Recovered details' });
+  store.appendRoomEntry('error', { message: 'unindexed' });
+  assert.throws(() => store.transaction(() => {
+    store.appendRoomEntry('user', { text: 'rolled back', attachments: [] });
+    throw Error('rollback');
+  }), /rollback/);
+  store.close();
+  store = openStore(path);
+  try {
+    for (const term of ['轮换方', '照片', '议', '会议照片', '"a+b"', '%_', '\\']) {
+      const hits = store.searchRoomHistory(term, 2);
+      assert.deepEqual(hits.map((h) => h.seq), [1], term);
+      assert.ok(String(hits[0].snippet).includes(term));
+    }
+    for (const term of ['测试工程', 'fizee', 'Recovered']) assert.deepEqual(store.searchRoomHistory(term, 2).map((h) => h.seq), [end.seq]);
+    assert.deepEqual(store.searchRoomHistory('TIMEline', 2).map((h) => h.seq), [reply.seq]);
+    for (const term of ['unindexed', 'rolled back', 'OR *', '_%', '%x']) assert.deepEqual(store.searchRoomHistory(term, 2), []);
+  } finally { store.close(); }
+});
+
+test('advisor MCP exposes only literal history search and verbatim seq neighborhoods', async (t) => {
+  const { room, project, connect } = fixture(t);
+  await room.send({ text: '@claude 历史搜索' });
+  const { claude, codex } = room.state().members;
+  const advisor = await connect(claude!.id);
+  assert.deepEqual((await advisor.listTools()).tools.map((x) => x.name), ['search_room_history']);
+  const lead = await connect(codex!.id);
+  for (const client of [advisor, lead]) {
+    const search = (args: Record<string, unknown>) => client.callTool({ name: 'search_room_history', arguments: args });
+    assert.equal((await search({})).isError, true);
+    assert.equal((await search({ query: 'a\0bc' })).isError, true);
+    const result = await search({ query: '历史搜' });
+    const hit = JSON.parse((result.content as { text: string }[])[0].text)[0];
+    assert.equal(hit.seq, 1);
+    assert.match(hit.snippet, /历史搜索/);
+  }
+  for (let n = 2; n <= 23; n++) await room.send({ text: 'message ' + n });
+  const around = async (args: Record<string, number>) => {
+    const r = await advisor.callTool({ name: 'search_room_history', arguments: args });
+    return JSON.parse((r.content as { text: string }[])[0].text);
+  };
+  assert.deepEqual(await around({ aroundSeq: 12 }), room.page().entries.slice(1, 22));
+  assert.deepEqual(await around({ aroundSeq: 12, limit: 3 }), room.page().entries.slice(10, 13));
+  const worker = room.dispatch(codex!.id, { workspace: project, mode: 'scout', goal: 'inspect' });
+  const scout = await connect(worker.sessionId);
+  assert.equal(scout.getServerCapabilities()?.tools, undefined);
+});
+
+test('changing lead rotates both roles and routes outstanding scout results to the new lead', async (t) => {
+  const { room, live, project, reply } = fixture(t);
+  await room.send({ text: 'start @claude' });
+  const old = room.state().members;
+  const task = room.dispatch(old.codex!.id, { mode: 'scout', workspace: project, provider: 'claude', goal: 'inspect' });
+  room.configure({ lead: 'claude', enabled: ['codex', 'claude'] });
+  assert.deepEqual(room.state().members, old);
+  for (const id of [old.codex!.id, old.claude!.id]) {
+    assert.throws(() => room.dispatch(id, { mode: 'scout', workspace: project, goal: 'invalid' }), { statusCode: 403 });
+  }
+  reply(old.claude!.id, 'advisor finished');
+  reply(task.sessionId, 'scout result');
+  const lead = room.state().members.claude!;
+  assert.equal(lead.roomKind, 'lead');
+  assert.notEqual(lead.id, old.claude!.id);
+  assert.match(live.get(lead.id)!.sent[0].text, /Claude 主力.*scout result/s);
+  assert.equal(live.get(old.codex!.id)!.sent.length, 1);
+  assert.deepEqual((await room.send({ text: 'continue' })).speakers, ['claude', 'codex']);
+  reply(old.codex!.id, 'old lead finished');
+  await setImmediate();
+  const advisor = room.state().members.codex!;
+  assert.notEqual(advisor.id, old.codex!.id);
+  assert.equal(advisor.roomKind, 'advisor');
+  assert.ok(advisor.cwd.endsWith('/advisors/codex'));
+  assert.match(live.get(advisor.id)!.sent[0].text, /Codex 参谋/);
+});
+
+test('Codex advisor disables host and local tools and approves only Room search', () => {
+  const mcp = mindeckMcpFor('http://localhost:0/mcp', 'id');
+  const config = codexToolConfig('advisor', mcp, ['external', 'mindeck']);
+  assert.equal(config.web_search, 'disabled');
+  assert.equal(config.project_doc_max_bytes, 0);
+  assert.equal(config['features.skip_host_skill_discovery'], true);
+  for (const feature of ['shell_tool', 'unified_exec', 'apply_patch_freeform', 'multi_agent', 'plugins', 'browser_use', 'code_mode', 'hooks']) {
+    assert.equal(config['features.' + feature], false);
+  }
+  assert.equal(config['mcp_servers.external.enabled'], false);
+  assert.deepEqual(config['mcp_servers.mindeck'], { enabled: true, enabled_tools: ['search_room_history'], url: mcp.url,
+    http_headers: mcp.headers, tool_timeout_sec: mcp.timeoutSec, tools: { search_room_history: { approval_mode: 'approve' } } });
+  assert.throws(() => restrictedCodexRequest('mcpServer/elicitation/request'), /does not support/);
+});
+
+test('Claude and DeepSeek SDK restrict tools and MCP per Room role', () => {
+  const mcp = mindeckMcpFor('http://localhost:0/mcp', 'id');
+  for (const kind of ['lead', 'advisor', 'scout'] as const) {
+    const options = claudeToolOptions(kind, mcp);
+    assert.deepEqual(options.tools, kind === 'scout' ? ['Read', 'Glob', 'Grep'] : []);
+    assert.deepEqual(Object.keys(options.mcpServers!), kind === 'scout' ? [] : ['mindeck']);
+    assert.equal(options.strictMcpConfig, true);
+    assert.deepEqual(options.settingSources, []);
+    for (const name of ['Read', 'Glob', 'Grep']) assert.equal(claudeRoomPermission(kind, name), kind === 'scout');
+    for (const name of ['Bash', 'Edit', 'Write', 'AskUserQuestion', 'mcp__external__search_room_history', 'mcp__mindeck__create_session']) {
+      assert.equal(claudeRoomPermission(kind, name), false);
+    }
+    assert.equal(claudeRoomPermission(kind, 'mcp__mindeck__search_room_history'), kind !== 'scout');
+    assert.equal(claudeRoomPermission(kind, 'mcp__mindeck__room_dispatch'), kind === 'lead');
+  }
+});
+
+test('DeepSeek availability and image constraints are enforced before appending a user entry', async (t) => {
+  const { room, attachments, store, hub, project } = fixture(t);
+  assert.deepEqual((await room.send({ text: 'hi @ALL' })).speakers, ['codex', 'claude', 'gemini']);
+  const lead = room.state().members.codex!;
+  assert.deepEqual((await room.send({ text: 'mail@DeepSeek @deepseek-test' })).speakers, ['codex']);
+  const before = room.page().entries;
+  for (const args of [{ text: '@DeepSeek' }, { text: '@all', speakers: ['deepseek' as const] }]) {
+    await assert.rejects(room.send(args), { statusCode: 400, message: /DeepSeek API key/ });
+  }
+  assert.throws(() => room.dispatch(lead.id, { mode: 'scout', provider: 'deepseek', workspace: project, goal: 'inspect' }), { statusCode: 400 });
+  const settings = hub.settings();
+  hub.updateSettings({ ...settings, deepseek: { ...settings.deepseek, apiKey: 'test', model: 'deepseek-v4-pro' } });
+  room.configure({ lead: 'deepseek', enabled: ['deepseek', 'claude'] });
+  const file = attachments.save('room', 'photo.png', 'image/png', Buffer.from('test'));
+  await assert.rejects(room.send({ text: '@all', attachmentIds: [file.id] }), { statusCode: 400, message: /Remove the image or deselect/ });
+  assert.deepEqual(room.page().entries, before);
+  assert.deepEqual((await room.send({ text: '@all' })).speakers, ['deepseek', 'codex', 'claude', 'gemini']);
+  for (const provider of ['codex', 'claude', 'gemini', 'deepseek'] as const) {
+    const task = room.dispatch(room.state().members.deepseek!.id, { mode: 'scout', provider, workspace: project, goal: 'inspect' });
+    assert.equal(hub.getSession(task.sessionId).provider, provider);
+    assert.equal(hub.getSession(task.sessionId).permissionMode, 'approval');
+  }
+  store.setDeepseekApiKey('');
+  assert.deepEqual(room.state().config, { lead: 'codex', enabled: ['claude'] });
+});
+
+test('Room and Steward share remembered facts, edits and deletions with cold and hot members', async (t) => {
+  const { room, steward, live, connect } = fixture(t);
+  const first = steward.remember('use metric units', true);
+  const stewardId = steward.send('hello').sessionId;
+  await room.send({ text: '@claude hello' });
+  const { codex, claude } = room.state().members;
+  const last = (id: string) => live.get(id)!.sent.at(-1)!.text;
+  for (const member of [codex!, claude!]) assert.match(last(member.id), /use metric units/);
+  const client = await connect(codex!.id);
+  const added = await client.callTool({ name: 'remember', arguments: { text: 'prefer pnpm' } });
+  const { id } = JSON.parse((added.content as { text: string }[])[0].text);
+  steward.send('continue');
+  assert.match(last(stewardId), /prefer pnpm/);
+  await room.send({ text: '@claude continue' });
+  for (const member of [codex!, claude!]) assert.match(last(member.id), /prefer pnpm/);
+  await room.send({ text: '@claude again' });
+  assert.doesNotMatch(last(claude!.id), /prefer pnpm/);
+  steward.updateMemory(first.id, 'use SI units');
+  await client.callTool({ name: 'forget', arguments: { id } });
+  await room.send({ text: '@claude edited' });
+  for (const member of [codex!, claude!]) {
+    assert.match(last(member.id), /use SI units/);
+    assert.doesNotMatch(last(member.id), /prefer pnpm|use metric units/);
+  }
+  steward.forget(first.id, true);
+  await room.send({ text: '@claude cleared' });
+  assert.match(last(claude!.id), /\(empty\)/);
+  steward.send('check memory');
+  assert.match(last(stewardId), /\(empty\)/);
+});
+
+test('recover wakes the current lead for an undelivered result only once across role changes', async (t) => {
+  const { room, hub, store, root, attachments, live, reply, project } = fixture(t);
+  await room.send({ text: 'start' });
+  const lead = room.state().members.codex!;
+  const worker = room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'inspect' });
+  room.configure({ lead: 'claude' });
+  room.close();
+  reply(worker.sessionId, 'recovered result');
+  const recovered = createRoom(store, hub, attachments, join(root, 'room'));
+  try {
+    recovered.recover();
+    const next = recovered.state().members.claude!;
+    assert.match(live.get(next.id)!.sent[0].text, /Claude 主力.*recovered result/s);
+    assert.equal(live.get(next.id)!.sent.length, 1);
+    recovered.configure({ lead: 'gemini' });
+    recovered.recover();
+    assert.equal(recovered.state().members.gemini, undefined);
+  } finally { recovered.close(); }
+});
+
+test('R1 migration preserves a delivered callback when the lead changes', async (t) => {
+  const { room, store, hub, attachments, root, project, reply } = fixture(t);
+  await room.send({ text: 'start' });
+  const lead = room.state().members.codex!;
+  const task = room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'inspect' });
+  reply(task.sessionId, 'already returned');
+  room.close();
+  // R1 只有 Codex 成员游标，没有独立回调序号。
+  store.deleteState('room.lastDeliveredResult');
+  const upgraded = createRoom(store, hub, attachments, join(root, 'room'));
+  try {
+    upgraded.configure({ lead: 'claude' });
+    upgraded.recover();
+    assert.equal(upgraded.state().members.claude, undefined);
+  } finally { upgraded.close(); }
 });

@@ -450,8 +450,8 @@ app.get<{ Querystring: { beforeSeq?: number; limit?: number } }>('/api/room/entr
 }, (req) => room.page(req.query.beforeSeq, req.query.limit));
 const speakerList = { type: 'array', items: { type: 'string', enum: roomProviders }, uniqueItems: true };
 app.patch<{ Body: UpdateRoomConfigBody }>('/api/room/config', {
-  schema: { body: { type: 'object', required: ['enabled'], properties: { enabled: speakerList } } },
-}, (req) => room.configure(req.body.enabled));
+  schema: { body: { type: 'object', anyOf: [{ required: ['lead'] }, { required: ['enabled'] }], properties: { lead: { type: 'string', enum: roomProviders }, enabled: speakerList } } },
+}, (req) => room.configure(req.body));
 app.post<{ Body: RoomMessageBody }>('/api/room/messages', {
   schema: { body: { type: 'object', required: ['text'], properties: { text: { type: 'string' }, speakers: speakerList,
     attachmentIds: { type: 'array', maxItems: maxAttachmentsPerMessage, items: { type: 'string' } } } } },

@@ -57,6 +57,21 @@ export function openStore(path: string) {
       BEGIN SELECT RAISE(ABORT, 'room_entries is append-only'); END;
     CREATE UNIQUE INDEX IF NOT EXISTS room_reply ON room_entries(session_id, json_extract(payload,'$.messageId')) WHERE kind = 'assistant';
     CREATE UNIQUE INDEX IF NOT EXISTS room_task_end ON room_entries(json_extract(payload,'$.startedSeq')) WHERE kind = 'task.completed';
+    CREATE VIRTUAL TABLE IF NOT EXISTS room_fts USING fts5(body, tokenize='trigram');
+    CREATE VIEW IF NOT EXISTS room_search_text AS
+      SELECT seq, CASE kind
+        WHEN 'user' THEN json_extract(payload,'$.text') || char(10) || coalesce((
+          SELECT group_concat(json_extract(value,'$.name'),char(10)) FROM json_each(payload,'$.attachments')
+        ),'')
+        WHEN 'assistant' THEN json_extract(payload,'$.text')
+        WHEN 'task.completed' THEN json_extract(payload,'$.alias') || char(10) ||
+          json_extract(payload,'$.workspace') || char(10) || json_extract(payload,'$.summary')
+      END AS body FROM room_entries WHERE kind IN ('user','assistant','task.completed');
+    CREATE TRIGGER IF NOT EXISTS room_index_entry AFTER INSERT ON room_entries BEGIN
+      INSERT INTO room_fts(rowid,body) SELECT seq,body FROM room_search_text WHERE seq=NEW.seq;
+    END;
+    INSERT INTO room_fts(rowid,body) SELECT seq,body FROM room_search_text
+      WHERE NOT EXISTS (SELECT 1 FROM room_fts WHERE rowid=room_search_text.seq);
     CREATE TABLE IF NOT EXISTS room_members (
       provider TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
       last_synced_seq INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
@@ -390,6 +405,21 @@ export function openStore(path: string) {
     roomPage(before: number, limit: number) {
       const rows = db.prepare('SELECT * FROM room_entries WHERE seq < ? ORDER BY seq DESC LIMIT ?').all(before, limit + 1);
       return { entries: rows.slice(0, limit).reverse().map(roomEntry), hasMore: rows.length > limit };
+    },
+    searchRoomHistory(query: string, limit: number) {
+      if (Array.from(query).length >= 3) {
+        return db.prepare(`SELECT rowid AS seq, snippet(room_fts,0,'','','…',48) AS snippet FROM room_fts
+          WHERE room_fts MATCH ? ORDER BY rank,rowid DESC LIMIT ?`).all('"' + query.replaceAll('"', '""') + '"', limit);
+      }
+      const literal = query.replace(/[\\%_]/g, '\\$&');
+      return db.prepare(`SELECT rowid AS seq, substr(body,max(1,instr(lower(body),lower(?))-40),100) AS snippet
+        FROM room_fts WHERE body LIKE ? ESCAPE '\\' ORDER BY rowid DESC LIMIT ?`).all(query, `%${literal}%`, limit);
+    },
+    roomAround(seq: number, limit: number) {
+      const before = Math.floor((limit - 1) / 2);
+      const older = db.prepare('SELECT * FROM room_entries WHERE seq < ? ORDER BY seq DESC LIMIT ?').all(seq, before);
+      const newer = db.prepare('SELECT * FROM room_entries WHERE seq >= ? ORDER BY seq LIMIT ?').all(seq, limit - before);
+      return [...older.reverse(), ...newer].map(roomEntry);
     },
     *roomAfter(seq: number) {
       for (const row of db.prepare('SELECT * FROM room_entries WHERE seq > ? ORDER BY seq').iterate(seq)) yield roomEntry(row);

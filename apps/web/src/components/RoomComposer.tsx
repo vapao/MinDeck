@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, File, LoaderCircle, Paperclip, Square, Star, X } from 'lucide-react'
-import { maxAttachmentBytes, maxAttachmentsPerMessage, roomProviders, type Attachment, type RoomConfig, type RoomProvider } from '@mindeck/shared'
+import { isImageMime, maxAttachmentBytes, maxAttachmentsPerMessage, roomProviders, type Attachment, type RoomConfig, type RoomProvider, type Settings } from '@mindeck/shared'
 import { api } from '../api'
+import { roomMention } from '../refs'
 import { providerName } from '../format'
 import { readDraft, saveDraft } from '../session/drafts'
 import { shownTypes, weekPace } from './RateMeter'
@@ -11,14 +12,15 @@ import composer from './Composer.module.css'
 import styles from '../pages/RoomPage.module.css'
 
 const filesKey = 'draft:room:attachments'
-type DraftFile = { key: string; name: string; attachment?: Attachment; error?: string }
+type DraftFile = { key: string; name: string; mimeType: string; attachment?: Attachment; error?: string }
 function savedFiles(): DraftFile[] {
   const files: Attachment[] = JSON.parse(localStorage.getItem(filesKey) ?? '[]')
-  return files.map((a) => ({ key: a.id, name: a.name, attachment: a }))
+  return files.map((a) => ({ key: a.id, name: a.name, mimeType: a.mimeType, attachment: a }))
 }
 
-export function RoomComposer({ config, connected, running, onStop, stopping, onSent }: {
-  config: RoomConfig; connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onSent: () => void
+export function RoomComposer({ config, available, deepseek, configuring, onToggle, connected, running, onStop, stopping, onSent }: {
+  config: RoomConfig; available: RoomProvider[]; deepseek?: Settings['deepseek']; configuring: boolean; onToggle: (p: RoomProvider) => void
+  connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onSent: () => void
 }) {
   const [text, setText] = useState(() => readDraft('room'))
   const [files, setFiles] = useState(savedFiles)
@@ -30,9 +32,8 @@ export function RoomComposer({ config, connected, running, onStop, stopping, onS
   const [dragging, setDragging] = useState(false)
   const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null)
   const [index, setIndex] = useState(0)
-  const options = mention ? roomProviders.filter((p) => p.startsWith(mention.query.toLowerCase())) : []
+  const options = mention ? [...available, 'all' as const].filter((p) => p.startsWith(mention.query.toLowerCase())) : []
   const enabled = config.enabled
-  const toggle = useMutation({ mutationFn: (p: RoomProvider) => api.configureRoom(enabled.includes(p) ? enabled.filter((x) => x !== p) : [...enabled, p]) })
   const usage = useQuery({ queryKey: ['usage'], queryFn: api.getUsage, refetchInterval: 5000 })
   useEffect(() => { saveDraft('room', text) }, [text])
   useEffect(() => {
@@ -59,15 +60,27 @@ export function RoomComposer({ config, connected, running, onStop, stopping, onS
       if (file.size > maxAttachmentBytes) { setError(`50 MiB limit exceeded: ${file.name}`); continue }
       count++
       const key = crypto.randomUUID()
-      setFiles((current) => [...current, { key, name: file.name }])
+      setFiles((current) => [...current, { key, name: file.name, mimeType: file.type }])
       api.uploadRoomAttachment(file).then(
         (attachment) => setFiles((current) => current.map((f) => f.key === key ? { ...f, attachment } : f)),
         (err: Error) => setFiles((current) => current.map((f) => f.key === key ? { ...f, error: err.message } : f)),
       )
     }
   }
-  const eligible = connected && !sending && !toggle.isPending && files.every((f) => f.attachment) && (!!text.trim() || files.length > 0) &&
-    (enabled.length > 0 || /(?:^|\s)@(codex|claude)(?![a-z0-9_-])/i.test(text))
+  const speakers = new Set(enabled)
+  const mentions = text.match(roomMention) ?? []
+  for (const token of mentions) {
+    const name = token.slice(1).toLowerCase()
+    if (name === 'all') available.forEach((p) => speakers.add(p))
+    else speakers.add(name as RoomProvider)
+  }
+  const hasImage = files.some((f) => isImageMime(f.attachment?.mimeType ?? f.mimeType))
+  const imageConflict = speakers.has('deepseek') && hasImage && deepseek?.model === 'deepseek-v4-pro'
+  const preflight = speakers.has('deepseek') && deepseek && !deepseek.apiKeyConfigured ? 'Configure the DeepSeek API key in Settings.'
+    : imageConflict ? 'DeepSeek Pro does not accept images. Remove the image or deselect DeepSeek.' : ''
+  const waitingForSettings = !deepseek && (speakers.has('deepseek') || mentions.some((m) => m.toLowerCase() === '@all'))
+  const eligible = connected && !sending && !configuring && !preflight && !waitingForSettings && speakers.size > 0 &&
+    files.every((f) => f.attachment) && (!!text.trim() || files.length > 0)
   async function send() {
     if (!eligible || locked.current) return
     locked.current = true
@@ -91,7 +104,7 @@ export function RoomComposer({ config, connected, running, onStop, stopping, onS
     setMention(match ? { start: end - match[1].length - 1, end, query: match[1] } : null)
     setIndex(0)
   }
-  function pick(p: RoomProvider) {
+  function pick(p: RoomProvider | 'all') {
     if (!mention) return
     const insert = '@' + p + ' '
     setText(text.slice(0, mention.start) + insert + text.slice(mention.end))
@@ -108,18 +121,19 @@ export function RoomComposer({ config, connected, running, onStop, stopping, onS
     } else if (e.key === 'Escape') setMention(null)
     else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() }
   }
-  const hint = error || toggle.error?.message || files.find((f) => f.error)?.error
+  const hint = preflight || error || files.find((f) => f.error)?.error
   return <div className={styles.composer}>
     <div className={styles.members} aria-label="Room members">{roomProviders.map((p) => {
-      const windows = Object.values(usage.data ?? {}).filter((u) => u.provider === p && shownTypes.includes(u.rateLimitType))
+      const windows = Object.values(usage.data ?? {}).filter((u) => u.provider === p && (p === 'gemini' || shownTypes.includes(u.rateLimitType)))
       const meter = windows.sort((a, b) => b.utilization - a.utilization || Number(weekPace(b) !== null) - Number(weekPace(a) !== null))[0]
       const danger = windows.some((u) => {
         const pace = weekPace(u)
         return u.utilization >= .9 || (pace !== null && u.utilization > pace)
       })
-      return <button key={p} type="button" aria-pressed={enabled.includes(p)} disabled={!connected || toggle.isPending || sending} onClick={() => toggle.mutate(p)}
-        title={`Toggle ${providerName[p]} for future messages${meter ? ' · ' + meter.rateLimitType : ''}`}>
-        {p === config.lead && <Star size={12} />} {providerName[p]} <code data-danger={danger || undefined}>· {meter ? Math.round(meter.utilization * 100) + '%' : '—'}</code>
+      const unavailable = !available.includes(p)
+      return <button key={p} type="button" aria-pressed={enabled.includes(p)} disabled={unavailable || !connected || configuring || sending} onClick={() => onToggle(p)}
+        title={unavailable ? 'Configure DeepSeek API key in Settings' : `Toggle ${providerName[p]} for future messages${meter ? ' · ' + meter.rateLimitType : ''}`}>
+        {p === config.lead && <Star size={12} />} {providerName[p]} {p !== 'deepseek' && <code data-danger={danger || undefined}>· {meter ? Math.round(meter.utilization * 100) + '%' : '—'}</code>}
       </button>
     })}</div>
     {files.length > 0 && <div className={composer.chips}>{files.map((f) => <div key={f.key} className={composer.chip} data-status={f.error ? 'error' : undefined}>

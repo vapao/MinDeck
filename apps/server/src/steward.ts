@@ -46,13 +46,14 @@ Running or recently failed work, problems in services or scheduled tasks, unfini
 Sessions that look done and can be archived or deleted, stale todos.
 Group sessions that are about the same thing into one item. Leave out what needs nothing. Follow your memory about what the user wants in the brief.`;
 
+export const sharedMemoryList = (store: Store) => store.listStewardMemories().map((m) => `- [${m.id}] ${m.text}`).join('\n') || '(empty)';
+
 export function createSteward(store: Store, hub: Hub, services: Services, dir: string) {
   mkdirSync(dir, { recursive: true });
   // 用户在页面上改了记忆：当前会话下一条消息开头补上最新记忆。只在内存里，Hub 重启丢了也只是等到下一次换会话
   const memoryStale = new Set<string>();
 
   const sessions = () => store.listSessions().filter((s) => s.steward).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const memoryList = () => store.listStewardMemories().map((m) => `- [${m.id}] ${m.text}`).join('\n') || '(empty)';
 
   // 运行中的不换：消息插入当前轮。否则不是今天的、上下文太大、或模型设置变了就换新会话
   function reusable(s: Session, now: Date): boolean {
@@ -68,7 +69,7 @@ export function createSteward(store: Store, hub: Hub, services: Services, dir: s
     const tail = prior ? store.recentMessages(prior.id, 12).map((m) => `[${m.role === 'user' ? 'USER' : 'STEWARD'}] ${clip(m.text, 1500)}`).join('\n\n') : '';
     return [
       instructions(hub.settings().steward.briefTime),
-      `Your memory:\n${memoryList()}`,
+      `Your memory:\n${sharedMemoryList(store)}`,
       brief ? `Latest brief (${local(brief.createdAt)}):\n${brief.body}` : 'No brief yet.',
       tail ? `End of the previous thread:\n${tail}` : '',
       '---',
@@ -86,7 +87,7 @@ export function createSteward(store: Store, hub: Hub, services: Services, dir: s
       store.setSessionTitle(session.id, `Steward · ${localDate(now)}`);
       prefix = `${setup(latest)}\n\n`;
     } else if (memoryStale.has(session.id)) {
-      prefix = `[MinDeck] The user edited your memory. It now reads:\n${memoryList()}\n\n---\n\n`;
+      prefix = `[MinDeck] Your shared memory changed. It now reads:\n${sharedMemoryList(store)}\n\n---\n\n`;
     }
     try {
       const result = hub.sendMessage(session.id, text, [], 'user', prefix + providerText);
@@ -176,13 +177,13 @@ export function createSteward(store: Store, hub: Hub, services: Services, dir: s
       return row;
     },
 
-    /** byUser：页面上改的，要让当前会话知道；管家自己经 MCP 改的它本来就知道 */
-    remember(text: string, byUser: boolean): StewardMemory {
+    /** 页面和 Room 修改记忆后，管家需要在下一轮读取最新列表。 */
+    remember(text: string, external: boolean): StewardMemory {
       if (!text.trim()) throw new HubError(400, 'Memory text is required');
       const now = new Date().toISOString();
       const row: StewardMemory = { id: randomUUID().slice(0, 8), text: text.trim(), createdAt: now, updatedAt: now };
       store.createStewardMemory(row);
-      if (byUser) markStale();
+      if (external) markStale();
       return row;
     },
     updateMemory(id: string, text: string) {
@@ -190,9 +191,9 @@ export function createSteward(store: Store, hub: Hub, services: Services, dir: s
       if (!store.updateStewardMemory(id, text.trim())) throw new HubError(404, 'Memory not found');
       markStale();
     },
-    forget(id: string, byUser: boolean) {
+    forget(id: string, external: boolean) {
       if (!store.deleteStewardMemory(id)) throw new HubError(404, 'Memory not found');
-      if (byUser) markStale();
+      if (external) markStale();
     },
   };
 

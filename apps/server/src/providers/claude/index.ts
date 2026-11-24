@@ -3,14 +3,21 @@ import { readFileSync } from 'node:fs';
 import { forkSession, importSessionToStore, query, type CanUseTool, type EffortLevel, type Options, type PermissionResult, type PermissionUpdate, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { skillToken, type QuestionSpec } from '@mindeck/shared';
 import type { MindeckMcp, ProviderSession, StartOptions } from '../types';
+import { roomMcpTools } from '../room-tools';
 import { createNormalizer } from './normalize';
 
-export function claudeToolOptions(advisor: boolean, mcp: MindeckMcp): Pick<Options, 'tools' | 'mcpServers' | 'strictMcpConfig' | 'settingSources'> {
-  if (advisor) return { tools: [], mcpServers: {}, strictMcpConfig: true, settingSources: [] };
-  return {
-    settingSources: ['user', 'project'],
-    mcpServers: { mindeck: { type: 'http', url: mcp.url, headers: mcp.headers, timeout: mcp.timeoutSec * 1000, alwaysLoad: true } },
-  };
+const scoutTools = ['Read', 'Glob', 'Grep'];
+
+export function claudeToolOptions(kind: StartOptions['roomKind'], mcp: MindeckMcp): Pick<Options, 'tools' | 'mcpServers' | 'strictMcpConfig' | 'settingSources'> {
+  const mindeck: NonNullable<Options['mcpServers']>[string] = { type: 'http', url: mcp.url, headers: mcp.headers, timeout: mcp.timeoutSec * 1000, alwaysLoad: true };
+  if (kind === 'scout') return { tools: scoutTools, mcpServers: {}, strictMcpConfig: true, settingSources: [] };
+  if (kind === 'lead' || kind === 'advisor') return { tools: [], mcpServers: { mindeck }, strictMcpConfig: true, settingSources: [] };
+  return { settingSources: ['user', 'project'], mcpServers: { mindeck } };
+}
+
+export function claudeRoomPermission(kind: StartOptions['roomKind'], name: string) {
+  if (kind === 'scout') return scoutTools.includes(name);
+  return roomMcpTools(kind)?.some((t) => name === `mcp__mindeck__${t}`);
 }
 
 // 一个 Streaming Input 长驻 session（方案 §6.1）。消息通过 inbox 推入，SDK 消息经 normalizer 转成统一事件回调出去。
@@ -23,7 +30,9 @@ export function startClaudeSession({ cwd, roomKind, resume, model, effort, permi
 
   // 审批与 AskUserQuestion 都从这里进来（方案 §6.4）；AskUserQuestion 的回答通过 updatedInput.answers 交还
   const canUseTool: CanUseTool = async (toolName, input, { signal, suggestions = [], toolUseID, title, description, decisionReason }) => {
-    if (roomKind === 'advisor') return deny();
+    const allowed = claudeRoomPermission(roomKind, toolName);
+    if (allowed === false) return deny();
+    if (roomKind === 'scout' && allowed) return { behavior: 'allow', updatedInput: input };
     // 放在这里而不是 allowedTools：后者会让 SDK 对每个会话打一条 canUseTool 被遮蔽的警告
     if (mindeckMcp.autoApprove.some((t) => toolName === `mcp__mindeck__${t}`)) return { behavior: 'allow', updatedInput: input };
     if (toolName === 'AskUserQuestion') {
@@ -67,7 +76,7 @@ export function startClaudeSession({ cwd, roomKind, resume, model, effort, permi
       includePartialMessages: true,
       // 加载 user 是为了拿 ~/.claude/CLAUDE.md、个人 skill 和插件；但本机 settings.json 的 defaultMode 是 bypassPermissions，
       // 会压过 permissionMode 选项，所以用 flag 层（最高优先级）把它按会话强制回来，并在 init 回包里复核（AGENTS.md 规则 2）
-      ...claudeToolOptions(roomKind === 'advisor', mindeckMcp),
+      ...claudeToolOptions(roomKind, mindeckMcp),
       settings: { permissions: { defaultMode: sdkPermissionMode }, ...(connectionEnv ? { env: connectionEnv } : {}) },
       canUseTool,
     },
@@ -101,7 +110,7 @@ export function startClaudeSession({ cwd, roomKind, resume, model, effort, permi
     send({ text, images }) {
       // 原生 image block（方案 §9.1）；图片放在文字前面是 Anthropic 视觉文档的建议顺序
       const imageBlocks = images.map((img) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: img.mimeType, data: readFileSync(img.path).toString('base64') } }));
-      const skill = skillToken(text);
+      const skill = !roomMcpTools(roomKind) && skillToken(text);
       const sentAt = epoch;
       sending = sending
         .then(async () => {

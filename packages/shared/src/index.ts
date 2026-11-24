@@ -530,13 +530,13 @@ export type UploadAttachmentResponse = Attachment;
 export type ResolvePendingBody = Resolution;
 export type ResolvePendingResponse = { seq: number };
 
-// ---- Room R1 ----
+// ---- Room ----
 
-export const roomProviders = ['codex', 'claude'] as const;
+export const roomProviders = ['codex', 'claude', 'gemini', 'deepseek'] as const;
 export type RoomProvider = typeof roomProviders[number];
 export type RoomTaskMode = 'scout' | 'execute';
 export type RoomKind = 'lead' | 'advisor' | RoomTaskMode;
-export type RoomConfig = { lead: 'codex'; enabled: RoomProvider[] };
+export type RoomConfig = { lead: RoomProvider; enabled: RoomProvider[] };
 export type RoomTask = { mode: RoomTaskMode; workspace: string; alias: string };
 export type RoomPayloads = {
   user: { text: string; attachments: Attachment[] };
@@ -556,7 +556,7 @@ export type RoomState = {
 };
 export type RoomPage = { entries: RoomEntry[]; hasMore: boolean };
 export type RoomResponse = RoomState & RoomPage;
-export type UpdateRoomConfigBody = Pick<RoomConfig, 'enabled'>;
+export type UpdateRoomConfigBody = Partial<RoomConfig>;
 export type RoomInterruptBody = { provider?: RoomProvider };
 /** speakers 仅追加本轮成员，常驻开关由 PATCH config 单独更新。 */
 export type RoomMessageBody = { text: string; attachmentIds?: string[]; speakers?: RoomProvider[] };

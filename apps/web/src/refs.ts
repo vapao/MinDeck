@@ -18,3 +18,5 @@ export function splitRefs(text: string, skill: string | null | undefined): RefSe
   if (last < rest.length) segments.push({ kind: 'text', text: rest.slice(last) })
   return segments
 }
+
+export const roomMention = /((?<=^|\s)@(?:codex|claude|gemini|deepseek|all)(?![a-z0-9_-]))/gi
