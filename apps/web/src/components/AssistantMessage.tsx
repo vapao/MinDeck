@@ -117,10 +117,10 @@ export function CopyMessage({ text, className }: { text: string; className: stri
   )
 }
 
-type Props = { text: string; streaming: boolean; sessionId: string }
+type Props = { text: string; streaming: boolean; sessionId: string; draftKey?: string }
 
 // 不带发送者 / 时间头部：一轮的落款（TurnRow）已经记了时间，回复段落直接接在用户消息后
-export function AssistantMessage({ text, streaming, sessionId }: Props) {
+export function AssistantMessage({ text, streaming, sessionId, draftKey = sessionId }: Props) {
   return (
     <div className={styles.row}>
       <div className={styles.body} data-streaming={streaming || undefined}>
@@ -129,7 +129,7 @@ export function AssistantMessage({ text, streaming, sessionId }: Props) {
             void node
             const prompt = props['data-followup']
             if (!prompt) return <button {...props}>{children}</button>
-            return <button type="button" className={styles.followup} title={prompt} onClick={() => fillComposer(sessionId, prompt)}>{children}<ArrowRight size={13} /></button>
+            return <button type="button" className={styles.followup} title={prompt} onClick={() => fillComposer(draftKey, prompt)}>{children}<ArrowRight size={13} /></button>
           },
           a: ({ href, children }) => {
             // [标题](session:ID)：管家和编排会话引用别的会话，点了进会话页

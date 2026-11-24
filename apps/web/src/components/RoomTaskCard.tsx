@@ -1,0 +1,52 @@
+import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { ArrowUpRight, FileDiff, Search, Terminal } from 'lucide-react'
+import type { RoomEntry, Session } from '@mindeck/shared'
+import { api } from '../api'
+import { navigate } from '../router'
+import { useDiscardChange } from './ChangesPanel'
+import { showDiff } from './FilePreview'
+import { ContentDialog } from './Dialog'
+import { AssistantMessage } from './AssistantMessage'
+import { roomBusy } from '../session/useRoomStream'
+import styles from '../pages/RoomPage.module.css'
+
+type Props = { start?: RoomEntry<'task.started'>; end?: RoomEntry<'task.completed'>; worker?: Session; pending: boolean }
+
+export function RoomTaskCard({ start, end, worker, pending }: Props) {
+  const entry = start ?? end!
+  const id = entry.sessionId!
+  const scout = entry.payload.mode === 'scout'
+  const [open, setOpen] = useState(false)
+  const changes = useQuery({ queryKey: ['changes', id], queryFn: () => api.listChanges(id), refetchInterval: roomBusy(worker) ? 10_000 : false })
+  const { refetch } = changes
+  useEffect(() => { if (end) void refetch() }, [end, refetch])
+  const files = changes.data?.files ?? []
+  const discard = useDiscardChange(id, files, roomBusy(worker))
+  const status = end?.payload.outcome ?? (pending || worker?.status === 'waiting_user' ? 'waiting' : 'running')
+  const label = { completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted', waiting: 'Waiting for you', running: 'Running' }[status]
+  const title = start?.payload.title
+  return <article className={styles.task} data-status={status}>
+    <header className={styles.cardHead}>
+      {scout ? <Search size={14} /> : <Terminal size={14} />}
+      <strong>{scout ? 'Scout' : 'Execute'}</strong><span className={styles.alias}>{entry.payload.alias}</span>
+      <code className={styles.identity}>{entry.provider}</code>
+      <span className={styles.status} data-status={status}>{label}</span>
+    </header>
+    <div className={styles.taskBody}>
+      {title && <strong>{title}</strong>}
+      {start && start.payload.goal !== title && <p>{start.payload.goal}</p>}
+      {end?.payload.summary && <AssistantMessage sessionId={id} draftKey="room" text={end.payload.summary} streaming={false} />}
+    </div>
+    <div className={styles.actions}>
+      <button onClick={() => setOpen(true)}><FileDiff size={14} />Changes ({changes.data ? files.length : '…'})</button>
+      <button onClick={() => navigate('/s/' + id)}>Open session <ArrowUpRight size={14} /></button>
+    </div>
+    {open && <ContentDialog title={`Changes · ${entry.payload.alias}`} onClose={() => setOpen(false)}>
+      <div className={styles.changedFiles}>
+        {changes.error ? changes.error.message : !changes.data ? 'Loading changes…' : !changes.data.git ? 'Not a Git repository' : !files.length ? 'Working tree clean' :
+          files.map((f) => <button key={f.path} onClick={() => showDiff(id, f.path, discard)}><code>{f.path}</code><small>{f.status}</small></button>)}
+      </div>
+    </ContentDialog>}
+  </article>
+}

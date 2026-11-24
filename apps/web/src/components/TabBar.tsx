@@ -1,9 +1,10 @@
-import { CalendarClock, ConciergeBell, Inbox, ListTodo, MessageSquare } from 'lucide-react'
+import { CalendarClock, ConciergeBell, Inbox, ListTodo, MessageSquare, MessagesSquare } from 'lucide-react'
 import { navigate, usePathname } from '../router'
 import { inboxCount, useInbox } from '../session/useInbox'
 import styles from './TabBar.module.css'
 
 const tabs = [
+  { path: '/room', label: 'Room', Icon: MessagesSquare },
   { path: '/steward', label: 'Steward', Icon: ConciergeBell },
   { path: '/', label: 'Inbox', Icon: Inbox },
   { path: '/todos', label: 'Todos', Icon: ListTodo },
@@ -11,7 +12,7 @@ const tabs = [
   { path: '/schedules', label: 'Automations', Icon: CalendarClock },
 ]
 
-// 手机五个顶层页底部的 tab；进了会话、详情等下一级页面就不显示
+// 手机顶层页底部的 tab；进了会话、详情等下一级页面就不显示
 export function TabBar({ className = '' }: { className?: string }) {
   const pathname = usePathname()
   const count = inboxCount(useInbox().data)

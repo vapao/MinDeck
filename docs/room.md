@@ -1,0 +1,252 @@
+# Room：全局多模型群聊与任务编排设计方案
+
+> 状态：设计定稿（已合入方案评审结论），待按垂直切片实现。实验期作为与现有页面完全并列的新入口（`/room`）运行，不改动现有项目、单会话、Inbox 与 Steward 的行为。
+
+## 1. 背景与目标
+
+在按「项目 → 会话 → 单一 Provider」组织的模式下，日常使用有两个明显摩擦：
+
+1. **发起摩擦与会话泛滥**：很多需求起初只是一个跨项目或未定型的想法，强制先选工作区和模型增加了决策负担；随手新建的大量会话事后难以清理（这也是 Steward 最初为了帮用户梳理、催收尾而诞生的原因）。
+2. **单模型视角局限与额度不均**：MinDeck 已同时支持 Codex、Claude、Gemini、DeepSeek。不同厂商模型有天然的能力互补（无需虚构 PM / QA 等角色扮演），且个人账号在各家的额度差异很大（例如 Codex 额度充裕适合探路与编码执行，Claude 额度宝贵适合架构推敲与方案挑刺）。
+
+**Room 的目标**：提供**全局唯一的总对话框**作为统一入口。用户直接说想法、灵活点名不同厂商的模型同台碰撞方案；查仓库和写代码的重活由高额度主力派生后台任务到具体项目执行，结果与审批回流总群，后台子会话用完即退，不在侧栏堆积会话垃圾。
+
+---
+
+## 2. 核心设计决策
+
+| 维度 | 决策 | 说明 |
+|---|---|---|
+| 入口名称与路由 | **`Room`**（`/room`，图标 `MessagesSquare`） | 与 `Steward`、`Inbox`、`Todos`、`Automations` 命名风格一致，简短直白、无戏剧化包装 |
+| 演进与首片范围 | **并列新入口，首片先打穿纵向派活闭环** | R1 固定 `Codex` 为主力 + `Claude` 为可点名参谋，直接跑通「查仓库 → 点名讨论 → 派工 → 回 Room 验收」，再按真实试用断点扩齐其余模型与长线检索 |
+| 角色定位 | **不设虚拟人设，按真实厂商身份 + 工具边界分工** | 只分「常驻主力（Lead）」与「参谋（Advisor）」，各模型以 `Codex` / `Claude` / `Gemini` / `DeepSeek` 本色发言 |
+| 代码探路与省额度 | **主力探路，参谋纯聊** | 参谋在 Room 内显式关闭全部本地文件、搜索与命令工具，只看群聊文字与探路摘要发言，杜绝翻仓库烧掉数万 Token |
+| 出场控制 | **常驻开关芯片 + `@provider` 单轮临时点名** | 平时单开主力即 1v1；需要第二视角时点亮参谋或输入 `@claude`（仅本轮拉入发言，下轮自动退回幕后） |
+| 多模型同轮节奏 | **首轮并发盲评 → 次轮增量交锋** | 同轮多模型并发独立输出（防跟风与复读）；下一轮通过 `seq` 增量自动看到彼此上一轮观点 |
+| 只追加时间线 | **任务生命周期双事件落库，UI 单卡片合并** | `room_entries` 严格 append-only：派工记 `task.started`，结束追加带新 `seq` 的 `task.completed`（关联原卡序号），确保参谋按 `seq` 补课与客户端重连均不漏结果 |
+| 无限对话防撑爆 | **UI 永久时间线与底层原生上下文解耦** | 首片复用有界背景摘取（参考 `review.ts:47`）+ `lastSyncedSeq` 增量同步与超限静默换新线程；后续切片按需引入 FTS5 历史检索 |
+| 后台子会话可见性 | **默认隐藏于侧栏列表** | 探路与执行子会话不在左侧 `Active / Inactive` 刷屏，仅在 Room 任务卡展示；点卡片仍可进 `/s/:id` 看完整工具流与 Diff |
+| 权限与审批 | **派生免审；探路只读免审；执行沿用默认权限并透传审批** | Room 主力自带派生授权；`scout` 强制只读不弹卡；`execute` 沿用 Settings 权限，审批/提问直接浮现在 Room 处理 |
+
+---
+
+## 3. 成员职责与权限边界
+
+### 3.1 常驻主力（Lead）
+- **R1 固定为 `codex`**（R2 再开放切换其他可用 Provider 任 Lead，切换后从下一轮起生效）。
+- 底层会话运行在服务端空目录 `data/room/lead/`（不走 `workspaces` allowlist），自动持有派生授权（`spawnGranted = true`，不设自动回调唤醒上限）。
+- **允许的工具**：
+  - Room 专属 MCP：`room_dispatch`（派发后台探路/执行任务）；R2 增加 `search_room_history`（检索远期讨论）与 `remember` / `forget`（共享长期记忆）；
+  - 既有编排与全局只读 MCP：`list_workspaces`、`get_session`、`send_message`、`interrupt`、`list_services`、`get_service_log`、`add_todo`。
+- **限制**：禁止在 `data/room/` 内直接写业务代码；凡涉及具体项目的代码调查与修改，均通过 `room_dispatch` 派往对应 `workspace` 执行，确保目标仓库的 `AGENTS.md` / `CLAUDE.md` 与技能正常加载，且不污染群聊上下文。
+
+### 3.2 参谋成员（Advisors）
+- **R1 先接入 `claude`**；R2 扩齐 `gemini`、`deepseek`，并在切换主力后支持 `codex` 作为参谋。
+- 底层会话运行在 `data/room/advisors/<provider>/`。
+- **严格纯脑力模式（物理关闭本地探查工具）**：
+  - 禁用全部本地文件读写、目录搜索与命令执行工具；R1 无额外工具（纯看群聊上下文），R2 仅开放只读的 `search_room_history` MCP。
+  - 各 Provider 侧落地方式：
+    - **Claude / DeepSeek**：SDK `options.tools: []` 关闭内置本地工具（R1 不挂载 MCP，R2 `canUseTool` 仅放行 `mcp__mindeck__search_room_history`）。
+    - **Codex（R2 支持切换主力、Codex 担任参谋时）**：**不能**仅靠空目录 + `sandbox: 'read-only'`（`read-only` 沙箱仍允许免审运行 `rg`、`git log` 等命令跨目录读取本机仓库）。必须复用 `apps/server/src/providers/codex/index.ts:298-306`（标题生成线程）的 `config` 覆盖方式：设 `web_search: 'disabled'`、`project_doc_max_bytes: 0`、`features.skip_host_skill_discovery: true`，显式将 `shell_tool`、`unified_exec`、`apply_patch_freeform` 等本地特性全部置为 `false`，关闭本机配置的外部 `mcp_servers`，仅挂载只暴露 `search_room_history` 的 MinDeck MCP，且 `onRequest` 拒绝任何非预期工具请求。
+    - **Gemini（R2 接入时）**：独立受限策略结合 `session/request_permission` 拦截，拒绝本地读写与命令调用，仅放行 `mcp_mindeck_search_room_history`。
+
+### 3.3 后台任务（Workers）：`scout` 与 `execute`
+Lead 通过 `room_dispatch` 在指定 `workspace` 下创建子会话（`sessions.room_kind = 'scout' | 'execute'`）：
+
+1. **`scout`（只读探路任务，免审）**
+   - 用途：在讨论方案前快速摸清目标仓库的相关实现、调用链与约束，整理为精炼摘要（建议 ≤ 1500 字，明确保留关键文件路径、行号与约束依据）回流至 Room。
+   - **R1 固定使用 `codex` 执行探路**：以 `sandbox: 'read-only'` + `approvalPolicy: 'never'` 启动，校验回包 `sandbox.type === 'readOnly'`，并拒绝 `fileChange` 与沙箱外提权请求；仓库内的 `rg`、`git status`、`git log` 与文件读取均免审运行、零写权限。
+   - **R2 扩展其他 Provider 探路**：Claude / DeepSeek 在 `canUseTool` 中仅免审放行 `Read`、`Glob`、`Grep` 并拒绝 `Bash` / `Edit` / `Write`；Gemini 仅放行只读文件读取并拒绝 `write_file` / `command` / `unsandboxed`。
+2. **`execute`（编码与执行任务）**
+   - 用途：方案敲定后在目标项目实施代码修改、运行 `typecheck` / 测试并核对交付条件。
+   - R1 默认使用 `codex`（支持指定其他已接入 Provider），模型、思考等级与 `permissionMode`（`approval` / `bypass`）严格取自 Settings 中该 Provider 的默认配置。
+   - `approval` 模式下触发的审批卡与提问卡，通过 `pending_requests` 原样透传至 Room 输入框上方处理区，无需跳出总群即可批准。
+
+---
+
+## 4. 发言编排与额度联动
+
+### 4.1 出场选择与 `@` 临时点将
+Room 输入框上方常驻展示可用成员的出场芯片（R1 先展示 `Codex` 与 `Claude`，R2 扩齐四家）：
+
+```text
+R1: [★ Codex · 24%]  [Claude · 78%]
+R2: [★ Codex · 24%]  [Claude · 78%]  [Gemini · 12%]  [DeepSeek]
+```
+
+- **额度水位直显**：复用 `GET /api/usage` 缓存，展示各 Provider 当前主控窗口（优先周窗口或利用率更高者）的百分比；当周用量超过时间均匀参考线或利用率 ≥ 90% 时，百分比以 `--danger` 着色警示。DeepSeek 未配置 API Key 时芯片置灰禁用。
+- **确定本轮出场集合 `speakers`**：
+  1. 基础集合 = 当前处于「点亮」状态的芯片（默认仅点亮 Lead `codex`）。
+  2. 扫描用户消息中的点名标记：行首或空白后的 `@codex`、`@claude`（R2 扩展 `@gemini`、`@deepseek`、`@all`），大小写不敏感。
+  3. 本轮实际出场集合 = `点亮芯片 ∪ @点名模型`（Lead 排首位）。`@` 点名**只对当前这一轮生效**，不改变芯片常驻开关，防止讨论结束后忘记关掉高价模型。
+- **附件兼容处理**：用户消息支持与普通会话一致的最多 5 个附件（图片与文件）。R2 接入 DeepSeek Pro 时，若消息含原生图片且本轮出场含 DeepSeek Pro，发送前提示移除图片或取消勾选 DeepSeek。
+
+### 4.2 同轮并发与多轮交锋
+```mermaid
+sequenceDiagram
+    participant U as User (Room UI)
+    participant H as Hub (Room Orchestrator)
+    participant C as Codex (Lead)
+    participant A as Claude (Advisor)
+    participant W as Worker Session (Workspace)
+
+    U->>H: "想给项目 X 加某特性，先看看现在怎么写的" (仅点亮 Codex, seq=10)
+    H->>C: 同步增量 + 用户消息
+    C->>H: MCP room_dispatch(mode="scout", workspace="X", ...)
+    H-->>U: 追加 task.started (seq=11, 渲染任务卡 Running)
+    H->>W: 启动只读探路子会话
+    W-->>H: 完成探路，产出带文件路径的现状摘要
+    H-->>U: 追加 task.completed (seq=12, startedSeq=11, 原卡合并更新为 Completed)
+    H->>C: 自动回调探路结果
+    C-->>U: 简明收尾提示 (seq=13)
+
+    U->>H: "@claude 基于上面的现状，怎么设计最稳？" (seq=14)
+    par 首轮并发独立盲评
+        H->>C: 补齐增量(至 seq=14) -> 独立输出方案
+        H->>A: 补齐增量(含 seq=12 完整探路结果与文件位置) -> 独立输出方案
+    end
+    C-->>U: 流式卡片 1 (落库 seq=15)
+    A-->>U: 流式卡片 2 (落库 seq=16)
+
+    U->>H: "按讨论收敛的方案去改吧" (仅点亮 Codex, seq=17)
+    H->>C: 补齐增量(含 seq=15、16 双方方案) -> 派发 execute 子会话实施
+```
+
+- **防复读提示词**：当本轮或近期上下文存在多模型发言时，Hub 注入简短规则：*“群聊中已有其他模型发言。严禁复述他人已讲清的背景与共识；若完全同意仅用一两句话表态，只输出你发现的遗漏边界、反例、风险或更简替代方案。”*
+- **单卡独立控制**：同一轮并发运行的多个模型各自拥有运行状态与 `Stop` 按钮，中断某一个 Provider 只调该底层会话的 `interrupt()`，其余模型照常完成。
+
+---
+
+## 5. 无限时间线与上下文解耦架构
+
+为实现「UI 上永远只有一个不断流的对话框，底层上下文永不撑爆、不漏结果」，数据与上下文分为多层演进：
+
+### 5.1 存储模型（SQLite，严格只追加）
+
+1. **`room_entries`（Room 主时间线表，不可变 Append-Only）**
+   - `seq INTEGER PRIMARY KEY AUTOINCREMENT`：全局严格递增序号。**所有状态演进均追加新行，绝不原地覆写旧 `seq` 内容**。
+   - `kind TEXT NOT NULL`：`'user'` | `'assistant'` | `'task.started'` | `'task.completed'` | `'error'`。
+   - `provider TEXT`：`assistant` / `error` 时记录发言 Provider；任务条目记录执行任务的 Provider。
+   - `model TEXT`：实际回复模型名快照。
+   - `session_id TEXT`：对应的底层成员 `Session` ID 或后台 `Worker Session` ID。
+   - `payload TEXT NOT NULL`（JSON）：
+     - `user`：`{ text, attachments }`；
+     - `assistant`：`{ messageId, text, durationMs, costUsd }`；
+     - `task.started`：`{ mode: 'scout' | 'execute', workspace, alias, goal, title }`；
+     - `task.completed`：`{ startedSeq, mode, workspace, alias, outcome: 'completed' | 'failed' | 'interrupted', summary }`（`summary` 保存子会话最终回复的有界摘录，保留文件位置与检查依据）；
+     - `error`：`{ message }`。
+   - `created_at TEXT NOT NULL`。
+2. **`room_members`（各 Provider 底层线程游标表）**
+   - `provider TEXT PRIMARY KEY`
+   - `session_id TEXT REFERENCES sessions(id)`：当前复用的底层原生会话。
+   - `last_synced_seq INTEGER NOT NULL DEFAULT 0`：该底层会话已读到的最新 `room_entries.seq`。
+   - `updated_at TEXT NOT NULL`。
+3. **`sessions` 表扩展列**
+   - 新增可选列 `room_kind TEXT`（取值 `NULL` | `'lead'` | `'advisor'` | `'scout'` | `'execute'`）与 `room_started_seq INTEGER`（后台子会话对应的 `task.started` 序号）。
+4. **`room_fts`（R2 引入：FTS5 全文检索虚拟表）**
+   - R2 对 `room_entries` 中的用户文本、助手回复与 `task.completed` 摘要建 FTS5 索引，支撑跨周远期讨论检索。
+
+### 5.2 按 `seq` 增量补课、有界背景摘取与静默换血
+
+当某 Provider 被唤醒参与本轮回复时，Hub 检查其 `room_members` 记录：
+
+1. **为什么任务完成必须占新 `seq`（关键一致性保证）**：
+   - 假设 `task.started` 落在 `seq = 11`，任务运行期间用户曾唤醒 Claude（`last_synced_seq` 推进到 `12`），随后探路结束。
+   - 若原地修改 `seq = 11`，下一轮点名 Claude 时查询 `seq > 12` 将漏掉探路结论，而 Lead 的简短收尾发言未必复述完整的文件路径与代码细节。
+   - 追加 `task.completed` 为新行（如 `seq = 13`）后，无论参谋何时曾被唤醒，只要在任务结束后出场，`seq > last_synced_seq` 都必然包含 `task.completed` 中的原始探路结论与文件位置。
+2. **判断是否需要静默换血（Rotate）**——满足任一条件即关闭旧底层会话（不动历史记录），新建底层 `Session`：
+   - 尚无底层会话，或原底层会话处于不可恢复错误态；
+   - 底层会话最近上报的 `contextTokens >= 80_000`；
+   - 距上次活跃超过 **6 小时** 或已跨本地自然日；
+   - 未同步的缺席消息 `(last_synced_seq, current_seq]` 超过 **20,000 字符**（或超过 30 条）；
+   - Settings 中该 Provider 的默认 `model` 或 `effort` 已改变（或 R2 切换了 Lead 身份）。
+3. **新底层线程冷启动（复用有界背景摘取）**：
+   - 复用 `apps/server/src/review.ts:47`（`reviewContext`）的**从最新条目向前、按 20,000 字符预算截断**的有界背景组装策略（单条超长保留尾部并标注截断）：
+     - 首条发送给 Provider 的底层文本前置注入：`角色系统说明` +（R2 起注入 `steward_memories` 共享记忆）+ `有界最近 Room 记录（区分用户确认、各模型建议与 task.completed 实证结果）`，同时将 `last_synced_seq` 对齐至 `current_seq`。
+4. **热线程增量补课（Delta Sync）**：
+   - 无需换血时，提取 `(last_synced_seq, current_seq]` 之间新增的 `user`、`assistant` 与 `task.completed` 条目（跳过纯过程态 `task.started`，若任务仍在跑则附一行运行中提示），格式化为带清晰署名的群聊增量块发送给该 Provider，随后更新 `last_synced_seq = current_seq`。
+
+### 5.3 远期话题回溯（R1 兜底与 R2 全文检索）
+- **R1**：靠 20,000 字符有界滑窗覆盖当前活跃议题；需要查早期后台任务细节时，Lead 直接对任务 `sessionId` 调用现有的 `get_session`。
+- **R2**：为所有 Room 成员（Lead 与 Advisors）注入免审只读工具 `search_room_history({ query?, aroundSeq?, limit? })`，基于 `room_fts` 搜索几周前的历史讨论或拉取指定 `seq` 前后各 10 条原话。
+
+---
+
+## 6. 后台任务防串线与系统兼容
+
+### 6.1 任务卡片生命周期（双事件合并渲染、定向结算）
+- **单卡视觉、双事件数据**：对齐现有内置工作流（`workflow.started` + `workflow.completed` → `WorkflowCard`）：
+  - `task.started (seq = S1)` 在时间线原位置渲染一张 `RoomTaskCard`；运行期间的实时状态（`Running` / `Waiting for you`）由活跃子会话状态驱动；
+  - 子会话结束时写入 `task.completed (seq = S2, startedSeq = S1)`，前端按 `startedSeq` 将终态与结果摘要合并到 `S1` 处的同一张卡片上，不出现重复卡片。
+- **主对话不锁死**：后台任务运行期间，用户可在主输入框继续与任意模型讨论其他想法。
+- **审批与提问原地结算、不混流**：
+  - 后台 `execute` 任务产生待处理的 `PendingRequest` 时，固定展示在 Room 输入框上方的待处理栏（标明所属项目与任务标题）。
+  - 用户点击「允许 / 拒绝」或提交问题答案时，直接调用现有的 `POST /api/pending/:id/resolve` 结算给该后台 Worker 会话，**不会变成一条普通群聊消息污染当前正在聊的其他话题**。
+- **回到 Room 验收**：
+  - 任务结束后，按 `notify` 机制把结果送回 Lead 核对交付条件并做简明收尾汇报；
+  - `RoomTaskCard` 直接提供改动文件数与入口——点 `Changes (N)` 直接查看该工作区改动并复用现有 `FilePreview` Diff 弹窗验收（或 Discard），点 `Open session` 进入 `/s/:id` 查看完整工具步骤或手动接管。
+
+### 6.2 与现有基础设施的无损兼容
+- **侧栏零残留**：前端 `SessionTabs`、普通会话调用的 MCP `list_sessions` 及后台 24 小时「没收尾判断」过滤掉 `roomKind != null` 的会话，保持侧栏清爽。
+- **安全锁与空闲更新不漏检**：
+  - `/api/sessions` 仍包含带 `roomKind` 标记的活跃会话，因此 `scripts/launchd.sh update-when-idle` 在 Room 有模型正在回复或有后台任务运行时**会自动等待，绝不中途杀进程重启**。
+  - `repositoryBusyReason` 照常扫描运行中的 Room 后台子会话，防止后台改代码期间误执行 Discard changes 或文件删除。
+- **站内通知与手机推送（R3 精细化）**：
+  - R1 复用现有子会话 `waiting_user` 提醒；R3 接入完整的 Room 轮次收尾与 Spug 手机推送降噪（后台任务中间唤醒 Lead 时不重复推，等 Lead 收尾落定推一次）。
+
+---
+
+## 7. API 与实时协议概要
+
+- `GET /api/room`：返回 Room 当前配置（当前 `lead`、常驻点亮成员、活跃成员运行态、关联后台子会话实时状态及待处理 `pendingRequests`）与最近一页 `entries`（默认最新 80 条，含 `hasMore`）。
+- `GET /api/room/entries?beforeSeq=&limit=`：向上滚动分页加载更早记录（若某页内含 `task.started` 而对应的 `task.completed` 落在更新页，服务端附带或由已加载集自动合并终态）。
+- `PATCH /api/room/config`：更新默认点亮成员列表（R2 增加切换 `lead` Provider）。
+- `POST /api/room/attachments`：上传聊天附件（复用现有 `AttachmentStore`）。
+- `POST /api/room/messages`：`{ text, attachmentIds?, speakers? }`，追加 `user` 条目并按规则触发目标成员本轮并发回复。
+- `POST /api/room/interrupt`：`{ provider? }`，传 `provider` 时仅中断该成员当前轮，省略时中断 Room 当前正在发言的全部成员。
+- **WebSocket 订阅**：复用现有 `/ws` 连接增加 `{ type: 'room.subscribe', afterSeq }`：
+  - 断线重连直接回放 `seq > afterSeq` 的全部 `room.entry`（因任务完成也是带新 `seq` 的 `task.completed` 条目，单靠增量序号回放即可无损恢复所有消息与卡片终态，无需额外状态比对接口）；
+  - 实时广播流式 `room.delta`（带 `provider` 与 `messageId`，不落库）与成员/子会话状态变化。
+
+---
+
+## 8. 界面布局规范
+
+严格遵循 `docs/ui-design-spec.md` 的深色单强调色（琥珀 `#E0A25F`）与紧凑排版约定：
+
+1. **导航栏**：
+   - 桌面左侧栏主导航顶部新增 `Room`（`MessagesSquare` 14px）：后台任务有待处理审批/提问时显示琥珀实心数字角标，有运行中成员或任务时显示 6px 蓝色运行圆点。
+   - 手机底部 `TabBar`（或顶栏主入口）提供 `Room` 入口，触控区域 ≥ 44px。
+2. **顶栏（高 60px，兼容桌面 PWA Window Controls Overlay）**：
+   - 左侧：`Room` 标题 + 运行态简述（如 `Codex, Claude replying…` 或 `1 task running`）；
+   - 右侧：R1 显示 `Lead: Codex` 标识（R2 变为切换下拉 + R3 桌面端 `Tasks` 抽屉开关）。
+3. **消息流（居中 880px 列）**：
+   - 用户消息沿用靠右 `UserMessage` 气泡，`@claude` 等模型点名芯片使用高亮标签样式；
+   - 助手回复使用 `RoomReplyCard`：顶部单行等宽身份栏（`ProviderChip` 如 `claude · opus-5.5`，不上品牌彩色 + 右侧流式状态 / `Stop` / 完成后的耗时与 `Copy`），正文复用 `AssistantMessage`；
+   - 任务卡片 `RoomTaskCard`：`--surface` 底、`--border-2` 边（待审批 `--accent`、出错 `--danger-border`），展示 `Scout` / `Execute`、项目别名、`ProviderChip`、状态点、目标与完成摘要，以及 `Changes (N)` / `Open session` 操作；
+   - 同一轮多模型并发回复按顺序纵向排列（各自流式增长，已完成的先落款，不跳位）。
+4. **底部输入区**：
+   - 待处理审批/提问区（仅在后台任务 `waiting_user` 时固定浮现，内嵌原 `ApprovalCard` / `QuestionCard`）；
+   - 成员出场芯片栏（展示可用 Provider 开关、Lead 星标与实时额度百分比，`@` 输入支持键盘补全模型名）；
+   - 多行输入框、附件上传与发送/停止按钮，发送锁与失败保留草稿行为与普通会话一致。
+
+---
+
+## 9. 分阶段实施切片
+
+按最小闭环优先切分，**第一片即完整验证「能否替代找项目、找会话」的核心假设**：
+
+1. **切片 R1：单主力（Codex）+ 单参谋（Claude）端到端派活试用闭环**
+   - 独立 `/room` 入口、只追加 `room_entries`（含 `task.started` / `task.completed` 双事件单卡合并）与 `room_members` 游标表；
+   - 固定 `Codex` 为常驻主力、`Claude` 为纯聊参谋（关闭全部本地工具），支持芯片点亮、`@claude` 单轮临时点名、实时额度水位展示与单卡独立中断；
+   - 复用有界背景摘取（参考 `apps/server/src/review.ts:47`）+ `lastSyncedSeq` 增量补课 + 超限/跨天静默换新底层会话；
+   - 实现 `room_dispatch(mode: 'scout' | 'execute')`：Codex `read-only` 沙箱免审探路 + `execute` 默认权限执行，后台子会话隐藏于侧栏但接入 `update-when-idle` 与仓库写锁，审批/提问卡透传至 Room 底部原地结算，完成后追加新 `seq` 结果记录、回调唤醒 Lead 收尾，并在任务卡直接查看工作区 Diff 或跳入 `/s/:id` 验收。
+   - **试用记录要求**：用 R1 跑 1–2 周真实需求（查仓库 → 点名讨论 → 派工 → 回 Room 验收），重点记录哪一步仍不得不手动去找项目或单会话，据此校准后续切片优先级。
+2. **切片 R2：全员参谋接入、主力切换与长周期检索**
+   - 扩齐 `Gemini`、`DeepSeek` 参谋与 `@all`；开放 `Lead` Provider 切换（Codex 任参谋时复用 `apps/server/src/providers/codex/index.ts:301` 配置覆盖关闭 `shell_tool`、`unified_exec` 等全部本地能力与外部 MCP）；
+   - 补齐 Claude / Gemini / DeepSeek 担任 `scout` 子会话的只读免审策略；
+   - 引入 `room_fts` 全文检索（`search_room_history`）及与 Steward 共享长期记忆读写。
+3. **切片 R3：试用断点消解、任务抽屉与通知推送**
+   - 定向消除 R1/R2 试用中暴露的手动找项目/找会话断点；
+   - 桌面右侧近期后台任务与改动概览抽屉；
+   - 站内提醒与手机 Spug 推送降噪接入。

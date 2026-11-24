@@ -15,10 +15,10 @@ function label(u: UsageInfo) {
 
 // 账号级额度，按 Provider 分组放侧栏。只取主额度：Claude 订阅的两条（opus/sonnet 细分、overage 不显示），Codex 的 primary / secondary。
 // 数据是 Hub 内存缓存，与会话列表同样 5s 轮询
-const shownTypes = ['five_hour', 'seven_day', 'primary', 'secondary']
+export const shownTypes = ['five_hour', 'seven_day', 'primary', 'secondary']
 
 // 周窗口按时间均匀消耗时"此刻应用到"的比例；用量超过它就是在透支后面几天的额度。5h 窗口太短，不标
-function weekPace(u: UsageInfo) {
+export function weekPace(u: UsageInfo) {
   if (label(u) !== 'week' || !u.resetsAt) return null
   return Math.min(1, Math.max(0, 1 - (u.resetsAt * 1000 - Date.now()) / (7 * 86400_000)))
 }

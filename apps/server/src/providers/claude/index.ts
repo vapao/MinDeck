@@ -1,12 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { forkSession, importSessionToStore, query, type CanUseTool, type EffortLevel, type PermissionResult, type PermissionUpdate, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { forkSession, importSessionToStore, query, type CanUseTool, type EffortLevel, type Options, type PermissionResult, type PermissionUpdate, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { skillToken, type QuestionSpec } from '@mindeck/shared';
-import type { ProviderSession, StartOptions } from '../types';
+import type { MindeckMcp, ProviderSession, StartOptions } from '../types';
 import { createNormalizer } from './normalize';
 
+export function claudeToolOptions(advisor: boolean, mcp: MindeckMcp): Pick<Options, 'tools' | 'mcpServers' | 'strictMcpConfig' | 'settingSources'> {
+  if (advisor) return { tools: [], mcpServers: {}, strictMcpConfig: true, settingSources: [] };
+  return {
+    settingSources: ['user', 'project'],
+    mcpServers: { mindeck: { type: 'http', url: mcp.url, headers: mcp.headers, timeout: mcp.timeoutSec * 1000, alwaysLoad: true } },
+  };
+}
+
 // 一个 Streaming Input 长驻 session（方案 §6.1）。消息通过 inbox 推入，SDK 消息经 normalizer 转成统一事件回调出去。
-export function startClaudeSession({ cwd, resume, model, effort, permissionMode, deepseek, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
+export function startClaudeSession({ cwd, roomKind, resume, model, effort, permissionMode, deepseek, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
   // bypass：会话级选了"完全跳过审批"（MinDeck 设置里配的，不是本机 ~/.claude/settings.json 那份）
   const sdkPermissionMode = permissionMode === 'bypass' ? 'bypassPermissions' : 'default';
   const connectionEnv = deepseek ? deepseekEnv(deepseek, model ?? 'deepseek-flash') : undefined;
@@ -15,6 +23,7 @@ export function startClaudeSession({ cwd, resume, model, effort, permissionMode,
 
   // 审批与 AskUserQuestion 都从这里进来（方案 §6.4）；AskUserQuestion 的回答通过 updatedInput.answers 交还
   const canUseTool: CanUseTool = async (toolName, input, { signal, suggestions = [], toolUseID, title, description, decisionReason }) => {
+    if (roomKind === 'advisor') return deny();
     // 放在这里而不是 allowedTools：后者会让 SDK 对每个会话打一条 canUseTool 被遮蔽的警告
     if (mindeckMcp.autoApprove.some((t) => toolName === `mcp__mindeck__${t}`)) return { behavior: 'allow', updatedInput: input };
     if (toolName === 'AskUserQuestion') {
@@ -58,9 +67,8 @@ export function startClaudeSession({ cwd, resume, model, effort, permissionMode,
       includePartialMessages: true,
       // 加载 user 是为了拿 ~/.claude/CLAUDE.md、个人 skill 和插件；但本机 settings.json 的 defaultMode 是 bypassPermissions，
       // 会压过 permissionMode 选项，所以用 flag 层（最高优先级）把它按会话强制回来，并在 init 回包里复核（AGENTS.md 规则 2）
-      settingSources: ['user', 'project'],
+      ...claudeToolOptions(roomKind === 'advisor', mindeckMcp),
       settings: { permissions: { defaultMode: sdkPermissionMode }, ...(connectionEnv ? { env: connectionEnv } : {}) },
-      mcpServers: { mindeck: { type: 'http', url: mindeckMcp.url, headers: mindeckMcp.headers, timeout: mindeckMcp.timeoutSec * 1000, alwaysLoad: true } },
       canUseTool,
     },
   });

@@ -9,7 +9,7 @@ import { navigate } from '../router'
 import styles from './UserMessage.module.css'
 
 /** skill：开头 $name 已确认是 skill 时传入，渲染成标签 */
-export function UserMessage({ text, attachments, source, workflow, at, skill }: { text: string; attachments: Attachment[]; source?: MessageSource; workflow?: InlineWorkflow; at: string; skill?: string }) {
+export function UserMessage({ text, attachments, source, workflow, at, skill, room }: { text: string; attachments: Attachment[]; source?: MessageSource; workflow?: InlineWorkflow; at: string; skill?: string; room?: boolean }) {
   const config = workflow?.kind === 'coordinate' ? workflow.config : undefined
   const label = config
     ? ['Coordinate', coordinateStopLabels[config.stopAt], config.stopAt === 'execute' && coordinateGitLabels[config.gitPolicy ?? 'keep']].filter(Boolean).join(' · ')
@@ -55,7 +55,8 @@ export function UserMessage({ text, attachments, source, workflow, at, skill }: 
         )}
         {body && (
           <div className={styles.text}>
-            {splitRefs(body, skill).map((s, i) => {
+            {room ? body.split(/((?<=^|\s)@(?:codex|claude)(?![a-z0-9_-]))/gi).map((part, i) =>
+              i % 2 ? <span key={i} className={styles.skill}>{part}</span> : part) : splitRefs(body, skill).map((s, i) => {
               if (s.kind === 'text') return s.text
               if (s.kind === 'session') return (
                 <a

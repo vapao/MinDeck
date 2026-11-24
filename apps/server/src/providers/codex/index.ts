@@ -4,7 +4,7 @@ import type { ProviderSession, StartOptions } from '../types';
 import { RpcError, spawnAppServer, type AppServerRpc } from './rpc';
 import { createNormalizer, stripShellWrapper } from './normalize';
 import type { ServerNotification, ServerRequest } from './schema';
-import type { ConfigReadResponse, SkillsListResponse, ThreadForkResponse, ThreadStartResponse, TurnStartResponse, UserInput } from './schema/v2';
+import type { ConfigReadResponse, SkillsListResponse, ThreadForkResponse, ThreadStartParams, ThreadStartResponse, TurnStartResponse, UserInput } from './schema/v2';
 
 // 一个 Hub 进程只维持一个 app-server（方案 §5.1），多个 thread 共用；通知与服务端请求按 threadId 分发到各会话。
 
@@ -62,7 +62,27 @@ export function shutdownCodex() {
   shared?.rpc.kill();
 }
 
-export function startCodexSession({ cwd, resume, developerInstructions, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
+export function codexPolicy(permission: StartOptions['permissionMode'], scout: boolean) {
+  if (scout) return { approvalPolicy: 'never', sandbox: 'read-only', approvalsReviewer: 'user' } as const;
+  return permission === 'bypass'
+    ? { approvalPolicy: 'never', sandbox: 'danger-full-access', approvalsReviewer: 'user' } as const
+    : { approvalPolicy: 'on-request', sandbox: 'workspace-write', approvalsReviewer: 'user' } as const;
+}
+
+export function verifyCodexPolicy(policy: ReturnType<typeof codexPolicy>, res: Pick<ThreadStartResponse, 'approvalPolicy' | 'sandbox' | 'approvalsReviewer'>) {
+  const expected = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }[policy.sandbox];
+  if (res.approvalPolicy !== policy.approvalPolicy || res.sandbox.type !== expected || (policy.sandbox === 'read-only' && res.approvalsReviewer !== 'user')) {
+    throw new Error(`Codex did not accept the Hub approval policy (approvalPolicy=${JSON.stringify(res.approvalPolicy)}, sandbox=${res.sandbox.type}); refusing to start`);
+  }
+}
+
+export function scoutRequest(method: ServerRequest['method']) {
+  if (method === 'item/fileChange/requestApproval' || method === 'item/commandExecution/requestApproval') return { decision: 'decline' };
+  if (method === 'item/permissions/requestApproval') return { permissions: {}, scope: 'turn' };
+  throw new RpcError(-32601, `Room scout does not support ${method}`);
+}
+
+export function startCodexSession({ cwd, roomKind, resume, developerInstructions, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
   const { rpc, ready, threads } = appServer();
   const { normalize } = createNormalizer();
   let threadId: string | null = null;
@@ -96,7 +116,7 @@ export function startCodexSession({ cwd, resume, developerInstructions, model, e
       }
       if (n.method === 'item/completed') {
         const item = n.params.item;
-        if (item.type === 'agentMessage' && item.delivery === 'async' && item.questions?.length) {
+        if (roomKind !== 'scout' && item.type === 'agentMessage' && item.delivery === 'async' && item.questions?.length) {
           void onPending({
             kind: 'question', toolUseId: item.id, delivery: 'async',
             questions: item.questions.map((q) => ({ question: q.title, header: '', multiSelect: false, options: (q.options ?? []).map((label) => ({ label, description: '' })) })),
@@ -105,6 +125,7 @@ export function startCodexSession({ cwd, resume, developerInstructions, model, e
       }
     },
     async onRequest(r) {
+      if (roomKind === 'scout') return scoutRequest(r.method);
       switch (r.method) {
         case 'item/commandExecution/requestApproval': {
           // availableDecisions 是实际回包里有、schema 未声明的字段：只有它给了 acceptForSession 才提供"本会话允许"
@@ -160,29 +181,28 @@ export function startCodexSession({ cwd, resume, developerInstructions, model, e
 
   // 本机 ~/.codex/config.toml 是 approval_policy=never + danger-full-access（AGENTS.md 规则 10）：thread 级显式覆盖，并校验回包。
   // bypass 是会话级选了"完全跳过审批"时才用，等价本机那份危险配置，风险自负（MinDeck 设置里配的）
-  const bypass = permissionMode === 'bypass';
-  const policy = {
-    cwd,
-    model,
-    approvalPolicy: (bypass ? 'never' : 'on-request') as 'never' | 'on-request',
-    sandbox: (bypass ? 'danger-full-access' : 'workspace-write') as 'danger-full-access' | 'workspace-write',
-    approvalsReviewer: 'user' as const,
-    developerInstructions,
-    config: {
-      'mcp_servers.mindeck': {
-        url: mindeckMcp.url,
-        http_headers: mindeckMcp.headers,
-        tool_timeout_sec: mindeckMcp.timeoutSec,
-        tools: Object.fromEntries(mindeckMcp.autoApprove.map((t) => [t, { approval_mode: 'approve' }])),
-      },
-    },
-  };
-  const expectedSandboxType = bypass ? 'dangerFullAccess' : 'workspaceWrite';
+  const policy = codexPolicy(permissionMode, roomKind === 'scout');
   const opened = ready.then(async () => {
-    const res = (resume ? await rpc.request('thread/resume', { threadId: resume, ...policy }) : await rpc.request('thread/start', policy)) as ThreadStartResponse;
-    if (res.approvalPolicy !== policy.approvalPolicy || res.sandbox.type !== expectedSandboxType) {
-      throw new Error(`Codex did not accept the Hub approval policy (approvalPolicy=${JSON.stringify(res.approvalPolicy)}, sandbox=${res.sandbox.type}); refusing to start`);
+    const config: NonNullable<ThreadStartParams['config']> = {};
+    if (roomKind === 'lead' || roomKind === 'scout') {
+      // 外部 MCP 与宿主插件能在 Codex 沙箱之外执行动作。Room 只挂自己允许的工具。
+      const host = await rpc.request('config/read', { cwd }) as ConfigReadResponse;
+      for (const name of Object.keys(host.config.mcp_servers ?? {})) config[`mcp_servers.${name}.enabled`] = false;
+      for (const feature of ['apps', 'plugins', 'remote_plugin', 'hooks', 'multi_agent', 'browser_use', 'computer_use', 'code_mode', 'code_mode_host', 'skill_mcp_dependency_install']) config[`features.${feature}`] = false;
+      if (roomKind === 'lead') {
+        for (const feature of ['shell_tool', 'unified_exec', 'apply_patch_freeform']) config[`features.${feature}`] = false;
+      }
     }
+    if (roomKind !== 'scout') {
+      delete config['mcp_servers.mindeck.enabled'];
+      config['mcp_servers.mindeck'] = {
+        ...(roomKind === 'lead' && { enabled: true }), url: mindeckMcp.url, http_headers: mindeckMcp.headers, tool_timeout_sec: mindeckMcp.timeoutSec,
+        tools: Object.fromEntries(mindeckMcp.autoApprove.map((t) => [t, { approval_mode: 'approve' }])),
+      };
+    }
+    const params = { cwd, model, developerInstructions, ...policy, config };
+    const res = (resume ? await rpc.request('thread/resume', { threadId: resume, ...params }) : await rpc.request('thread/start', params)) as ThreadStartResponse;
+    verifyCodexPolicy(policy, res);
     if (model !== undefined && res.model !== model) {
       throw new Error(`Codex did not accept the selected model (requested=${model}, actual=${res.model}); refusing to start`);
     }
@@ -268,7 +288,10 @@ export function startCodexSession({ cwd, resume, developerInstructions, model, e
     },
     close() {
       asyncQuestions.abort();
-      if (threadId) threads.delete(threadId);
+      if (threadId) {
+        threads.delete(threadId);
+        if (roomKind === 'lead') void rpc.request('thread/unsubscribe', { threadId }).catch(() => {});
+      }
     },
   };
 }

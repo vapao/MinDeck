@@ -1,0 +1,153 @@
+import { useChatViewport } from '../session/useChatViewport'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { MessagesSquare, Square, Star } from 'lucide-react'
+import { roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type Session } from '@mindeck/shared'
+import { api } from '../api'
+import { providerName } from '../format'
+import { ApprovalCard } from '../components/ApprovalCard'
+import { AssistantMessage, CopyMessage } from '../components/AssistantMessage'
+import { QuestionCard } from '../components/QuestionCard'
+import { UserMessage } from '../components/UserMessage'
+import { ConnectionBanner } from '../components/ConnectionBanner'
+import { ErrorCard } from '../components/ErrorCard'
+import { Loading } from '../components/Loading'
+import { RoomTaskCard } from '../components/RoomTaskCard'
+import { RoomComposer } from '../components/RoomComposer'
+import { TabBar } from '../components/TabBar'
+import { formatElapsed } from '../components/useElapsed'
+import { useAutoHideScrollbar } from '../session/useAutoHideScrollbar'
+import { roomBusy, useRoomStream, type RoomReply } from '../session/useRoomStream'
+import { useMediaQuery } from '../session/useMediaQuery'
+import styles from './RoomPage.module.css'
+
+function RoomReplyCard({ reply, onStop, disabled }: { reply: RoomReply; onStop: () => void; disabled: boolean }) {
+  return <article className={styles.reply}>
+    <header className={styles.cardHead}>
+      <code className={styles.identity}>{reply.provider}{reply.model && <span> · {reply.model}</span>}</code>
+      <span className={styles.grow} />
+      {reply.done ? <>
+        {reply.durationMs != null && <code className={styles.elapsed}>{formatElapsed(Math.round(reply.durationMs / 1000))}</code>}
+        <CopyMessage text={reply.text} className={styles.copy} />
+      </> : <><span className={styles.status} data-status="running">Replying</span>
+        <button className={styles.control} aria-label={`Stop ${providerName[reply.provider]}`} disabled={disabled} onClick={onStop}><Square size={12} />Stop</button></>}
+    </header>
+    {reply.text && <AssistantMessage sessionId={reply.sessionId} draftKey="room" streaming={!reply.done} text={reply.text} />}
+  </article>
+}
+
+function PendingCard({ request, session, alias }: { request: PendingRequest; session: Session; alias?: string }) {
+  const resolve = useMutation({ mutationFn: (resolution: Resolution) => api.resolvePending(request.id, resolution) })
+  const props = { state: 'pending' as const, busy: resolve.isPending || resolve.isSuccess, error: resolve.error?.message ?? null, resolvedAt: null }
+  return <section className={styles.pendingItem}>
+    <div className={styles.pendingLabel}>{alias || providerName[session.provider]} · {session.title ?? 'Room task'}</div>
+    {request.kind === 'approval' ? <ApprovalCard {...props} request={request} cwd={session.cwd} decision={null}
+      onResolve={(decision) => resolve.mutate({ kind: 'approval', decision })} /> :
+      <QuestionCard {...props} request={request} provider={session.provider} answers={null} response={null}
+        onSubmit={(answers, response) => resolve.mutate({ kind: 'question', answers, response })} />}
+  </section>
+}
+
+export function RoomPage({ onState }: { onState: (room?: RoomState) => void }) {
+  const { state, snapshot, prepend } = useRoomStream()
+  const { room, items } = state
+  useEffect(() => { onState(room) }, [room, onState])
+  useEffect(() => () => onState(undefined), [onState])
+  const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces, enabled: !!room?.pendingRequests.length })
+  const desktop = useMediaQuery('(min-width: 1024px)')
+  const pageRef = useChatViewport(desktop)
+  const viewport = useRef<HTMLDivElement>(null)
+  const column = useRef<HTMLDivElement>(null)
+  const pinned = useRef(true)
+  const anchor = useRef<{ key: string; top: number } | null>(null)
+  const loading = useRef(false)
+  const [paging, setPaging] = useState(false)
+  const [pageError, setPageError] = useState('')
+  const stop = useMutation({ mutationFn: (provider?: RoomProvider) => api.interruptRoom(provider) })
+  useAutoHideScrollbar(viewport)
+  async function older() {
+    if (!state.hasMore || loading.current) return
+    loading.current = true
+    setPaging(true)
+    setPageError('')
+    try {
+      const page = await api.roomEntries(state.first)
+      const top = viewport.current?.getBoundingClientRect().top ?? 0
+      const first = [...(column.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])].find((el) => el.getBoundingClientRect().bottom > top)
+      if (first) anchor.current = { key: first.dataset.row!, top: first.getBoundingClientRect().top }
+      pinned.current = false
+      prepend(page)
+    } catch (err) { setPageError((err as Error).message) }
+    finally { loading.current = false; setPaging(false) }
+  }
+  useLayoutEffect(() => {
+    const el = viewport.current
+    if (!el) return
+    if (anchor.current) {
+      const row = column.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(anchor.current.key)}"]`)
+      if (row) el.scrollTop += row.getBoundingClientRect().top - anchor.current.top
+      anchor.current = null
+    } else if (pinned.current) el.scrollTop = el.scrollHeight
+  }, [items])
+  useLayoutEffect(() => {
+    const el = viewport.current
+    if (!el || !column.current) return
+    const observer = new ResizeObserver(() => { if (pinned.current) el.scrollTop = el.scrollHeight })
+    observer.observe(column.current)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  const active = roomProviders.filter((p) => roomBusy(room?.members[p]))
+  const taskCount = room?.tasks.filter(roomBusy).length ?? 0
+  const status = [active.length && active.map((p) => providerName[p]).join(', ') + ' replying…', taskCount && `${taskCount} task${taskCount === 1 ? '' : 's'} running`].filter(Boolean).join(' · ')
+  const starts = new Map<number, RoomEntry<'task.started'>>()
+  const ends = new Map<number, RoomEntry<'task.completed'>>()
+  for (const it of items) {
+    if (it.kind === 'task.started') starts.set(it.seq, it)
+    if (it.kind === 'task.completed') ends.set(it.payload.startedSeq, it)
+  }
+  const connected = state.connection === 'open'
+  return <div ref={pageRef} className={styles.page}>
+    <header className={styles.topbar}>
+      <MessagesSquare size={18} /><h1>Room</h1><span className={styles.activity}>{status || (room ? 'Idle' : '')}</span>
+      <span className={styles.lead}><Star size={12} />Lead: Codex</span>
+    </header>
+    <ConnectionBanner connection={state.connection} replay={state.replay} />
+    <div className={styles.viewport} ref={viewport} onScroll={(e) => {
+      const el = e.currentTarget
+      pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64
+      if (el.scrollTop < 64 && !pinned.current && !pageError) void older()
+    }}>
+      <div ref={column} className={styles.stream}>
+        {snapshot.error && <div><ErrorCard message={snapshot.error.message} /><button className={styles.control} onClick={() => void snapshot.refetch()}>Retry</button></div>}
+        {!room && snapshot.isPending && <Loading label="Loading Room…" />}
+        {state.hasMore && <button className={styles.earlier} onClick={() => void older()} disabled={paging}>{paging ? 'Loading…' : 'Load earlier messages'}</button>}
+        {pageError && <ErrorCard message={pageError} />}
+        {room && !items.length && <div className={styles.empty}><MessagesSquare size={28} /><h2>Start a conversation</h2>
+          <p>Message Codex or mention <code>@claude</code> for a second opinion.</p></div>}
+        {items.map((it) => {
+          if (it.kind === 'reply') return <div key={it.key} data-row={it.key}><RoomReplyCard reply={it} onStop={() => stop.mutate(it.provider as RoomProvider)} disabled={!connected || stop.isPending} /></div>
+          if (it.kind === 'task.started' || it.kind === 'task.completed') {
+            const seq = it.kind === 'task.started' ? it.seq : it.payload.startedSeq
+            if (it.kind === 'task.completed' && starts.has(seq)) return null
+            return <div key={'task-' + seq} data-row={'task-' + seq}><RoomTaskCard start={starts.get(seq)} end={ends.get(seq)} worker={room?.tasks.find((s) => s.id === it.sessionId)}
+              pending={!!room?.pendingRequests.some((r) => r.sessionId === it.sessionId)} /></div>
+          }
+          return <div key={it.seq} data-row={it.seq}>{it.kind === 'user' ?
+            <UserMessage room {...it.payload} at={it.createdAt} source={{ kind: 'user' }} /> : <ErrorCard message={[it.provider, it.payload.message].filter(Boolean).join(' · ')} />}</div>
+        })}
+      </div>
+    </div>
+    {room && <footer className={styles.footer}><div className={styles.dock}>
+      {room.pendingRequests.length > 0 && <div className={styles.pending}>{room.pendingRequests.map((r) => {
+        const session = [...room.tasks, ...Object.values(room.members)].find((s) => s.id === r.sessionId)
+        if (!session) return null
+        return <PendingCard key={r.id} request={r} session={session} alias={starts.get(session.roomStartedSeq ?? 0)?.payload.alias ?? workspaces.data?.find((w) => w.path === session.cwd)?.alias ?? (session.roomStartedSeq ? session.cwd.split('/').pop() : undefined)} />
+      })}</div>}
+      {stop.error && <div className={styles.error}>{stop.error.message}</div>}
+      <RoomComposer config={room.config} connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
+        onSent={() => { pinned.current = true; if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }} />
+    </div></footer>}
+    {!desktop && <TabBar />}
+  </div>
+}

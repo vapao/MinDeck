@@ -12,6 +12,7 @@ Mac Mini 上自托管的 Claude / Codex / DeepSeek / Gemini 多端控制台：Ag
 | `docs/remote_agent_hub_technical_plan.md` | 技术方案：架构、事件协议（§7）、持久化（§12）、API（§14）、P0 验证记录（§16） |
 | `docs/ui-design-spec.md` | UI 规范，前端实现以它为准 |
 | `docs/file-preview.md` | 文件预览、文件树、高亮的限制与边界 |
+| `docs/room.md` | Room（全局多模型群聊与派活入口）设计方案（待实现） |
 
 ## 待办
 

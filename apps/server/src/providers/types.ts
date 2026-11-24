@@ -1,4 +1,4 @@
-import type { ImageMimeType, PendingRequestBody, PermissionMode, ProviderOutput, Resolution } from '@mindeck/shared';
+import type { ImageMimeType, PendingRequestBody, PermissionMode, ProviderOutput, RoomKind, Resolution } from '@mindeck/shared';
 
 /** Hub 发给 Provider 的一条用户消息；图片已经落在本机磁盘，各 Provider 自己决定按路径还是按字节送 */
 export type OutgoingMessage = {
@@ -20,6 +20,7 @@ export type ProviderSession = {
 
 export type StartOptions = {
   cwd: string;
+  roomKind?: RoomKind | null;
   deepseek?: { baseUrl: string; apiKey: string };
   /** Hub 重启后用保存的 providerSessionId 恢复上下文（方案 §6.2 / §5.2） */
   resume?: string;

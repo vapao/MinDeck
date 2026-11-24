@@ -21,6 +21,12 @@ export async function registerAttachmentRoutes(app: FastifyInstance, attachments
     return reply.code(201).send(await attachments.saveStream(session.id, file.filename, mime, file.file));
   });
 
+  app.post('/api/room/attachments', async (req, reply) => {
+    const file = await req.file();
+    if (!file) throw new HubError(400, 'Missing file field "file"');
+    return reply.code(201).send(await attachments.saveStream('room', file.filename, file.mimetype, file.file));
+  });
+
   async function inspectAttachment(id: string, readText: boolean) {
     const a = attachments.get(id);
     if (!a) throw new HubError(404, 'Attachment not found');

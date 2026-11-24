@@ -329,6 +329,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     if (deepseek && !deepseek.apiKey) throw new HubError(400, '请先在设置中配置 DeepSeek API Key');
     const provider = startProviders[session.provider]({
       deepseek,
+      roomKind: session.roomKind,
       developerInstructions: session.provider === 'codex' ? store.getCodexInstructions(session.id) ?? undefined : undefined,
       cwd: session.cwd,
       resume: session.providerSessionId ?? undefined,
@@ -408,7 +409,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     const session = getSession(sessionId);
     const tokens = contextTokens.get(sessionId);
     // 管家靠换会话控制上下文（steward.ts），不让用户看到压缩
-    if (session.provider === 'codex' || session.provider === 'gemini' || session.steward || tokens === undefined || tokens < compactHintTokens || background.has(sessionId)) return;
+    if (session.provider === 'codex' || session.provider === 'gemini' || session.steward || session.roomKind === 'advisor' || tokens === undefined || tokens < compactHintTokens || background.has(sessionId)) return;
     compactHinted.add(sessionId);
     sendMessage(sessionId, `[MinDeck] Your context is ${Math.round(tokens / 1000)}K tokens. Call compact_after_turn now with instructions on what to keep for whatever comes next in this session, then end your turn without doing anything else. Pass continueWith only if you stopped with unfinished steps to resume on your own.`, [], 'agent');
     quietTurns.add(sessionId);
@@ -480,7 +481,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
    * origin 'user' 会清零自动唤醒计数；'agent' 是系统通知；sessionId 标识实际发送消息的会话。
    * providerText：实际发给 Provider 的文字，界面和事件流里仍显示 text（管家在用户原文前附上的说明和记忆）
    */
-  function sendMessage(sessionId: string, text: string, attachmentIds: string[], origin: 'user' | 'agent' | { sessionId: string } = 'user', providerText = text, workflow?: InlineWorkflow): { seq: number; steered: boolean } {
+  function sendMessage(sessionId: string, text: string, attachmentIds: string[], origin: 'user' | 'agent' | { sessionId: string } = 'user', providerText = text, workflow?: InlineWorkflow, attachmentOwner?: 'room'): { seq: number; steered: boolean } {
     const session = getSession(sessionId);
     const sender = typeof origin === 'object' ? getSession(origin.sessionId) : undefined;
     const fileOperation = writeBlocked(session.cwd);
@@ -489,7 +490,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     quietTurns.delete(sessionId);
     let files;
     try {
-      files = attachments.forMessage(sessionId, attachmentIds);
+      files = attachments.forMessage(attachmentOwner ?? sessionId, attachmentIds);
     } catch (err) {
       throw new HubError(400, (err as Error).message);
     }
@@ -501,7 +502,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       else fileLines.push(`- ${JSON.stringify(a.name)} (${a.mimeType}, ${formatAttachmentSize(a.size)}): ${path}`);
     }
     if (images.length && session.provider === 'deepseek' && session.model === 'deepseek-v4-pro') throw new HubError(400, 'DeepSeek Pro 不支持图片，请新建 Flash 会话');
-    const compact = !workflow && isCompactCommand(session.provider === 'gemini' ? text.trimStart() : text);
+    const compact = attachmentOwner !== 'room' && !workflow && isCompactCommand(session.provider === 'gemini' ? text.trimStart() : text);
     if (compact) {
       if (session.provider === 'gemini' && text.trim() !== '/compact') throw new HubError(400, "Send /compact on its own in Gemini sessions");
       // 压缩是独占的一轮：插进进行中的轮次在两边都没有明确语义
@@ -538,7 +539,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     if (steered) provider.send(message);
     else dispatch(sessionId, provider, message);
     const config = settings();
-    if (firstText && config.titles.enabled && !session.steward && !session.title) {
+    if (firstText && config.titles.enabled && !session.steward && !session.roomKind && !session.title) {
       const controller = new AbortController();
       titleJobs.set(sessionId, controller);
       const connection = config.titles.provider === 'deepseek' ? { baseUrl: config.deepseek.baseUrl, apiKey: store.getDeepseekApiKey() } : undefined;
@@ -615,13 +616,13 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     },
     resolveSessionConfig,
     /** steward：管家会话，cwd 是服务端自己的 data/steward，不走 allowlist；权限模式固定 approval */
-    createSession(provider: Session['provider'], cwd: string, override: { model?: string; effort?: string; permissionMode?: PermissionMode; parentId?: string; scheduleId?: string; steward?: boolean } = {}): Session {
+    createSession(provider: Session['provider'], cwd: string, override: { model?: string; effort?: string; permissionMode?: PermissionMode; parentId?: string; scheduleId?: string; steward?: boolean; roomKind?: Session['roomKind'] } = {}): Session {
       // cwd 只能是 UI 里添加过的工作区（方案 §11.3 allowlist）
-      if (!override.steward && !store.getWorkspaceByPath(cwd)) throw new HubError(400, `cwd is not a registered workspace`);
+      if (!override.steward && override.roomKind !== 'lead' && override.roomKind !== 'advisor' && !store.getWorkspaceByPath(cwd)) throw new HubError(400, `cwd is not a registered workspace`);
       const { model, effort, permissionMode } = resolveSessionConfig(provider, override.steward ? { ...override, permissionMode: 'approval' } : override);
       const now = new Date().toISOString();
-      const session: Session = { id: randomUUID(), provider, cwd, providerSessionId: null, status: 'idle', title: null, model, effort, permissionMode, archivedAt: null, parentId: override.parentId ?? null, scheduleId: override.scheduleId ?? null, steward: !!override.steward, createdAt: now, updatedAt: now };
-      const manualCodex = provider === 'codex' && !override.parentId && !override.scheduleId && !override.steward;
+      const session: Session = { id: randomUUID(), provider, cwd, providerSessionId: null, status: 'idle', title: null, model, effort, permissionMode, archivedAt: null, parentId: override.parentId ?? null, scheduleId: override.scheduleId ?? null, steward: !!override.steward, roomKind: override.roomKind ?? null, spawnGranted: override.roomKind === 'lead', createdAt: now, updatedAt: now };
+      const manualCodex = provider === 'codex' && !override.parentId && !override.scheduleId && !override.steward && !override.roomKind;
       store.createSession(session, manualCodex ? settings().codex.customInstructions || null : null);
       return session;
     },
@@ -659,6 +660,14 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     getSession: (id: string) => withBackground(getSession(id)),
     // 管家会话只在 Steward 页，不进侧栏和 MCP list_sessions
     listSessions: () => store.listSessions().filter((s) => !s.steward).map(withBackground),
+    failRoomStart(id: string, error: unknown) {
+      emit(id, { type: 'turn.failed', payload: { message: error instanceof Error ? error.message : String(error) } });
+      setStatus(id, 'error');
+    },
+    releaseRoomMember(id: string) {
+      live.get(id)?.close();
+      live.delete(id);
+    },
     contextTokens: (sessionId: string) => contextTokens.get(sessionId),
     repositoryBusyReason,
     async withIdleRepository(root: string, write: () => Promise<void>, operation = 'Discarding changes'): Promise<void> {
@@ -688,6 +697,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     setProvider(sessionId: string, provider: Session['provider']): Session {
       if (!(provider in providers)) throw new HubError(400, `Unknown provider ${provider}`);
       const session = getSession(sessionId);
+      if (session.roomKind) throw new HubError(409, 'Room sets the provider for this session');
       if (session.provider === provider) return session;
       if (!isEmptySession(session)) throw new HubError(409, 'Session already has messages; start a new session to use another agent');
       // model / effort 两个 Provider 不通用，按新 Provider 的设置默认值重来；permissionMode 与 Provider 无关，保留
@@ -713,6 +723,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     async forkSession(sessionId: string, beforeSeq: number | undefined, rewind: boolean): Promise<Session> {
       const source = getSession(sessionId);
       if (source.status === 'running' || source.status === 'waiting_user') throw new HubError(409, 'Session is running; stop it or wait for it to finish before forking');
+      if (source.roomKind === 'lead' || source.roomKind === 'advisor' || source.roomKind === 'scout') throw new HubError(409, 'This Room session has a restricted tool policy and cannot be forked');
       const events = store.eventsAfter(sessionId, 0);
       const i = beforeSeq === undefined ? events.length : events.findIndex((e) => e.seq === beforeSeq);
       // 一轮中途插入的消息已被 Provider 并进那一轮，没法从中间切开
@@ -739,6 +750,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         // 分叉是用户接手的一条线，回到侧栏，不再算定时任务的运行记录
         scheduleId: null,
         steward: false,
+        roomKind: null,
+        roomStartedSeq: null,
         // 原地回退是替身不是分支；第一轮前分叉就是新对话，都不记来源
         forkedFrom: rewind || !lastStart ? null : { id: source.id, seq: kept.at(-1)!.seq },
         createdAt: now,
@@ -869,7 +882,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
 
     /** 派生授权：之后 create_session 免审批，用于用户离开时让监督会话自主派活。来源是顶栏开关、派生审批卡上的"本会话允许"或定时任务预授权 */
     setSpawnGranted(sessionId: string, granted: boolean): Session {
-      getSession(sessionId);
+      if (getSession(sessionId).roomKind === 'lead' && !granted) throw new HubError(409, 'Room lead requires dispatch permission');
       store.setSpawnGranted(sessionId, granted);
       return getSession(sessionId);
     },

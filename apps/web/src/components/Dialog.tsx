@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import styles from './Dialog.module.css'
 
@@ -106,4 +106,15 @@ function Modal({ request }: { request: Request }) {
       </form>
     </dialog>
   )
+}
+
+export function ContentDialog({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => { if (!ref.current!.open) ref.current!.showModal() }, [])
+  return <dialog ref={ref} className={styles.dialog} aria-label={title} onClose={onClose} onClick={(e) => { if (e.target === ref.current) ref.current.close() }}>
+    <div className={styles.box}>
+      <div className={styles.head}><span className={styles.title}>{title}</span><button type="button" className={styles.close} aria-label="Close" onClick={() => ref.current?.close()}><X size={16} /></button></div>
+      {children}
+    </div>
+  </dialog>
 }

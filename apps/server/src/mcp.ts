@@ -12,6 +12,7 @@ import type { Services } from './services';
 import type { createScheduler } from './schedules';
 import type { MindeckMcp } from './providers/types';
 import type { Steward } from './steward';
+import type { Room } from './room';
 
 // 会话编排 MCP：只给 Hub 自己拉起的 Provider 会话用，调用方靠按会话注入的请求头识别（外部客户端不支持，没有会话可挂派生审批卡）。
 // 请求头不是安全边界：REST 本身无鉴权，bypass 会话照样能 curl。派生审批拦的是 Agent 经由这个工具自主派生。
@@ -34,23 +35,24 @@ const secretScript = resolve(import.meta.dirname, '../../../scripts/secret.mjs')
 const secretCommand = `node ${secretScript} get`;
 
 // 管家 v1 只看和说：除了自己的四个工具，只给只读工具和 add_todo
+const leadTools = new Set(['room_dispatch', 'list_workspaces', 'get_session', 'send_message', 'interrupt', 'list_services', 'get_service_log', 'add_todo']);
 const stewardTools = new Set(['work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'list_services', 'get_service_log', 'list_schedules', 'add_todo']);
 
 /** Provider 侧免审批的工具：只读的，create_session 与定时任务写操作（它们由 Hub 自己弹审批卡，不再让 Provider 先审一次），以及只影响自己会话或只是交给用户看的 compact_after_turn / ask_user / report_to_user / wake_later / add_todo / request_secret / list_secrets（不返回值） */
-const autoApprove = ['work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'list_services', 'get_service_log', 'compact_after_turn', 'ask_user', 'submit_review_result', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
+const autoApprove = ['room_dispatch', 'work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'list_services', 'get_service_log', 'compact_after_turn', 'ask_user', 'submit_review_result', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
 
 export function mindeckMcpFor(url: string, sessionId: string): MindeckMcp {
   return { url, headers: { [callerHeader]: sessionId }, timeoutSec: toolTimeoutSec, autoApprove };
 }
 
-export function registerMcpRoute(app: FastifyInstance, hub: Hub, store: Store, services: Services, scheduler: Scheduler, steward: Steward) {
+export function registerMcpRoute(app: FastifyInstance, hub: Hub, store: Store, services: Services, scheduler: Scheduler, steward: Steward, room: Room) {
   app.post('/mcp', async (req, reply) => {
     const callerId = req.headers[callerHeader];
     if (typeof callerId !== 'string' || !store.getSession(callerId)) return reply.code(403).send({ message: 'MinDeck MCP is only available to MinDeck sessions' });
     // 调用方断开（工具超时、轮被中断）时作废还在等的审批 / 等待
     const controller = new AbortController();
     reply.raw.on('close', () => controller.abort());
-    const server = createMcpServer(hub, store, services, scheduler, callerId, controller.signal, steward);
+    const server = createMcpServer(hub, store, services, scheduler, callerId, controller.signal, steward, room);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.raw.on('close', () => void server.close());
     reply.hijack();
@@ -64,11 +66,14 @@ export function registerMcpRoute(app: FastifyInstance, hub: Hub, store: Store, s
 
 const json = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }] });
 
-export function createMcpServer(hub: Hub, store: Store, services: Services, scheduler: Scheduler, callerId: string, signal: AbortSignal, steward?: Steward): McpServer {
+export function createMcpServer(hub: Hub, store: Store, services: Services, scheduler: Scheduler, callerId: string, signal: AbortSignal, steward?: Steward, room?: Room): McpServer {
   const server = new McpServer({ name: 'mindeck', version: '0.0.0' });
-  const isSteward = !!store.getSession(callerId)?.steward;
+  const caller = store.getSession(callerId);
+  const isSteward = !!caller?.steward;
   // 管家会话只注册 stewardTools 里的工具；转型保留 registerTool 按 inputSchema 推导回调参数
   const tool = ((name: string, ...rest: unknown[]) => {
+    if (caller?.roomKind === 'advisor' || caller?.roomKind === 'scout') return;
+    if (caller?.roomKind === 'lead' && !leadTools.has(name)) return;
     if (isSteward && !stewardTools.has(name)) return;
     return (server.registerTool as (...args: unknown[]) => unknown).call(server, name, ...rest);
   }) as typeof server.registerTool;
@@ -106,6 +111,11 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     });
   }
 
+  if (caller?.roomKind === 'lead' && room) tool('room_dispatch', {
+    description: 'Delegate a Room task to a registered workspace. Scout investigates read-only with Codex. Execute uses the selected provider and its Settings defaults. The result returns to Room automatically.',
+    inputSchema: { mode: z.enum(['scout', 'execute']), workspace: z.string(), goal: z.string().trim().min(1), title: z.string().optional(), provider: z.enum(providerIds).optional() },
+  }, (args) => json(room.dispatch(callerId, args)));
+
   tool('list_workspaces', {
     description: 'List MinDeck projects. New sessions can only be created in one of these paths.',
     inputSchema: {},
@@ -118,7 +128,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       status: z.enum(['idle', 'running', 'waiting_user', 'error']).optional(),
     },
   }, ({ workspace, status }) => json(hub.listSessions()
-    .filter((s) => (!workspace || s.cwd === workspace) && (!status || s.status === status))
+    .filter((s) => (caller?.roomKind || !s.roomKind) && (!workspace || s.cwd === workspace) && (!status || s.status === status))
     .slice(0, 50)
     .map((s) => ({ id: s.id, provider: s.provider, workspace: s.cwd, title: s.title, status: s.status, archived: !!s.archivedAt, updatedAt: s.updatedAt, ...(s.id === callerId ? { self: true } : {}) }))));
 
@@ -266,7 +276,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       note: z.string().optional().describe('Context needed to pick it up again'),
       remindOn: z.string().optional().describe('YYYY-MM-DD, local date of the MinDeck host'),
     },
-  }, ({ title, note, remindOn }) => json({ id: hub.createTodo({ title, note, remindOn: remindOn ?? null, cwd: isSteward ? null : store.getSession(callerId)!.cwd, sessionId: callerId }).id }));
+  }, ({ title, note, remindOn }) => json({ id: hub.createTodo({ title, note, remindOn: remindOn ?? null, cwd: isSteward || caller?.roomKind === 'lead' ? null : store.getSession(callerId)!.cwd, sessionId: callerId }).id }));
 
   // 密钥值不经过 MCP：Agent 只拿到名字，用的时候在 shell 里由 secret.mjs 现取，值不进上下文
   // 浏览器脚本（如 ego-browser nodejs）不在 shell 里跑、cwd 不是项目，只能在脚本里起子进程取值并显式给 cwd

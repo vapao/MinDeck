@@ -6,8 +6,10 @@
   background: var(--panel);
 }
 .tab {
-  flex: 1;
+  flex: 1 0 auto;
+  min-width: 44px;
   min-height: 44px;
+  padding-inline: 2px;
   display: flex;
   flex-direction: column;
   align-items: center;

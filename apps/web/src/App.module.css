@@ -196,11 +196,11 @@
     flex: none;
     -webkit-app-region: no-drag;
   }
-  .main:not([data-session]) {
+  .main:not([data-chat]) {
     position: relative;
     padding-top: var(--topbar-h);
   }
-  .main:not([data-session])::before {
+  .main:not([data-chat])::before {
     content: '';
     position: absolute;
     top: 0;
@@ -212,3 +212,5 @@
     -webkit-app-region: drag;
   }
 }
+
+.roomRunning { width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: var(--running); }

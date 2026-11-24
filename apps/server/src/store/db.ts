@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { baseMimeType } from '@mindeck/shared';
-import type { AgentEvent, Attachment, EventType, PendingRequest, PendingRequestBody, PermissionMode, ProviderEvent, Report, Resolution, Schedule, ScheduleConfig, Secret, ServiceConfig, Session, SessionStatus, Settings, StewardBrief, StewardMemory, Todo, UnfinishedSession, Wakeup, Workspace } from '@mindeck/shared';
+import type { AgentEvent, Attachment, EventType, PendingRequest, PendingRequestBody, PermissionMode, ProviderEvent, Report, Resolution, RoomEntry, RoomPayloads, RoomProvider, Schedule, ScheduleConfig, Secret, ServiceConfig, Session, SessionStatus, Settings, StewardBrief, StewardMemory, Todo, UnfinishedSession, Wakeup, Workspace } from '@mindeck/shared';
 
 export type Store = ReturnType<typeof openStore>;
 /** pid 是服务进程组的组长；startedAt 是它在 ps 里的启动时间，用来识别 pid 是否已被别的进程复用 */
@@ -45,6 +45,26 @@ export function openStore(path: string) {
       ext        TEXT,
       size       INTEGER NOT NULL,
       created_at TEXT    NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS room_entries (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL CHECK (kind IN ('user','assistant','task.started','task.completed','error')),
+      provider TEXT, model TEXT, session_id TEXT, payload TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS room_entries_no_update BEFORE UPDATE ON room_entries
+      BEGIN SELECT RAISE(ABORT, 'room_entries is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS room_entries_no_delete BEFORE DELETE ON room_entries
+      BEGIN SELECT RAISE(ABORT, 'room_entries is append-only'); END;
+    CREATE UNIQUE INDEX IF NOT EXISTS room_reply ON room_entries(session_id, json_extract(payload,'$.messageId')) WHERE kind = 'assistant';
+    CREATE UNIQUE INDEX IF NOT EXISTS room_task_end ON room_entries(json_extract(payload,'$.startedSeq')) WHERE kind = 'task.completed';
+    CREATE TABLE IF NOT EXISTS room_members (
+      provider TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+      last_synced_seq INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
+    );
+    -- Room 附件归永久时间线所有，不能随任一成员换线程或删除会话而消失。
+    CREATE TABLE IF NOT EXISTS room_attachments (
+      id TEXT PRIMARY KEY, session_id TEXT NOT NULL CHECK(session_id = 'room'),
+      name TEXT NOT NULL, mime_type TEXT NOT NULL, ext TEXT, size INTEGER NOT NULL, created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS workspaces (
       id         TEXT PRIMARY KEY,
@@ -130,6 +150,8 @@ export function openStore(path: string) {
   const sessionCols = new Set((db.prepare(`PRAGMA table_info(sessions)`).all() as { name: string }[]).map((c) => c.name));
   for (const col of ['model', 'effort', 'permission_mode', 'archived_at', 'title', 'parent_id', 'spawn_granted_at', 'schedule_id', 'review_for', 'review_state', 'review_next', 'review_summary', 'forked_from_id', 'codex_instructions']) if (!sessionCols.has(col)) db.exec(`ALTER TABLE sessions ADD COLUMN ${col} TEXT`);
   if (!sessionCols.has('forked_at_seq')) db.exec('ALTER TABLE sessions ADD COLUMN forked_at_seq INTEGER');
+  if (!sessionCols.has('room_kind')) db.exec("ALTER TABLE sessions ADD COLUMN room_kind TEXT CHECK (room_kind IN ('lead','advisor','scout','execute'))");
+  if (!sessionCols.has('room_started_seq')) db.exec('ALTER TABLE sessions ADD COLUMN room_started_seq INTEGER');
   if (!sessionCols.has('steward')) db.exec('ALTER TABLE sessions ADD COLUMN steward INTEGER');
   if (!(db.prepare(`PRAGMA table_info(secrets)`).all() as { name: string }[]).some((c) => c.name === 'username')) db.exec('ALTER TABLE secrets ADD COLUMN username TEXT');
 
@@ -166,8 +188,8 @@ export function openStore(path: string) {
   }
 
   const insertSession = db.prepare(
-    `INSERT INTO sessions (id, provider, cwd, provider_session_id, status, model, effort, permission_mode, parent_id, schedule_id, steward, codex_instructions, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO sessions (id, provider, cwd, provider_session_id, status, model, effort, permission_mode, parent_id, schedule_id, steward, codex_instructions, room_kind, room_started_seq, spawn_granted_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   // AI 标题独立保存；旧会话和生成失败时仍展示原来的首条消息。
   const sessionColumns = `sessions.*, (
@@ -220,7 +242,7 @@ export function openStore(path: string) {
   const insertAttachment = db.prepare(
     `INSERT INTO attachments (id, session_id, name, mime_type, size, created_at, ext) VALUES (?, ?, ?, ?, ?, ?, ?)`,
   );
-  const selectAttachment = db.prepare(`SELECT * FROM attachments WHERE id = ?`);
+  const selectAttachment = db.prepare(`SELECT id, session_id, name, mime_type, ext, size, created_at FROM attachments WHERE id = ? UNION ALL SELECT id, session_id, name, mime_type, ext, size, created_at FROM room_attachments WHERE id = ?`);
   const insertWorkspace = db.prepare(`INSERT INTO workspaces (id, path, alias, created_at) VALUES (?, ?, ?, ?)`);
   const selectWorkspaces = db.prepare(`SELECT * FROM workspaces ORDER BY created_at`);
   const selectWorkspace = db.prepare(`SELECT * FROM workspaces WHERE id = ?`);
@@ -252,6 +274,8 @@ export function openStore(path: string) {
     archivedAt: (r.archived_at as string | null) ?? null,
     parentId: (r.parent_id as string | null) ?? null,
     scheduleId: (r.schedule_id as string | null) ?? null,
+    roomKind: r.room_kind as Session['roomKind'],
+    roomStartedSeq: r.room_started_seq as number | null,
     steward: r.steward === 1,
     forkedFrom: r.forked_from_id ? { id: r.forked_from_id as string, seq: Number(r.forked_at_seq) } : null,
     spawnGranted: r.spawn_granted_at != null,
@@ -327,13 +351,75 @@ export function openStore(path: string) {
       createdAt: r.created_at,
     }) as AgentEvent;
 
+  function createSession(session: Session, codexInstructions: string | null = null) {
+    insertSession.run(
+      session.id, session.provider, session.cwd, session.providerSessionId,
+      session.status, session.model, session.effort, session.permissionMode,
+      session.parentId, session.scheduleId ?? null, session.steward ? 1 : null, codexInstructions,
+      session.roomKind ?? null, session.roomStartedSeq ?? null, session.roomKind === 'lead' ? session.createdAt : null, session.createdAt, session.updatedAt,
+    );
+  }
+
+  const roomEntry = (r: Record<string, unknown>): RoomEntry => ({
+    seq: r.seq, kind: r.kind, provider: r.provider, model: r.model, sessionId: r.session_id,
+    payload: JSON.parse(r.payload as string), createdAt: r.created_at,
+  }) as RoomEntry;
   return {
-    createSession(session: Session, codexInstructions: string | null = null) {
-      insertSession.run(
-        session.id, session.provider, session.cwd, session.providerSessionId,
-        session.status, session.model, session.effort, session.permissionMode, session.parentId, session.scheduleId ?? null, session.steward ? 1 : null, codexInstructions, session.createdAt, session.updatedAt,
-      );
+    transaction<T>(write: () => T): T {
+      db.exec('BEGIN');
+      try {
+        const result = write();
+        db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
+    appendRoomEntry<K extends keyof RoomPayloads>(kind: K, payload: RoomPayloads[K], session?: Session, model = session?.model ?? null): RoomEntry<K> {
+      const row = db.prepare('INSERT INTO room_entries (kind,payload,session_id,provider,model,created_at) VALUES (?,?,?,?,?,?) RETURNING *')
+        .get(kind, JSON.stringify(payload), session?.id ?? null, session?.provider ?? null, model, new Date().toISOString())!;
+      return roomEntry(row) as RoomEntry<K>;
+    },
+    hasRoomReply(id: string, messageId: string) {
+      return !!db.prepare("SELECT 1 FROM room_entries WHERE kind='assistant' AND session_id=? AND json_extract(payload,'$.messageId')=?").get(id, messageId);
+    },
+    lastRoomResultSeq() {
+      return Number(db.prepare("SELECT max(seq) AS seq FROM room_entries WHERE kind='task.completed'").get()!.seq);
+    },
+    roomPage(before: number, limit: number) {
+      const rows = db.prepare('SELECT * FROM room_entries WHERE seq < ? ORDER BY seq DESC LIMIT ?').all(before, limit + 1);
+      return { entries: rows.slice(0, limit).reverse().map(roomEntry), hasMore: rows.length > limit };
+    },
+    *roomAfter(seq: number) {
+      for (const row of db.prepare('SELECT * FROM room_entries WHERE seq > ? ORDER BY seq').iterate(seq)) yield roomEntry(row);
+    },
+    *roomContext(after: number, through: number) {
+      const rows = db.prepare("SELECT * FROM room_entries WHERE seq > ? AND seq <= ? AND kind IN ('user','assistant','task.completed') ORDER BY seq DESC");
+      for (const row of rows.iterate(after, through)) yield roomEntry(row);
+    },
+    roomMembers() {
+      return db.prepare('SELECT provider,session_id AS sessionId,last_synced_seq AS lastSyncedSeq FROM room_members WHERE session_id IS NOT NULL').all() as
+        { provider: RoomProvider; sessionId: string; lastSyncedSeq: number }[];
+    },
+    syncRoomMember(provider: RoomProvider, id: string, seq: number) {
+      db.prepare(`INSERT INTO room_members (provider,session_id,last_synced_seq,updated_at) VALUES (?,?,?,?)
+        ON CONFLICT(provider) DO UPDATE SET session_id=excluded.session_id,last_synced_seq=excluded.last_synced_seq,updated_at=excluded.updated_at`)
+        .run(provider, id, seq, new Date().toISOString());
+    },
+    openRoomTasks() {
+      return db.prepare(`SELECT s.* FROM room_entries s WHERE s.kind='task.started' AND NOT EXISTS
+        (SELECT 1 FROM room_entries e WHERE e.kind='task.completed' AND json_extract(e.payload,'$.startedSeq')=s.seq) ORDER BY s.seq`)
+        .all().map((r) => roomEntry(r) as RoomEntry<'task.started'>);
+    },
+    linkRoomTask(id: string, seq: number) {
+      db.prepare('UPDATE sessions SET room_started_seq=? WHERE id=?').run(seq, id);
+    },
+    latestEvent<T extends EventType>(id: string, type: T) {
+      const row = db.prepare('SELECT * FROM events WHERE session_id=? AND type=? ORDER BY seq DESC LIMIT 1').get(id, type);
+      return row ? rowToEvent(row) as AgentEvent<T> : undefined;
+    },
+    createSession,
     getCodexInstructions(id: string): string | null {
       return db.prepare('SELECT codex_instructions FROM sessions WHERE id = ?').get(id)!.codex_instructions as string | null;
     },
@@ -358,10 +444,7 @@ export function openStore(path: string) {
     copySession(session: Session, events: (ProviderEvent & { createdAt: string })[], attachments: { attachment: Attachment; ext: string }[], codexInstructions: string | null = null) {
       db.exec('BEGIN');
       try {
-        insertSession.run(
-          session.id, session.provider, session.cwd, session.providerSessionId,
-          session.status, session.model, session.effort, session.permissionMode, session.parentId, session.scheduleId ?? null, session.steward ? 1 : null, codexInstructions, session.createdAt, session.updatedAt,
-        );
+        createSession(session, codexInstructions);
         if (session.title) db.prepare('UPDATE sessions SET title = ? WHERE id = ?').run(session.title, session.id);
         if (session.forkedFrom) db.prepare('UPDATE sessions SET forked_from_id = ?, forked_at_seq = ? WHERE id = ?').run(session.forkedFrom.id, session.forkedFrom.seq, session.id);
         for (const { attachment: a, ext } of attachments) insertAttachment.run(a.id, a.sessionId, a.name, a.mimeType, a.size, a.createdAt, ext);
@@ -482,7 +565,7 @@ export function openStore(path: string) {
      * 有过 Agent 回复、当前这次活动还没判断过（或判为没收尾但还没有会话概况，即概况上线前判断的）。新近空闲的优先
      */
     nextSessionToReview(cutoff: string): { id: string; updatedAt: string } | undefined {
-      const row = db.prepare(`SELECT id, updated_at FROM sessions s WHERE status IN ('idle', 'error') AND archived_at IS NULL AND schedule_id IS NULL AND steward IS NULL
+      const row = db.prepare(`SELECT id, updated_at FROM sessions s WHERE status IN ('idle', 'error') AND archived_at IS NULL AND schedule_id IS NULL AND steward IS NULL AND room_kind IS NULL
         AND (parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = s.parent_id))
         AND updated_at <= ? AND (review_for IS NULL OR NOT ${currentReview} OR (review_state = 'open' AND review_summary IS NULL))
         AND EXISTS (SELECT 1 FROM events WHERE session_id = s.id AND type = 'message.completed')
@@ -503,7 +586,7 @@ export function openStore(path: string) {
       return db.prepare(`UPDATE sessions SET review_state = 'dismissed' WHERE id = ? AND review_state = 'open' AND ${currentReview}`).run(sessionId).changes === 1;
     },
     unfinishedSessions(): UnfinishedSession[] {
-      return db.prepare(`SELECT id, review_summary, review_next, updated_at FROM sessions WHERE review_state = 'open' AND ${currentReview} AND archived_at IS NULL ORDER BY updated_at DESC`).all()
+      return db.prepare(`SELECT id, review_summary, review_next, updated_at FROM sessions WHERE room_kind IS NULL AND review_state = 'open' AND ${currentReview} AND archived_at IS NULL ORDER BY updated_at DESC`).all()
         .map((r) => ({ sessionId: r.id as string, summary: (r.review_summary as string | null) ?? '', next: r.review_next as string, idleSince: r.updated_at as string }));
     },
     /** 判为已收尾、之后再没活动、空闲早于 cutoff 的会话移到 Inactive */
@@ -538,13 +621,16 @@ export function openStore(path: string) {
       expireAllPending.run(new Date().toISOString());
     },
     createAttachment(a: Attachment, ext: string) {
-      insertAttachment.run(a.id, a.sessionId, a.name, a.mimeType, a.size, a.createdAt, ext);
+      const insert = a.sessionId === 'room'
+        ? db.prepare('INSERT INTO room_attachments (id, session_id, name, mime_type, size, created_at, ext) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        : insertAttachment;
+      insert.run(a.id, a.sessionId, a.name, a.mimeType, a.size, a.createdAt, ext);
     },
     getAttachmentExt(id: string) {
-      return (selectAttachment.get(id)?.ext as string | null | undefined) ?? null;
+      return (selectAttachment.get(id, id)?.ext as string | null | undefined) ?? null;
     },
     getAttachment(id: string): Attachment | undefined {
-      const row = selectAttachment.get(id);
+      const row = selectAttachment.get(id, id);
       return row && rowToAttachment(row);
     },
     createWorkspace(w: Workspace) {

@@ -84,7 +84,8 @@ export function SessionTabs({ sessions, activeId }: { sessions: Session[]; activ
   }
   const inbox = useInbox()
   const needsYou = new Set([...(inbox.data?.requests ?? []), ...(inbox.data?.reports ?? [])].map((item) => item.sessionId))
-  const listed = tab === 'active' ? activeSessions(sessions, needsYou, activeId) : sessions.filter((s) => s.archivedAt)
+  const ordinary = sessions.filter((s) => !s.roomKind)
+  const listed = tab === 'active' ? activeSessions(ordinary, needsYou, activeId) : ordinary.filter((s) => s.archivedAt)
   const actions = (s: Session): Action[] =>
     tab === 'active'
       ? desktop && (s.status === 'idle' || s.status === 'error')
@@ -107,7 +108,7 @@ export function SessionTabs({ sessions, activeId }: { sessions: Session[]; activ
           </button>
         ))}
       </div>
-      <SessionList all={sessions} sessions={listed} activeId={activeId} onSelect={(id) => navigate(`/s/${id}`)} actions={actions} empty={tab === 'active' ? 'No active sessions' : 'No inactive sessions'} />
+      <SessionList all={ordinary} sessions={listed} activeId={activeId} onSelect={(id) => navigate(`/s/${id}`)} actions={actions} empty={tab === 'active' ? 'No active sessions' : 'No inactive sessions'} />
     </>
   )
 }

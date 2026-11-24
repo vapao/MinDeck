@@ -9,8 +9,8 @@ import { z } from 'zod';
 import websocket from '@fastify/websocket';
 import { registerAttachmentRoutes } from './attachment-routes';
 import fastifyStatic from '@fastify/static';
-import { maxAttachmentsPerMessage, providerIds, secretNamePattern } from '@mindeck/shared';
-import type { StewardMessageBody } from '@mindeck/shared';
+import { maxAttachmentsPerMessage, providerIds, roomProviders, secretNamePattern } from '@mindeck/shared';
+import type { RoomMessageBody, RoomInterruptBody, UpdateRoomConfigBody, StewardMessageBody } from '@mindeck/shared';
 import type { StartReviewBody } from '@mindeck/shared';
 import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleConfig, UpdateSecretBody, SendMessageBody, ServerMessage, SkillsResponse, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
 import { openStore } from './store/db';
@@ -26,6 +26,7 @@ import { createServices } from './services';
 import { mindeckMcpFor, registerMcpRoute } from './mcp';
 import { readUpdateStatus } from './update-status';
 import { createScheduler } from './schedules';
+import { createRoom } from './room';
 import { createSteward } from './steward';
 import { createPush } from './push';
 
@@ -46,6 +47,7 @@ const push = createPush(store);
 const hub = createHub(store, attachments, (sessionId) => mindeckMcpFor(`http://127.0.0.1:${port}/mcp`, sessionId), push);
 const services = createServices(store, resolve(dirname(dbPath), 'logs/services'));
 const steward = createSteward(store, hub, services, resolve(dirname(dbPath), 'steward'));
+const room = createRoom(store, hub, attachments, resolve(dirname(dbPath), 'room'));
 const scheduler = createScheduler(store, hub, undefined, steward.tick);
 // 源码运行保留默认项目；安装版通过环境变量跳过，让用户在 Projects 添加目录。
 if (process.env.MINDECK_SEED_WORKSPACE !== '0' && store.listWorkspaces().length === 0) store.createWorkspace({ id: randomUUID(), path: repoRoot, alias: basename(repoRoot), createdAt: new Date().toISOString() });
@@ -442,7 +444,23 @@ app.delete<{ Params: { id: string } }>('/api/steward/memories/:id', (req) => {
   return { ok: true };
 });
 
-registerMcpRoute(app, hub, store, services, scheduler, steward);
+app.get('/api/room', (_req, reply) => reply.header('cache-control', 'no-store').send({ ...room.state(), ...room.page() }));
+app.get<{ Querystring: { beforeSeq?: number; limit?: number } }>('/api/room/entries', {
+  schema: { querystring: { type: 'object', properties: { beforeSeq: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1, maximum: 200 } } } },
+}, (req) => room.page(req.query.beforeSeq, req.query.limit));
+const speakerList = { type: 'array', items: { type: 'string', enum: roomProviders }, uniqueItems: true };
+app.patch<{ Body: UpdateRoomConfigBody }>('/api/room/config', {
+  schema: { body: { type: 'object', required: ['enabled'], properties: { enabled: speakerList } } },
+}, (req) => room.configure(req.body.enabled));
+app.post<{ Body: RoomMessageBody }>('/api/room/messages', {
+  schema: { body: { type: 'object', required: ['text'], properties: { text: { type: 'string' }, speakers: speakerList,
+    attachmentIds: { type: 'array', maxItems: maxAttachmentsPerMessage, items: { type: 'string' } } } } },
+}, async (req, reply) => reply.code(202).send(await room.send(req.body)));
+app.post<{ Body: RoomInterruptBody }>('/api/room/interrupt', {
+  schema: { body: { type: 'object', properties: { provider: { type: 'string', enum: roomProviders } } } },
+}, (req) => room.interrupt(req.body.provider));
+
+registerMcpRoute(app, hub, store, services, scheduler, steward, room);
 
 // 浏览器允许任意站点跨站发起 WebSocket（§11.3 Origin 检查）：Origin 存在时必须与访问的 Host 一致；非浏览器客户端没有 Origin，放行
 const checkOrigin = (req: { headers: { origin?: string; host?: string } }) => !req.headers.origin || req.headers.origin.endsWith(`//${req.headers.host}`);
@@ -466,6 +484,15 @@ app.get('/ws', { websocket: true, preValidation: (req, reply, done) => (checkOri
       return send({ type: 'error', code: 'bad_json', message: 'Message is not valid JSON' });
     }
     switch (msg.type) {
+      case 'room.subscribe':
+        if (!Number.isSafeInteger(msg.afterSeq) || msg.afterSeq < 0) return send({ type: 'error', code: 'bad_cursor', message: 'Invalid Room cursor' });
+        subscriptions.get('room')?.();
+        subscriptions.set('room', room.subscribe(msg.afterSeq, send));
+        return;
+      case 'room.unsubscribe':
+        subscriptions.get('room')?.();
+        subscriptions.delete('room');
+        return;
       case 'ping':
         return send({ type: 'pong' });
       case 'presence':
@@ -507,11 +534,13 @@ app.get('/ws', { websocket: true, preValidation: (req, reply, done) => (checkOri
 
 app.addHook('onClose', () => {
   stopScheduler();
+  room.close();
   hub.close();
   store.close();
 });
 
 await app.listen({ port, host: '127.0.0.1' });
 // 监听起来再开始执行：定时会话要连 /mcp
+room.recover();
 hub.deliverRecoveredCallbacks();
 const stopScheduler = scheduler.start();

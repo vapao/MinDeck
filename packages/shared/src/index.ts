@@ -27,6 +27,8 @@ export type Session = {
   scheduleId?: string | null;
   /** 管家（Steward）的一段对话：不进侧栏和会话列表，只在 Steward 页 */
   steward?: boolean;
+  roomKind?: RoomKind | null;
+  roomStartedSeq?: number | null;
   /** 从哪个会话分叉出来：seq 是分叉点（保留到源会话的这一条为止，新会话里同号）。原地回退、第一轮前分叉不记；源会话删掉后可能指向不存在的会话 */
   forkedFrom?: { id: string; seq: number } | null;
   /** 该会话调 create_session 免审批：可在顶栏事先打开，也可在派生审批卡上选"本会话允许"。只有 Hub 返回的会话带 */
@@ -528,9 +530,48 @@ export type UploadAttachmentResponse = Attachment;
 export type ResolvePendingBody = Resolution;
 export type ResolvePendingResponse = { seq: number };
 
+// ---- Room R1 ----
+
+export const roomProviders = ['codex', 'claude'] as const;
+export type RoomProvider = typeof roomProviders[number];
+export type RoomTaskMode = 'scout' | 'execute';
+export type RoomKind = 'lead' | 'advisor' | RoomTaskMode;
+export type RoomConfig = { lead: 'codex'; enabled: RoomProvider[] };
+export type RoomTask = { mode: RoomTaskMode; workspace: string; alias: string };
+export type RoomPayloads = {
+  user: { text: string; attachments: Attachment[] };
+  assistant: { messageId: string; text: string; durationMs: number | null; costUsd: number | null };
+  'task.started': RoomTask & { goal: string; title: string };
+  'task.completed': RoomTask & { startedSeq: number; outcome: TurnEndReason | 'failed'; summary: string };
+  error: { message: string };
+};
+export type RoomEntry<K extends keyof RoomPayloads = keyof RoomPayloads> = {
+  [P in K]: { seq: number; kind: P; provider: ProviderId | null; model: string | null; sessionId: string | null; payload: RoomPayloads[P]; createdAt: string }
+}[K];
+export type RoomState = {
+  config: RoomConfig;
+  members: Partial<Record<RoomProvider, Session>>;
+  tasks: Session[];
+  pendingRequests: PendingRequest[];
+};
+export type RoomPage = { entries: RoomEntry[]; hasMore: boolean };
+export type RoomResponse = RoomState & RoomPage;
+export type UpdateRoomConfigBody = Pick<RoomConfig, 'enabled'>;
+export type RoomInterruptBody = { provider?: RoomProvider };
+/** speakers 仅追加本轮成员，常驻开关由 PATCH config 单独更新。 */
+export type RoomMessageBody = { text: string; attachmentIds?: string[]; speakers?: RoomProvider[] };
+export type RoomMessageResponse = { seq: number; speakers: RoomProvider[] };
+export type RoomDispatchBody = { mode: RoomTaskMode; workspace: string; goal: string; title?: string; provider?: ProviderId };
+export type RoomServerMessage =
+  | { type: 'room.entry'; entry: RoomEntry }
+  | { type: 'room.delta'; provider: RoomProvider; messageId: string; text: string }
+  | { type: 'room.state'; state: RoomState };
+
 // ---- WebSocket ----
 
 export type ClientMessage =
+  | { type: 'room.subscribe'; afterSeq: number }
+  | { type: 'room.unsubscribe' }
   | { type: 'subscribe'; sessionId: string; afterSeq: number }
   | { type: 'unsubscribe'; sessionId: string }
   | { type: 'ping' }
@@ -538,6 +579,7 @@ export type ClientMessage =
   | { type: 'presence'; device: 'desktop' | 'mobile'; foreground: boolean; locked: boolean };
 
 export type ServerMessage =
+  | RoomServerMessage
   | { type: 'snapshot'; session: Session; pendingRequests: PendingRequest[]; lastSeq: number }
   | { type: 'event'; event: AgentEvent }
   | MessageDelta

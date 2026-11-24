@@ -79,8 +79,37 @@ function Tree({ node, path, depth, collapsed, toggle, onSelect }: TreeProps) {
   )
 }
 
-export function ChangesPanel({ sessionId, cwd, version, busy, onReview }: Props) {
+export function useDiscardChange(sessionId: string, files: ChangedFile[], busy: boolean) {
   const client = useQueryClient()
+  // diff 弹窗打开期间列表可能刷新：丢弃时按路径取最新的 Git 状态和忙碌状态
+  const latest = useRef({ files, busy })
+  useEffect(() => { latest.current = { files, busy } })
+  return async (path: string) => {
+    const file = latest.current.files.find((f) => f.path === path)
+    const reason = !file ? 'File is no longer in Changes; refresh and try again' : file.discardDisabled ?? (latest.current.busy ? 'Wait for the current task to finish' : undefined)
+    if (!file || reason) {
+      await dialog.alert({ title: 'Could not discard changes', message: reason! })
+      return false
+    }
+    try {
+      const confirmed = await dialog.confirm({
+        title: file.discard === 'delete' ? 'Delete added file?' : 'Discard changes?',
+        message: `${file.path}\n\n${file.discard === 'delete' ? 'This file is not in the last commit. It will be deleted and removed from staging.' : 'Restore this file to the last commit (HEAD), discarding both staged and unstaged changes.'}\n\nThis affects all uncommitted changes to this file, including changes made before this session. This cannot be undone here.`,
+        ok: file.discard === 'delete' ? 'Delete file' : 'Discard changes', danger: true,
+      })
+      if (!confirmed) return false
+      await api.discardChange(sessionId, { path: file.path, base: file.base, discard: file.discard })
+      return true
+    } catch (err) {
+      await dialog.alert({ title: 'Could not discard changes', message: (err as Error).message })
+      return false
+    } finally {
+      await Promise.all(['changes', 'diff', 'file', 'projectFiles', 'output'].map((key) => client.invalidateQueries({ queryKey: [key] })))
+    }
+  }
+}
+
+export function ChangesPanel({ sessionId, cwd, version, busy, onReview }: Props) {
   const changes = useQuery({ queryKey: ['changes', sessionId], queryFn: () => api.listChanges(sessionId) })
   const sessions = useSessions()
   const activeSessions = sessions.data?.filter((s) => s.status === 'running' || s.status === 'waiting_user' || (s.backgroundTasks ?? 0) > 0).map((s) => s.id).sort().join(',')
@@ -100,33 +129,10 @@ export function ChangesPanel({ sessionId, cwd, version, busy, onReview }: Props)
   const workspaceId = workspaces.data?.find((w) => w.path === cwd)?.id
 
   const files = changes.data?.files ?? []
-  // diff 弹窗打开期间列表可能刷新：丢弃时按路径取最新的 Git 状态和忙碌状态
-  const latest = useRef({ files, busy })
-  useEffect(() => { latest.current = { files, busy } })
+  const discardFile = useDiscardChange(sessionId, files, busy)
   const discard = async (path: string) => {
-    const file = latest.current.files.find((f) => f.path === path)
-    const reason = !file ? 'File is no longer in Changes; refresh and try again' : file.discardDisabled ?? (latest.current.busy ? 'Wait for the current task to finish' : undefined)
-    if (!file || reason) {
-      await dialog.alert({ title: 'Could not discard changes', message: reason! })
-      return false
-    }
     setDiscarding(true)
-    try {
-      const confirmed = await dialog.confirm({
-        title: file.discard === 'delete' ? 'Delete added file?' : 'Discard changes?',
-        message: `${file.path}\n\n${file.discard === 'delete' ? 'This file is not in the last commit. It will be deleted and removed from staging.' : 'Restore this file to the last commit (HEAD), discarding both staged and unstaged changes.'}\n\nThis affects all uncommitted changes to this file, including changes made before this session. This cannot be undone here.`,
-        ok: file.discard === 'delete' ? 'Delete file' : 'Discard changes', danger: true,
-      })
-      if (!confirmed) return false
-      await api.discardChange(sessionId, { path: file.path, base: file.base, discard: file.discard })
-      return true
-    } catch (err) {
-      await dialog.alert({ title: 'Could not discard changes', message: (err as Error).message })
-      return false
-    } finally {
-      await Promise.all(['changes', 'diff', 'file', 'projectFiles', 'output'].map((key) => client.invalidateQueries({ queryKey: [key] })))
-      setDiscarding(false)
-    }
+    try { return await discardFile(path) } finally { setDiscarding(false) }
   }
   return (
     <aside className={styles.panel} style={{ width }}>

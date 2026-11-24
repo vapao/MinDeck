@@ -102,12 +102,16 @@ export function createSteward(store: Store, hub: Hub, services: Services, dir: s
   async function snapshot(now = new Date()) {
     const workspaces = store.listWorkspaces();
     const project = (cwd: string) => workspaces.find((w) => w.path === cwd)?.alias ?? cwd;
+    const visible = (id: string | null) => {
+      const session = id && store.getSession(id);
+      return !session || (!session.roomKind && !session.steward);
+    };
     const title = (id: string) => store.getSession(id)?.title ?? null;
     const since = new Date(now.getTime() - 14 * 86_400_000).toISOString();
     const unfinished = new Map(store.unfinishedSessions().map((u) => [u.sessionId, u]));
     return {
       now: local(now.toISOString()),
-      sessions: hub.listSessions().filter((s) => !s.archivedAt && s.updatedAt >= since).slice(0, 80).map((s) => {
+      sessions: hub.listSessions().filter((s) => !s.roomKind && !s.archivedAt && s.updatedAt >= since).slice(0, 80).map((s) => {
         const u = unfinished.get(s.id);
         return {
           id: s.id, title: s.title, project: project(s.cwd), provider: s.provider, status: s.status, updatedAt: local(s.updatedAt),
@@ -117,12 +121,12 @@ export function createSteward(store: Store, hub: Hub, services: Services, dir: s
           ...(u ? { unfinished: { summary: u.summary, next: u.next } } : {}),
         };
       }),
-      waitingOnUser: store.allPending().filter((p) => !store.getSession(p.sessionId)?.steward).map((p) => ({
+      waitingOnUser: store.allPending().filter((p) => visible(p.sessionId)).map((p) => ({
         sessionId: p.sessionId, sessionTitle: title(p.sessionId), since: local(p.createdAt),
         ...(p.kind === 'approval' ? { kind: 'approval', tool: p.toolName } : { kind: p.delivery === 'async' ? 'decision' : 'question', question: p.questions.map((q) => q.question).join(' / ') }),
       })),
-      unreadReports: store.listReports(false, 50).map((r) => ({ sessionId: r.sessionId, title: r.title, summary: r.summary, at: local(r.createdAt) })),
-      todos: store.listTodos(false).map((t) => ({ title: t.title, note: clip(t.note, 300), remindOn: t.remindOn, project: t.cwd && project(t.cwd), sessionId: t.sessionId })),
+      unreadReports: store.listReports(false, 50).filter((r) => visible(r.sessionId)).map((r) => ({ sessionId: r.sessionId, title: r.title, summary: r.summary, at: local(r.createdAt) })),
+      todos: store.listTodos(false).filter((t) => visible(t.sessionId)).map((t) => ({ title: t.title, note: clip(t.note, 300), remindOn: t.remindOn, project: t.cwd && project(t.cwd), sessionId: t.sessionId })),
       scheduledTasks: store.listSchedules().map((s) => ({ name: s.name, enabled: s.enabled, nextRunAt: local(s.nextRunAt), lastRunAt: local(s.lastRunAt), lastError: s.lastError, lastSessionId: s.lastSessionId })),
       services: services.list().map((s) => ({ project: workspaces.find((w) => w.id === s.workspaceId)?.alias ?? null, name: s.name, running: s.running })),
       projects: await Promise.all(workspaces.map(async (w) => ({

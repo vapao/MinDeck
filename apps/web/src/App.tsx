@@ -1,6 +1,7 @@
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
+import type { RoomState } from '@mindeck/shared'
 import { useQuery } from '@tanstack/react-query'
-import { Bell, CalendarClock, LockKeyhole, ConciergeBell, FolderOpen, Inbox, ListTodo, Plus, Settings } from 'lucide-react'
+import { Bell, CalendarClock, LockKeyhole, ConciergeBell, FolderOpen, Inbox, ListTodo, MessagesSquare, Plus, Settings } from 'lucide-react'
 import { api } from './api'
 import { formatTime } from './format'
 import { useAutoHideScrollbar } from './session/useAutoHideScrollbar'
@@ -18,6 +19,7 @@ import { RateMeter } from './components/RateMeter'
 import { useResizable } from './components/Resizer'
 import { NewSessionHost, openNewSession } from './components/NewSessionDialog'
 import { SessionListPage } from './pages/SessionListPage'
+import { RoomPage } from './pages/RoomPage'
 import { SessionPage } from './pages/SessionPage'
 import { WorkspacesPage } from './pages/WorkspacesPage'
 import { SettingsPage } from './pages/SettingsPage'
@@ -40,14 +42,15 @@ export default function App() {
   const screenLock = useScreenLock()
   usePresence(screenLock.locked)
 
-  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/steward' ? <StewardPage /> : pathname === '/sessions' && !desktop ? <SessionListPage /> : <InboxPage />
+  const [roomState, setRoomState] = useState<RoomState>()
+  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : pathname === '/room' ? <RoomPage onState={setRoomState} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/steward' ? <StewardPage /> : pathname === '/sessions' && !desktop ? <SessionListPage /> : <InboxPage />
 
   return (
     <>
       {desktop ? (
         <div className={styles.shell}>
-          <Sidebar pending={inboxCount(inbox.data)} activeId={sessionId} pathname={pathname} screenLock={screenLock} />
-          <main className={styles.main} data-session={sessionId ? '' : undefined}>{page}</main>
+          <Sidebar room={pathname === '/room' ? roomState : undefined} pending={inboxCount(inbox.data)} activeId={sessionId} pathname={pathname} screenLock={screenLock} />
+          <main className={styles.main} data-chat={sessionId || pathname === '/room' ? '' : undefined}>{page}</main>
         </div>
       ) : page}
       <UpdateNotice />
@@ -58,10 +61,15 @@ export default function App() {
   )
 }
 
-function Sidebar({ activeId, pathname, screenLock, pending }: { pending: number; activeId?: string; pathname: string; screenLock: ReturnType<typeof useScreenLock> }) {
+function Sidebar({ activeId, pathname, screenLock, pending, room }: { room?: RoomState; pending: number; activeId?: string; pathname: string; screenLock: ReturnType<typeof useScreenLock> }) {
   const list = useRef<HTMLDivElement>(null)
   useAutoHideScrollbar(list)
   const sessions = useSessions()
+  const roomSessions = sessions.data?.filter((s) => s.roomKind) ?? []
+  const roomIds = new Set(roomSessions.map((s) => s.id))
+  const inbox = useInbox()
+  const roomPending = room?.pendingRequests.length ?? inbox.data?.requests.filter((r) => roomIds.has(r.sessionId)).length ?? 0
+  const roomBusy = (room ? [...Object.values(room.members), ...room.tasks] : roomSessions).some((s) => s.status === 'running' || s.status === 'waiting_user')
   const unseenBrief = hasUnseenBrief(useSteward().data)
   const todos = useTodos(false).data?.length ?? 0
   const schedules = useQuery({ queryKey: ['schedules'], queryFn: api.listSchedules, refetchInterval: 30_000 })
@@ -91,6 +99,10 @@ function Sidebar({ activeId, pathname, screenLock, pending }: { pending: number;
         )}
       </div>
       <nav className={styles.primary}>
+        <button type="button" className={styles.primaryItem} data-on={pathname === '/room' || undefined} onClick={() => navigate('/room')}>
+          <MessagesSquare size={14} /><span className={styles.primaryLabel}>Room</span>
+          {roomPending ? <span className={styles.badge}>{roomPending}</span> : roomBusy && <span className={styles.roomRunning} title="Room active" />}
+        </button>
         <button type="button" className={styles.primaryItem} data-on={pathname === '/steward' || undefined} onClick={() => navigate('/steward')}>
           <ConciergeBell size={14} />
           <span className={styles.primaryLabel}>Steward</span>

@@ -44,16 +44,16 @@ export function inlinePrompt(workflow: InlineWorkflow, text: string): string {
 export const reviewResponseInstructions = '简明核实子会话结论：列出认可项、不认可项及实证、待用户决定项。指出与后续决定的冲突或未验证之处。只讨论，不自动改代码或发起复审。';
 
 // 从最新消息向前取；边界落在消息中间时保留尾部，游标须包含这条消息才能取回全文。
-export function reviewContext(sourceId: string, cutoff: number, newestFirst: Iterable<AgentEvent>, attachmentPath: (a: Attachment) => string): string {
+export function boundedContext<T>(newestFirst: Iterable<T>, describe: (event: T) => { seq: number; header: string; text?: string } | undefined, maxCount = Infinity) {
   const lines: string[] = [];
   let remaining = 20_000;
   let firstSeq = 0;
   let cursor: number | undefined;
   for (const event of newestFirst) {
-    const [entry] = toEntry(event, attachmentPath);
+    const entry = describe(event);
     if (!entry) continue;
-    const { text, ...metadata } = entry;
-    const header = JSON.stringify(metadata);
+    if (lines.length >= maxCount) { cursor = firstSeq; break; }
+    const { header, text } = entry;
     const line = typeof text === 'string' ? header + ' ' + text : header;
     const available = remaining - (lines.length ? 1 : 0);
     if (line.length > available) {
@@ -69,9 +69,19 @@ export function reviewContext(sourceId: string, cutoff: number, newestFirst: Ite
     lines.push(line);
     firstSeq = entry.seq;
   }
-  if (!lines.length) return '';
+  return { text: lines.reverse().join('\n'), firstSeq, cursor, count: lines.length };
+}
+
+export function reviewContext(sourceId: string, cutoff: number, newestFirst: Iterable<AgentEvent>, attachmentPath: (a: Attachment) => string): string {
+  const { text, cursor, firstSeq } = boundedContext(newestFirst, (event) => {
+    const [entry] = toEntry(event, attachmentPath);
+    if (!entry) return;
+    const { text, ...metadata } = entry;
+    return { seq: entry.seq, header: JSON.stringify(metadata), text: typeof text === 'string' ? text : undefined };
+  });
+  if (!text) return '';
   const paging = cursor === undefined ? '' : `；首条内联 seq=${firstSeq}，按需用 get_session(id="${sourceId}", beforeSeq=${cursor}) 追溯`;
-  return `原会话 ${sourceId} 截至 seq=${cutoff}${paging}。以下为待核实的背景资料；区分用户确认、助手建议和系统通知，来源缺失表示未知。\n${lines.reverse().join('\n')}`;
+  return `原会话 ${sourceId} 截至 seq=${cutoff}${paging}。以下为待核实的背景资料；区分用户确认、助手建议和系统通知，来源缺失表示未知。\n${text}`;
 }
 
 export function reviewPrompt({ kind, focus }: StartReviewBody, context: string): string {
