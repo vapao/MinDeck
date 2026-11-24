@@ -159,7 +159,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
   })
   // Claude 列 skill 要起进程（约 2 秒），服务端按 cwd 缓存；打开会话就预取，敲 $ 时列表已就绪。按会话 + Provider 缓存，空会话换 Provider 后重新拉
   const token = skillToken(text)
-  const skills = useQuery({ queryKey: ['skills', draftKey, provider], queryFn: listSkills, enabled: provider !== 'gemini', staleTime: 60_000 })
+  const skills = useQuery({ queryKey: ['skills', draftKey, provider], queryFn: listSkills, staleTime: 60_000 })
   const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.listSessions, enabled: mention?.kind === '#' })
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces, enabled: mention?.kind === '#' })
   const workspaceName = (cwd: string) => workspaces.data?.find((w) => w.path === cwd)?.alias ?? cwd.split('/').pop() ?? cwd
@@ -178,8 +178,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
   const syncMention = () => {
     const el = textarea.current
     if (!el || sending) return
-    const match = mentionAt(el.value, el.selectionStart)
-    setMention(provider === 'gemini' && match?.kind === '$' ? null : match)
+    setMention(mentionAt(el.value, el.selectionStart))
     setCursor(0)
   }
   const pick = (opt: EntriesResponse['entries'][number]) => {
@@ -231,7 +230,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
     let start: number
     if (kind === '/compact') {
       const rest = text.replace(/^\/compact\b\s*/, '')
-      setText(rest ? `/compact ${rest}` : '/compact')
+      setText(provider === 'gemini' || !rest ? '/compact' : `/compact ${rest}`)
       requestAnimationFrame(() => {
         el.focus()
         el.setSelectionRange(8, 8)
@@ -289,6 +288,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
   const uploading = drafts.some((d) => d.status === 'uploading')
   const failed = drafts.find((d) => d.status === 'error')
   const ids = drafts.flatMap((d) => (d.status === 'done' ? [d.id] : []))
+  const compactNeedsEmptyDraft = provider === 'gemini' && ((text.trim() !== '' && text.trim() !== '/compact') || drafts.length > 0)
   const canSend = !disabled && !sending && !uploading && !failed && (imagesAllowed || drafts.length === 0) && (text.trim() !== '' || ids.length > 0)
   // 轮次进行中才提示"会排队"，且只在真的写了东西时——空输入框没必要一直挂着
   const queued = running && (text.trim() !== '' || ids.length > 0)
@@ -515,21 +515,22 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
                     <ImagePlus size={14} />
                     <span className={styles.mentionPath}>Upload image</span>
                   </button>
-                  {provider !== 'gemini' && <button type="button" className={styles.mention} onClick={() => insertTrigger('$')}>
+                  <button type="button" className={styles.mention} onClick={() => insertTrigger('$')}>
                     <DollarSign size={14} />
                     <span className={styles.mentionPath}>Use a skill</span>
                     <code className={styles.commandKey}>$</code>
-                  </button>}
+                  </button>
                   <button type="button" className={styles.mention} onClick={() => insertTrigger('#')}>
                     <Hash size={14} />
                     <span className={styles.mentionPath}>Reference a session</span>
                     <code className={styles.commandKey}>#</code>
                   </button>
-                  {provider !== 'gemini' && <button type="button" className={styles.mention} onClick={() => insertTrigger('/compact')} disabled={!canCompact} title={canCompact ? undefined : 'Available once the session has messages and is idle'}>
+                  <button type="button" className={styles.mention} onClick={() => insertTrigger('/compact')} disabled={!canCompact || compactNeedsEmptyDraft}
+                    title={compactNeedsEmptyDraft ? 'Send or clear your draft and attachments first' : canCompact ? undefined : 'Available once the session has messages and is idle'}>
                     <FoldVertical size={14} />
                     <span className={styles.mentionPath}>Compact context</span>
                     <code className={styles.commandKey}>/compact</code>
-                  </button>}
+                  </button>
                 </div>
               )}
             </span>

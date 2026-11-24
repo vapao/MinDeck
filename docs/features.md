@@ -144,7 +144,8 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 - 在运行 Hub 的 macOS 用户下安装 Antigravity CLI，执行一次 `agy acp --login`。在 New session 中选 Gemini 即可使用本机 Google 登录。已验证 CLI 1.5.15、Gemini 3.8 Flash；思考等级支持 Low、Medium、High。
 - Hub 通过 ACP 接收流式回复、工具步骤和审批，请求里带图片时传入图片内容。原生会话 ID 随 MinDeck 会话保存，Hub 重启后用它续聊。普通追加指令走 ACP steer；等待审批时到达的指令在原请求完成后发送，整轮只记一次结束。中断会作废未处理的审批与追加指令。MinDeck MCP 复用现有会话身份和派生审批。
 - Antigravity 的会话和策略分别保存在 `~/.gemini/mindeck-approval/` 和 `~/.gemini/mindeck-bypass/`。Hub 管理这两个目录的工具权限设置，沿用个人 CLI 的 deny 规则；approval 模式还沿用 ask 规则，对命令和文件写入请求审批。审批卡只授予单次许可。
-- Gemini 可用于普通会话、工作流、定时任务和管家。当前未接入原生历史分叉、`/compact`、`$` 技能补全、账号额度表和 AI 标题。
+- Gemini 可用于普通会话、工作流、定时任务和管家。支持手动发送裸 `/compact` 和用 `$` 选择技能。原生历史分叉和 AI 标题暂未接入。
+- Gemini 每轮结束后，Hub 在后台从本机 CLI 状态栏读取账号额度。首次读到数据后，侧栏按 Claude / Codex 的样式显示已用百分比、周进度参考线和重置倒计时。侧栏轮询只读 Hub 缓存，读取失败时保留上次成功的结果。
 
 ## DeepSeek 接入
 
@@ -171,9 +172,10 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 ## `$` 调用 skill
 
 - 输入框底部指令按钮（手机免切符号键盘）弹出小菜单，各项只往输入框填内容，不直接发送：`$` 插到消息开头并弹出 skill 补全，已有 skill 会被替换、原文保留在后面；`#` 插在光标处（前面不是空白就补一个空格）并弹出会话补全；`/compact` 见下。
-- 三个 Provider 统一用 `$` 触发，**只在消息开头生效**（Claude 的 slash 命令只认开头的一个）。输入框光标前整段是 `$xxx` 时弹出候选，按 name 子串过滤，交互同 `@`，选中插入 `$name `。
+- 各 Provider 统一用 `$` 触发，**只在消息开头生效**（Claude 的 slash 命令只认开头的一个）。输入框光标前整段是 `$xxx` 时弹出候选，按 name 子串过滤，交互同 `@`，选中插入 `$name `。
 - `GET /api/sessions/:id/skills` 只列 skill、不含内置命令（`/clear`、`/model` 等会和 Hub 状态冲突）：Claude / DeepSeek 起空 Streaming Input 调 `reloadSkills()`，再合并 `supportedCommands()` 中非内置的用户命令，按名称去重，让 `disable-model-invocation: true` 的手动 skill 也能补全和通过 `$name` 调用（约 2 秒，不调模型、不存会话）；发送时使用相同规则识别，保留禁止模型自动调用的设置。服务端按 cwd 缓存：命中直接返回，超过 60 秒后台刷新（新增的 skill 晚一次请求出现）；Codex 调共享 app-server 的 `skills/list`，只取 enabled，同名只留第一条；补全列表再去掉 Codex 内置（`scope: system`）和插件带的（有 `pluginId`）——只是不显示，发送时解析不过滤，Agent 照样能用。前端打开会话即预取，按会话 + Provider 缓存 60 秒。
 - 发送时服务端再解析一次，开头 `$name` 不是已知 skill 就原样发：Claude / DeepSeek 改写成 `/name 其余文本` 推入 Streaming Input；Codex 保留文本并追加 `{ type: 'skill', name, path }`（path 由服务端查，不信任客户端）。实测 Codex steer 只带 skill 项、文本不含 `$name` 时模型会忽略该 skill。
+- Gemini 首条消息前从工作区 `.agents/skills` 和 CLI 技能目录读取候选。会话启动后按 ACP 实际公布的命令筛选，发送时把匹配到的 `$name` 转为原生 `/name`，其余文本原样保留。内置控制命令不参加补全。
 - 开头 `$name` 在当前会话的 skill 列表里时着琥珀色，`@` 引用（前面是开头或空白）着蓝色：输入框由 textarea 背后同排版的背景层代为显示文字，消息气泡渲染为标签；列表与补全共用缓存。
 - 事件流存用户原文 `$name …`。一轮进行中插入：Claude 在当前轮结束后接着执行 skill，`idle` 等它执行完才到；Codex steer 进当前轮。
 
@@ -186,10 +188,11 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 
 ## `/compact` 手动压缩
 
-- 指令菜单里的 Compact context 把 `/compact` 填到消息开头（已有草稿保留在后面，Claude 会当作压缩说明；Codex 带说明会被拒），由用户自己发送；运行中、等待中、空会话时置灰。
+- 指令菜单里的 Compact context 把 `/compact` 填到消息开头（已有草稿保留在后面，Claude 会当作压缩说明；Codex 带说明会被拒），由用户自己发送；运行中、等待中、空会话时置灰。Gemini 仅接受单独的 `/compact`，有其他草稿或附件时菜单置灰。
 - 消息开头是 `/compact` 时触发，是唯一放行的内置命令（不改会话身份、模型、权限）。事件流照常存用户原文，显示为一轮普通的"运行 → 完成"，不新增事件类型。
-- Hub 前置校验：运行中 / 等待中 409（压缩独占一轮，不插入）；空会话 409；不能带附件；Codex 不接受附带指示（`/compact 其余文本` 400），Claude / DeepSeek 原样透传给 SDK 作为压缩指示。
+- Hub 前置校验：运行中 / 等待中 409（压缩独占一轮，不插入）；空会话 409；不能带附件；Gemini 和 Codex 不接受附带指示（`/compact 其余文本` 400），Claude / DeepSeek 原样透传给 SDK 作为压缩指示。
 - Claude / DeepSeek：原文推入 Streaming Input，SDK 依次发 `status: compacting` → `compact_boundary` → `result: success` → `idle`；`compact_boundary.compact_metadata.post_tokens` 映射为 `context.updated`（自动压缩同样生效）。
+- Gemini：ACP 收到裸 `/compact` 后在原会话生成压缩摘要，返回一次 `end_turn`。沿用原来的会话 ID 和上下文用量事件；不触发预约压缩或自动续跑。
 - Codex：改调 `thread/compact/start`（回包为空），随后 `turn/started` → `contextCompaction` item → `turn/completed`；turnId 从 `turn/started` 取，压缩中可中断。压缩那轮 `tokenUsage.last.inputTokens` 为 0，忽略，上下文数字等下一轮更新。
 
 ## 定时任务

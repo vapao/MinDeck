@@ -9,12 +9,12 @@ const fixedLabel: Record<string, string> = { five_hour: '5h', seven_day: 'week' 
 function label(u: UsageInfo) {
   if (fixedLabel[u.rateLimitType]) return fixedLabel[u.rateLimitType]
   const m = u.windowMinutes
-  if (!m) return u.rateLimitType
+  if (!m) return u.rateLimitType.replace(/^gemini-/, '')
   return m === 7 * 1440 ? 'week' : m >= 1440 ? `${Math.round(m / 1440)}d` : `${Math.round(m / 60)}h`
 }
 
 // 账号级额度，按 Provider 分组放侧栏。只取主额度：Claude 订阅的两条（opus/sonnet 细分、overage 不显示），Codex 的 primary / secondary。
-// 数据是 Hub 内存缓存（只随 Provider 推送更新），与会话列表同样 5s 轮询
+// 数据是 Hub 内存缓存，与会话列表同样 5s 轮询
 const shownTypes = ['five_hour', 'seven_day', 'primary', 'secondary']
 
 // 周窗口按时间均匀消耗时"此刻应用到"的比例；用量超过它就是在透支后面几天的额度。5h 窗口太短，不标
@@ -25,6 +25,8 @@ function weekPace(u: UsageInfo) {
 export function RateMeter() {
   const usage = useQuery({ queryKey: ['usage'], queryFn: api.getUsage, refetchInterval: 5000 })
   const groups = (['claude', 'codex'] as ProviderId[]).map((p) => ({ provider: p, items: shownTypes.flatMap((k) => (usage.data?.[k]?.provider === p ? [usage.data[k]] : [])) })).filter((g) => g.items.length > 0)
+  const gemini = Object.values(usage.data ?? {}).filter((u) => u.provider === 'gemini')
+  if (gemini.length) groups.push({ provider: 'gemini', items: gemini })
   if (groups.length === 0) return null
   return (
     <div className={styles.wrap}>

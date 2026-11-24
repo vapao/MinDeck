@@ -1,3 +1,6 @@
+import { skillToken, type SkillsResponse } from '@mindeck/shared';
+import { setTimeout as delay } from 'node:timers/promises';
+import { geminiCommands, listGeminiSkills } from './skills';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -34,14 +37,18 @@ export function prepareGeminiProfile(geminiDir: string, permissionMode: StartOpt
   return profile;
 }
 
-export function startGeminiSession({ cwd, resume, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
+export function geminiEnv() {
   // 使用 agy 的本机登录，不让 Hub 环境里的 API Key / ADC 切换计费方式。
   const env = { ...process.env };
   for (const key of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'AGY_ADC_AUTH', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_APPLICATION_CREDENTIALS']) delete env[key];
+  return env;
+}
+
+export function startGeminiSession({ cwd, resume, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
   const profile = prepareGeminiProfile(join(homedir(), '.gemini'), permissionMode);
   const args = ['acp', '--process-per-session', '--app-data-dir', profile, '--include-default-customizations=false'];
   if (permissionMode === 'bypass') args.push('--dangerously-skip-permissions');
-  const child = spawn('agy', args, { cwd, env, stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn('agy', args, { cwd, env: geminiEnv(), stdio: ['pipe', 'pipe', 'inherit'] });
   let sessionId: string | undefined;
   let stopped = false;
   let outstanding = 0;
@@ -55,10 +62,18 @@ export function startGeminiSession({ cwd, resume, model, effort, permissionMode,
     message = undefined;
   }
 
+  let markCatalogReady!: () => void;
+  const catalogReady = new Promise<void>((resolve) => { markCatalogReady = resolve; });
+  let commands: SkillsResponse['skills'] | undefined;
   const app = new ClientApp();
-  app.onNotification('session/update', ({ params: { update } }) => {
+  app.onNotification('session/update', ({ params: { update, sessionId: nativeId } }) => {
     if (stopped) return;
     switch (update.sessionUpdate) {
+      case 'available_commands_update':
+        commands = update.availableCommands;
+        geminiCommands.set(nativeId, commands);
+        markCatalogReady();
+        break;
       case 'agent_message_chunk':
         if (update.content.type !== 'text' || !update.content.text) return;
         if (update.messageId && message?.messageId !== update.messageId) finishMessage();
@@ -102,6 +117,8 @@ export function startGeminiSession({ cwd, resume, model, effort, permissionMode,
   function close(error?: unknown) {
     if (stopped) return;
     stopped = true;
+    if (sessionId) geminiCommands.delete(sessionId);
+    markCatalogReady();
     turn.abort();
     finishMessage();
     connection.close();
@@ -158,6 +175,15 @@ export function startGeminiSession({ cwd, resume, model, effort, permissionMode,
         const prompt: ContentBlock[] = await Promise.all(images.map(async ({ path, mimeType }) => ({
           type: 'image' as const, mimeType, data: await readFile(path, 'base64'),
         })));
+        const skill = skillToken(text);
+        if (skill) {
+          if (!commands) await Promise.race([catalogReady, delay(5000, undefined, { ref: false })]);
+          if (signal.aborted || stopped) return;
+          if (!commands) throw new Error('Antigravity did not publish its skill catalog');
+          if (commands.some((c) => c.name === skill) && (await listGeminiSkills(cwd, permissionMode, sessionId)).some((s) => s.name === skill)) {
+            text = '/' + text.slice(1);
+          }
+        }
         if (text) prompt.unshift({ type: 'text', text });
         // 审批中的原生请求不能 steer，等前面的 prompt 收尾再送；interrupt 也会丢弃这里等着的输入。
         const waitForEarlierReply = async () => {

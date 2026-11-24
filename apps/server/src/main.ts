@@ -16,6 +16,7 @@ import { openStore } from './store/db';
 import { createAttachmentStore, isImageMime, maxAttachmentBytes, maxAttachmentsPerMessage } from './store/attachments';
 import { createHub, HubError } from './hub';
 import { listClaudeSkills, verifyDeepseekConnection } from './providers/claude';
+import { listGeminiSkills } from './providers/gemini/skills';
 import { listCodexSkills } from './providers/codex';
 import { discardChange, fileDiff, listChanges, listEntries, readWorkspaceFile } from './changes';
 import type { CreateProjectEntryBody, DeleteProjectEntryBody, DiscardChangeBody, SaveProjectFileBody } from '@mindeck/shared';
@@ -311,8 +312,8 @@ app.get<{ Params: { id: string; '*': string } }>('/api/sessions/:id/preview/*', 
 app.get<{ Params: { id: string }; Querystring: { q?: string } }>('/api/sessions/:id/entries', (req) => listEntries(hub.getSession(req.params.id).cwd, req.query.q ?? ''));
 
 app.get<{ Params: { id: string } }>('/api/sessions/:id/skills', async (req): Promise<SkillsResponse> => {
-  const { provider, cwd } = hub.getSession(req.params.id);
-  if (provider === 'gemini') return { skills: [] };
+  const { provider, cwd, permissionMode, providerSessionId } = hub.getSession(req.params.id);
+  if (provider === 'gemini') return { skills: await listGeminiSkills(cwd, permissionMode, providerSessionId) };
   // Codex 内置（system）和插件带的 skill 不进补全列表；只是不显示，Agent 照样能用，手打 $name 也照样生效
   const skills = provider === 'codex' ? (await listCodexSkills(cwd)).filter((s) => s.scope !== 'system' && !s.pluginId) : await listClaudeSkills(cwd);
   return { skills: skills.map(({ name, description }) => ({ name, description })) };

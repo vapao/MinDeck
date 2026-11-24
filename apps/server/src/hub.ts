@@ -7,6 +7,7 @@ import type { Store } from './store/db';
 import type { AttachmentStore } from './store/attachments';
 import type { MindeckMcp, ProviderSession, StartOptions } from './providers/types';
 import { startGeminiSession } from './providers/gemini';
+import { refreshGeminiQuota } from './providers/gemini/quota';
 import { forkClaudeSession, startClaudeSession } from './providers/claude';
 import { forkCodexThread, shutdownCodex, startCodexSession } from './providers/codex';
 import { summarizeToolInput } from './providers/summary';
@@ -294,6 +295,13 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         if (!store.getSession(session.id)) return;
         if (event.type === 'session.started') store.setProviderSessionId(session.id, event.payload.providerSessionId);
         if (event.type === 'usage.updated') usage[event.payload.rateLimitType] = event.payload;
+        if (session.provider === 'gemini' && (event.type === 'turn.completed' || event.type === 'turn.failed')) {
+          // ACP 只推送上下文用量；轮末另读账号额度，侧栏轮询只取缓存。
+          void refreshGeminiQuota().then((windows) => {
+            for (const [key, info] of Object.entries(usage)) if (info.provider === 'gemini') delete usage[key];
+            for (const window of windows) usage[window.rateLimitType] = window;
+          }, (err: Error) => console.warn(`Gemini quota unavailable: ${err.message}`));
+        }
         if (event.type === 'context.updated') contextTokens.set(session.id, event.payload.tokens);
         if (event.type === 'background.changed') {
           if (event.count) background.set(session.id, event.count);
@@ -403,8 +411,9 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       throw new HubError(400, (err as Error).message);
     }
     if (files.length && session.provider === 'deepseek' && session.model === 'deepseek-v4-pro') throw new HubError(400, 'DeepSeek Pro 不支持图片，请新建 Flash 会话');
-    if (isCompactCommand(text)) {
-      if (session.provider === 'gemini') throw new HubError(400, 'Gemini sessions do not support /compact in MinDeck');
+    const compact = isCompactCommand(session.provider === 'gemini' ? text.trimStart() : text);
+    if (compact) {
+      if (session.provider === 'gemini' && text.trim() !== '/compact') throw new HubError(400, "Send /compact on its own in Gemini sessions");
       // 压缩是独占的一轮：插进进行中的轮次在两边都没有明确语义
       if (session.status === 'running' || session.status === 'waiting_user') throw new HubError(409, "Can't compact while a turn is running");
       if (isEmptySession(session)) throw new HubError(409, 'Nothing to compact yet');
@@ -412,7 +421,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       if (session.provider === 'codex' && text.trim() !== '/compact') throw new HubError(400, "Codex's /compact doesn't take instructions");
     }
     const provider = ensureProvider(session);
-    if (isCompactCommand(text)) contextTokens.delete(sessionId);
+    if (compact) contextTokens.delete(sessionId);
     // 从归档里点进来继续聊：一旦又活起来就得回到侧栏，否则会在看不见的地方跑
     if (session.archivedAt) store.setSessionArchivedAt(sessionId, null);
     const firstText = !!text.trim() && !store.hasUserText(sessionId);
@@ -420,7 +429,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       ? { kind: 'session', sessionId: sender.id, title: sender.title, provider: sender.provider }
       : { kind: origin === 'user' ? 'user' : 'system' } } });
     // /compact 是 Provider 原生命令，附加署名或回报提示会把它变成普通对话；来源仍保存在事件里。
-    if (sender && isCompactCommand(text)) providerText = text;
+    if (compact && session.provider === 'gemini') providerText = '/compact';
+    else if (sender && compact) providerText = text;
     else if (sender) providerText = [
       '[MinDeck session message]',
       `From: ${JSON.stringify({ sessionId: sender.id, title: sender.title, provider: sender.provider })}`,
@@ -709,7 +719,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
 
     /** 当前轮结束后压缩上下文；Codex 的 /compact 不接受压缩指示，不支持 */
     compactAfterTurn(sessionId: string, instructions: string, continueWith?: string) {
-      if (getSession(sessionId).provider === 'gemini') throw new HubError(400, 'Gemini sessions do not support /compact in MinDeck');
+      if (getSession(sessionId).provider === 'gemini') throw new HubError(400, 'Gemini sessions support manual /compact only');
       if (getSession(sessionId).provider === 'codex') throw new HubError(400, 'Codex sessions do not support compaction instructions');
       pendingCompacts.set(sessionId, { instructions, continueWith });
     },

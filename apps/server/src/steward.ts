@@ -90,7 +90,8 @@ export function createSteward(store: Store, hub: Hub, services: Services, dir: s
     }
     try {
       const result = hub.sendMessage(session.id, text, [], 'user', prefix + providerText);
-      memoryStale.delete(session.id);
+      // Gemini 压缩只发送裸命令；本次没送出的记忆更新留给下一条普通消息。
+      if (session.provider !== 'gemini' || text.trim() !== '/compact') memoryStale.delete(session.id);
       return { sessionId: session.id, ...result };
     } catch (error) {
       if (hub.lastSeq(session.id) === 0) hub.deleteSession(session.id);
