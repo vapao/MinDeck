@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared';
+import { globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import { sharedMemoryList } from './steward';
 import type { Store } from './store/db';
@@ -12,8 +12,11 @@ type Hub = ReturnType<typeof createHub>;
 export type Rooms = ReturnType<typeof createRooms>;
 const busy = (s: Session) => s.status === 'running' || s.status === 'waiting_user';
 const noRepeat = '以自己的身份独立发言。已有其他模型发言时，跳过共识，只补充遗漏、反例或替代方案。';
+const providerName = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', 'agy-claude': 'Claude (AGY)', deepseek: 'DeepSeek' };
+export type RoomNoticeResolver = (session: Session, kind: Notice['kind']) => Pick<Notice, 'key' | 'path' | 'roomId' | 'title'> | undefined;
+
 function role(provider: RoomProvider, kind: 'lead' | 'advisor') {
-  const name = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', 'agy-claude': 'Claude (AGY)', deepseek: 'DeepSeek' }[provider];
+  const name = providerName[provider];
   const identity = kind === 'lead' ? '主力' : '参谋';
   const boundary = '你没有本地文件读写、终端或联网权限。严禁调用 read_file 等本地工具、执行命令或访问网络，即使工具列表中出现了这些工具。';
   return `你是 MinDeck Room 的 ${name} ${identity}。${boundary}` + (kind === 'lead'
@@ -273,6 +276,11 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       wakeLead(latestResult());
     },
     state, config,
+    isQuiet() {
+      const floor = store.topicFloorSeq(roomId);
+      return !deferred.size && ![...tasks.values()].some((start) => start.seq > floor)
+        && !store.roomMembers(roomId).some((m) => busy(hub.getSession(m.sessionId)) || store.pendingBySession(m.sessionId).length);
+    },
     taskList: () => [
       ...[...tasks.values()].reverse().map((start) => ({ start, sessionAvailable: true })),
       ...store.recentRoomTasks(roomId),
@@ -400,6 +408,16 @@ export function createRooms(store: Store, hub: Hub, attachments: AttachmentStore
     }
     return room;
   }
+  const noticeTarget: RoomNoticeResolver = (session, kind) => {
+    const roomId = session.roomId ?? globalRoomId;
+    const worker = session.roomKind === 'scout' || session.roomKind === 'execute';
+    if (worker && (kind === 'completed' || kind === 'error')) return;
+    if (kind === 'completed' && !rooms.get(roomId)?.isQuiet()) return;
+    const name = roomId === globalRoomId ? 'Global Room' : store.getWorkspace(roomId)?.alias ?? roomId;
+    const title = kind === 'completed' ? name : `${name} · ${providerName[session.provider]}`;
+    return { key: `room:${roomId}`, path: roomPath(roomId), roomId, title };
+  };
+  hub.setRoomNoticeResolver(noticeTarget);
   const roomIds = () => [globalRoomId, ...store.listWorkspaces().map((w) => w.id)];
   return {
     get,

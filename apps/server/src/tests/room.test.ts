@@ -8,7 +8,7 @@ import { setImmediate } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { providerIds, type UsageInfo, type RoomServerMessage } from '@mindeck/shared';
+import { providerIds, type UsageInfo, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
 import { quotaWindows } from '../providers/gemini/quota';
 import { createHub } from '../hub';
 import { createMcpServer, mindeckMcpFor } from '../mcp';
@@ -43,7 +43,8 @@ function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async (
       close() { live.delete(id); },
     };
   };
-  const hub = createHub(store, attachments, (id) => mindeckMcpFor('http://localhost:0/mcp', id), createPush(store),
+  const push = createPush(store);
+  const hub = createHub(store, attachments, (id) => mindeckMcpFor('http://localhost:0/mcp', id), push,
     { codex: start, claude: start, deepseek: start, gemini: start, 'agy-claude': start }, readQuota);
   const rooms = createRooms(store, hub, attachments, join(root, 'room'));
   const room = rooms.get();
@@ -64,8 +65,93 @@ function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async (
     onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 25, costUsd: 0 } });
   };
   t.after(async () => { await setImmediate(); rooms.close(); hub.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
-  return { store, hub, rooms, room, live, reply, project, root, attachments, steward, connect };
+  return { store, hub, rooms, room, live, reply, project, root, attachments, steward, connect, push };
 }
+
+function watchNotices(push: ReturnType<typeof createPush>) {
+  const notices: Extract<ServerMessage, { type: 'notice' }>[] = [];
+  push.presence({ send: (frame) => notices.push(JSON.parse(frame)) }, { device: 'desktop', foreground: true, locked: false }, undefined);
+  return notices;
+}
+
+test('worker decisions go to the dispatching Room; only the final Lead reply announces completion', async (t) => {
+  const { rooms, store, hub, live, reply, project, push } = fixture(t);
+  const notices = watchNotices(push);
+  const roomId = '项目 A';
+  store.createWorkspace({ id: roomId, path: join(project, 'a'), alias: 'Alpha', createdAt: new Date().toISOString() });
+  const room = rooms.get(roomId);
+  await room.send({ text: 'inspect and execute' });
+  const lead = room.state().members.codex!;
+  const scout = room.dispatch(lead.id, { mode: 'scout', goal: 'inspect' });
+  const worker = room.dispatch(lead.id, { mode: 'execute', workspace: project, provider: 'claude', goal: 'execute elsewhere' });
+  reply(lead.id, 'dispatched');
+  const approval = hub.createPending(worker.sessionId, { kind: 'approval', toolName: 'Edit', input: { file_path: 'app.ts' }, toolUseId: 'edit',
+    suggestions: [], sessionAllowPatterns: [] }, new AbortController().signal);
+  const target = { type: 'notice', key: 'room:项目 A', path: '/room/%E9%A1%B9%E7%9B%AE%20A', roomId };
+  assert.deepEqual(notices, [{ ...target, sessionId: worker.sessionId, kind: 'waiting', title: '⏳ Alpha · Claude', body: 'Edit app.ts' }]);
+  hub.resolvePending(room.state().pendingRequests[0].id, { kind: 'approval', decision: 'allow_once' });
+  await approval;
+  reply(scout.sessionId, 'scouted');
+  reply(lead.id, 'one result');
+  live.get(worker.sessionId)!.options.onEvent({ type: 'turn.failed', payload: { message: 'worker failed' } });
+  assert.equal(notices.length, 1);
+  reply(lead.id, 'final result');
+  await setImmediate();
+  assert.deepEqual(notices.slice(1), [{ ...target, sessionId: lead.id, kind: 'completed', title: '✅ Alpha', body: 'final result' }]);
+});
+
+test('two members ending in the same event loop emit one completion for the Global Room', async (t) => {
+  const { room, reply, push } = fixture(t);
+  const notices = watchNotices(push);
+  await room.send({ text: '@codex @claude discuss' });
+  const { codex, claude } = room.state().members;
+  reply(codex!.id, 'first');
+  reply(claude!.id, 'last');
+  await setImmediate();
+  assert.deepEqual(notices, [{ type: 'notice', kind: 'completed', key: 'room:global', roomId: 'global', path: '/room',
+    title: '✅ Global Room', body: 'last', sessionId: claude!.id }]);
+});
+
+test('ordinary and scheduled results open their session, Inbox items open their detail and Steward stays quiet', async (t) => {
+  const { hub, project, reply, push } = fixture(t);
+  const notices = watchNotices(push);
+  const ordinary = hub.createSession('codex', project);
+  const scheduled = hub.createSession('codex', project, { scheduleId: 'daily' });
+  const steward = hub.createSession('codex', project, { steward: true });
+  for (const session of [ordinary, scheduled, steward]) {
+    hub.sendMessage(session.id, 'start', []);
+    reply(session.id, 'done');
+  }
+  await setImmediate();
+  const question = hub.fileQuestion(ordinary.id, { question: 'Proceed?', options: [], multiSelect: false });
+  const report = hub.fileReport(scheduled.id, { title: 'Daily', summary: 'Ready', body: 'Details' });
+  assert.deepEqual(notices.map((n) => [n.kind, n.key, n.path]), [
+    ['completed', `session:${ordinary.id}`, `/s/${ordinary.id}`],
+    ['completed', `session:${scheduled.id}`, `/s/${scheduled.id}`],
+    ['waiting', `request:${question.id}`, `/inbox/request/${question.id}`],
+    ['report', `report:${report.id}`, `/inbox/report/${report.id}`],
+  ]);
+});
+
+test('Room questions, secrets and member failures arrive immediately even while another member is busy', async (t) => {
+  const { room, project, hub, live, push } = fixture(t);
+  const notices = watchNotices(push);
+  await room.send({ text: '@codex @claude discuss' });
+  const { codex, claude } = room.state().members;
+  const worker = room.dispatch(codex!.id, { mode: 'scout', workspace: project, goal: 'inspect' });
+  hub.fileQuestion(worker.sessionId, { question: 'Which branch?', options: [], multiSelect: false });
+  hub.fileSecretRequest(claude!.id, { name: 'KEY', description: 'Read access', shared: false });
+  live.get(claude!.id)!.options.onEvent({ type: 'turn.failed', payload: { message: 'member failed' } });
+  assert.deepEqual(notices.map(({ sessionId, kind, title, body }) => [sessionId, kind, title, body]), [
+    [worker.sessionId, 'waiting', '❓ Global Room · Codex', 'Which branch?'],
+    [claude!.id, 'waiting', '❓ Global Room · Claude', 'Read access Provide secret KEY'],
+    [claude!.id, 'error', '❌ Global Room · Claude', 'member failed'],
+  ]);
+  await room.interrupt('codex');
+  await setImmediate();
+  assert.equal(notices.length, 3);
+  assert.ok(notices.every((n) => n.key === 'room:global' && n.path === '/room' && n.roomId === 'global'));
+});
 
 test('a completed Room message is published before dispatch and is not duplicated at turn end or recovery', async (t) => {
   const { room, live, project } = fixture(t);
@@ -296,13 +382,15 @@ test('pending worker decisions survive Room recovery and settle only their origi
 });
 
 test('a busy member rotates before consuming another input that exceeds the context threshold', async (t) => {
-  const { room, live, reply, store } = fixture(t);
+  const { room, live, reply, store, push } = fixture(t);
+  const notices = watchNotices(push);
   await room.send({ text: 'first' });
   const old = room.state().members.codex!;
   live.get(old.id)!.options.onEvent({ type: 'context.updated', payload: { tokens: 80_000 } });
   const next = await room.send({ text: '@codex @gemini second' });
   assert.equal(live.get(old.id)!.sent.length, 1);
   assert.ok(store.roomMembers().find((m) => m.provider === 'codex')!.lastSyncedSeq < next.seq);
+  reply(room.state().members.gemini!.id, 'second input received');
   reply(old.id, 'first reply');
   await setImmediate();
   const current = room.state().members.codex!;
@@ -310,6 +398,9 @@ test('a busy member rotates before consuming another input that exceeds the cont
   assert.match(live.get(current.id)!.sent[0].text, /second/);
   assert.match(live.get(current.id)!.sent[0].text, /本轮同时发言的成员有 codex、gemini。/);
   assert.equal(store.roomMembers().find((m) => m.provider === 'codex')!.lastSyncedSeq, next.seq);
+  reply(current.id, 'after rotation');
+  await setImmediate();
+  assert.deepEqual(notices.map((n) => n.body), ['after rotation']);
 });
 
 test('a hot member excludes its own long reply from catch-up while a replacement receives its recent reply', async (t) => {
@@ -760,7 +851,7 @@ test('a new project Room defaults to its available lead independently of global 
 });
 
 test('topic reset rejects busy members and cuts cold, hot and late-task context while keeping history searchable', async (t) => {
-  const { rooms, room, hub, store, live, reply } = fixture(t);
+  const { rooms, room, hub, store, live, reply, push } = fixture(t);
   const local = rooms.get('w');
   await room.send({ text: 'independent' });
   await local.send({ text: 'old-topic question' });
@@ -785,8 +876,11 @@ test('topic reset rejects busy members and cuts cold, hot and late-task context 
   const cold = live.get(next.id)!.sent[0].text;
   assert.match(cold, /new-topic question/);
   assert.doesNotMatch(cold, /old-topic/);
+  const notices = watchNotices(push);
   reply(next.id, 'new-topic answer');
   reply(worker.sessionId, 'old-topic late result');
+  await setImmediate();
+  assert.deepEqual(notices.map((n) => [n.key, n.kind, n.body]), [['room:w', 'completed', 'new-topic answer']]);
   assert.ok(frames.some((m) => m.type === 'room.entry' && m.entry.kind === 'task.completed' && m.entry.payload.startedSeq === worker.startedSeq));
   assert.equal(live.get(next.id)!.sent.length, 1);
   local.recover();

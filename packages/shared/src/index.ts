@@ -560,6 +560,7 @@ export type ResolvePendingResponse = { seq: number };
 // ---- Room ----
 
 export const globalRoomId = 'global';
+export const roomPath = (roomId: string) => roomId === globalRoomId ? '/room' : '/room/' + encodeURIComponent(roomId);
 export const roomProviders = ['codex', 'claude', 'gemini', 'deepseek', 'agy-claude'] as const;
 export type RoomProvider = typeof roomProviders[number];
 export const roomMention = /((?<=^|\s)@(?:codex|claude|gemini|deepseek|agy-claude|all)(?![a-z0-9_-]))/gi;
@@ -622,6 +623,11 @@ export type ClientMessage =
   /** 页面在线状态，变了就报；决定要不要推送到手机。locked 只在电脑授权了锁屏检测（IdleDetector）时可能为 true */
   | { type: 'presence'; device: 'desktop' | 'mobile'; foreground: boolean; locked: boolean };
 
+export type Notice = {
+  key: string; path: string; kind: 'waiting' | 'completed' | 'error' | 'report';
+  title: string; body: string; roomId?: string; sessionId?: string;
+};
+
 export type ServerMessage =
   | RoomServerMessage
   | { type: 'snapshot'; session: Session; pendingRequests: PendingRequest[]; lastSeq: number }
@@ -632,5 +638,5 @@ export type ServerMessage =
   | { type: 'session.deleted' }
   | { type: 'pong' }
   | { type: 'error'; code: string; message: string }
-  /** 与手机推送同一时机、同一内容，发给所有报了在线状态的页面；页面不在前台时弹系统通知 */
-  | { type: 'notice'; sessionId: string; title: string; body: string };
+  /** 所有 presence 连接共用此事件，前台弹站内提醒，后台弹系统通知。 */
+  | ({ type: 'notice' } & Notice);

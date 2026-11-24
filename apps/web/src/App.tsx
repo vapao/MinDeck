@@ -9,7 +9,7 @@ import { isTabPath, navigate, roomIdFromPath, roomPath, usePathname } from './ro
 import { useMediaQuery } from './session/useMediaQuery'
 import { useSessions } from './session/useSessions'
 import { inboxCount, useInbox } from './session/useInbox'
-import { notificationsSupported, useNotificationPermission, useNotifications, usePresence, useScreenLock } from './session/useNotifications'
+import { notificationsSupported, useNotificationPermission, useNotifications, useScreenLock } from './session/useNotifications'
 import { SessionTabs } from './components/SessionList'
 import { SessionNotifications } from './components/SessionNotifications'
 import { UpdateNotice } from './components/UpdateNotice'
@@ -40,10 +40,9 @@ export default function App() {
   const roomId = roomIdFromPath(pathname)
   const topLevel = isTabPath(pathname)
   const inbox = useInbox(desktop || topLevel || !!sessionId)
-  const notifications = useNotifications(sessions.data, sessionId)
   useMarkSeen(sessions.data, sessionId)
   const screenLock = useScreenLock()
-  usePresence(screenLock.locked)
+  const notifications = useNotifications(screenLock.locked, pathname, roomId, sessionId)
 
   const rooms = useQuery({ queryKey: ['rooms'], queryFn: api.listRooms, refetchInterval: 10_000 })
   const pending = inboxCount(inbox.data)

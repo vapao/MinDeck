@@ -202,8 +202,10 @@ sequenceDiagram
 - **安全锁与空闲更新不漏检**：
   - `/api/sessions` 仍包含带 `roomKind` 标记的活跃会话，因此 `scripts/launchd.sh update-when-idle` 在 Room 有模型正在回复或有后台任务运行时**会自动等待，绝不中途杀进程重启**。
   - `repositoryBusyReason` 照常扫描运行中的 Room 后台子会话，防止后台改代码期间误执行 Discard changes 或文件删除。
-- **站内通知与手机推送（R3 精细化）**：
-  - R1 复用现有子会话 `waiting_user` 提醒；R3 接入完整的 Room 轮次收尾与 Spug 手机推送降噪（后台任务中间唤醒 Lead 时不重复推，等 Lead 收尾落定推一次）。
+- **Room 通知（R3）**
+  - Lead、advisor 和 worker 的阻塞审批或提问、异步提问及密钥请求立即提醒，标题带 Room 名与 provider。Lead 和 advisor 失败时也立即提醒。worker 成功、失败或中断仅更新任务卡；本话题的结果照常唤醒 Lead，旧话题的结果也始终静默。
+  - Lead 或 advisor 正常结束时，Hub 在状态落库、Room 同步回调处理完后检查收尾资格。当前话题还有未结任务，或本 Room 有成员运行、等待用户或排队换线程时，暂缓完成提醒。最后一个成员正常结束时，通知使用 Room 名和该轮最后一段回复。用户中断静默。话题分隔线之前启动的 worker 不阻塞新话题收尾。
+  - 站内提醒与浏览器系统通知消费同一条 presence `notice`，按 `room:<roomId>` 归并。前台正在查看该 Room 时静默。点击通知打开 `/room`（Global Room）或 `/room/<编码后的项目 ID>`。跨项目派工的提醒也打开派工发起方的 Room。Spug 使用同一目标路径和既有的在线、锁屏判断。
 
 ---
 

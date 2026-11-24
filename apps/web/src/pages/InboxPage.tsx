@@ -79,6 +79,7 @@ export function InboxPage() {
   const pathname = usePathname()
   const desktop = useMediaQuery('(min-width: 1024px)')
   const [filter, setFilter] = useState<Filter>('all')
+  const [previousPath, setPreviousPath] = useState(pathname)
   const inbox = useInbox()
   const done = useQuery({ queryKey: ['inbox', true], queryFn: () => api.inbox(true), enabled: filter === 'done' })
   const sessions = useSessions()
@@ -94,6 +95,11 @@ export function InboxPage() {
   const ordered = filter === 'done' ? shown : sections.flatMap((s) => shown.filter((item) => item.type === s.type))
 
   const selectedKey = pathname.match(/^\/inbox\/((?:request|report|todo|unfinished)\/[^/]+)$/)?.[1]
+  if (pathname !== previousPath) {
+    setPreviousPath(pathname)
+    // 通知链接可以跨过当前筛选；从列表点选仍保留原筛选。
+    if (selectedKey && filter !== 'all' && !ordered.some((item) => item.key === selectedKey)) setFilter('all')
+  }
   // 桌面没选时默认看第一条；选中的那条处理掉后从列表消失，顺延到下一条
   const selected = ordered.find((item) => item.key === selectedKey) ?? (desktop ? ordered[0] : undefined)
   const next = () => {

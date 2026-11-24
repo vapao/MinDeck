@@ -18,7 +18,7 @@ export function roomIdFromPath(path: string) {
   if (!segment) return undefined
   try { return decodeURIComponent(segment) } catch { return segment }
 }
-export const roomPath = (roomId: string) => roomId === globalRoomId ? '/room' : '/room/' + encodeURIComponent(roomId)
+export { roomPath } from '@mindeck/shared'
 export const isTabPath = (path: string) => !!roomIdFromPath(path) || ['/steward', '/', '/todos', '/sessions', '/schedules'].includes(path)
 let lastTab = isTabPath(location.pathname) ? location.pathname : '/'
 addEventListener('popstate', () => {

@@ -1,60 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ServerMessage, Session, SessionStatus } from '@mindeck/shared'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import type { Notice, ServerMessage } from '@mindeck/shared'
 import { navigate } from '../router'
-
-// 站内提醒：会话列表本来就在 5s 轮询，比对前后状态，窗口在前台时提醒其他会话。
-// 系统通知：Hub 在推送手机的同一时机经在线状态 WS 发 notice（见 usePresence），窗口不在前台时用浏览器 Notification 弹出；
-// 页面开着（含"添加到程序坞"的 PWA 窗口）就能收到，关掉浏览器收不到——PC 主控端够用。
 
 export const notificationsSupported = 'Notification' in window
 
-const outcomes: Partial<Record<SessionStatus, string>> = { waiting_user: 'Waiting for you', idle: 'Finished', error: 'Failed' }
-
-export type SessionNotice = { id: string; title: string; text: string; project: string | undefined }
-
 const isForeground = () => document.visibilityState === 'visible' && document.hasFocus()
-
-export function useNotifications(sessions: Session[] | undefined, activeId: string | undefined) {
-  const prev = useRef<Map<string, SessionStatus> | null>(null)
-  const [notices, setNotices] = useState<SessionNotice[]>([])
-  const dismiss = useCallback((id: string) => setNotices((items) => items.filter((item) => item.id !== id)), [])
-
-  useEffect(() => {
-    const dismissActive = () => {
-      if (activeId && isForeground()) dismiss(activeId)
-    }
-    dismissActive()
-    window.addEventListener('focus', dismissActive)
-    document.addEventListener('visibilitychange', dismissActive)
-    return () => {
-      window.removeEventListener('focus', dismissActive)
-      document.removeEventListener('visibilitychange', dismissActive)
-    }
-  }, [activeId, dismiss])
-
-  useEffect(() => {
-    if (!sessions) return
-    const before = prev.current
-    prev.current = new Map(sessions.map((s) => [s.id, s.status]))
-    // 首次拿到列表只记录基线
-    if (!before) return
-    for (const s of sessions) {
-      const was = before.get(s.id)
-      // 只通知一轮"在跑"之后的落点（等待审批 / 完成 / 出错）；idle → running 不值得打扰
-      if (was !== 'running' && was !== 'waiting_user') continue
-      const text = outcomes[s.status]
-      if (!text || s.status === was) continue
-      // 正盯着这个会话时不提醒；窗口不在前台时交给系统通知
-      if (isForeground() && s.id !== activeId) {
-        const notice = { id: s.id, title: s.title ?? 'New session', text, project: s.cwd.split('/').pop() }
-        // eslint-disable-next-line react/set-state-in-effect -- 将轮询得到的外部状态变化追加到临时通知列表。
-        setNotices((items) => [...items.filter((item) => item.id !== s.id), notice])
-      }
-    }
-  }, [sessions, activeId])
-
-  return { notices, dismiss }
-}
 
 /** 通知权限；requestPermission 必须由用户手势触发，所以由按钮调用 */
 export function useNotificationPermission() {
@@ -95,7 +46,37 @@ export function useScreenLock() {
 }
 
 /** 单独一条 WS 告诉 Hub 这个页面的在线状态，变了就报；连接断开（含合盖后被 Hub 心跳断开）即算离开，见 push.ts */
-export function usePresence(locked: boolean) {
+export function useNotifications(locked: boolean, pathname: string, activeRoomId?: string, activeSessionId?: string) {
+  const queryClient = useQueryClient()
+  const [notices, setNotices] = useState<Notice[]>([])
+  const dismiss = useCallback((key: string) => setNotices((items) => items.filter((item) => item.key !== key)), [])
+  const atTarget = (notice: Notice) => pathname === notice.path || (notice.roomId
+    ? notice.roomId === activeRoomId
+    : !!notice.sessionId && notice.sessionId === activeSessionId)
+  const dismissActive = useEffectEvent(() => {
+    if (isForeground()) setNotices((items) => items.some(atTarget) ? items.filter((item) => !atTarget(item)) : items)
+  })
+  useEffect(() => { dismissActive() }, [pathname])
+
+  const receive = useEffectEvent((notice: Notice) => {
+    // 点击提醒时即可打开新条目，不必等 Inbox 下一次刷新。
+    if (notice.path.startsWith('/inbox/')) void queryClient.invalidateQueries({ queryKey: ['inbox', false] })
+    if (isForeground()) {
+      if (!atTarget(notice)) setNotices((items) => [...items.filter((item) => item.key !== notice.key), notice])
+      return
+    }
+    dismiss(notice.key)
+    if (!notificationsSupported || Notification.permission !== 'granted') return
+    // 同 tag 替换时仍显示横幅。TS 的 DOM 类型暂缺 renotify。
+    const n = new Notification(notice.title, { body: notice.body, tag: notice.key, renotify: true } as NotificationOptions)
+    shown.current.add(n)
+    n.onclose = () => shown.current.delete(n)
+    n.onclick = () => {
+      window.focus()
+      navigate(notice.path)
+      n.close()
+    }
+  })
   const lockedRef = useRef(locked)
   const report = useRef(() => {})
   // 回到前台时撤掉已弹出的系统通知：macOS 设为"提醒"样式时会一直停在屏幕上
@@ -120,16 +101,7 @@ export function usePresence(locked: boolean) {
       }
       socket.onmessage = (ev) => {
         const msg = JSON.parse(ev.data as string) as ServerMessage
-        if (msg.type !== 'notice' || isForeground() || !notificationsSupported || Notification.permission !== 'granted') return
-        // 同 tag 替换旧通知时默认不再横幅提醒；旧通知还留在通知中心就等于静默，所以要 renotify（TS 的 DOM 类型里没有这个字段）
-        const n = new Notification(msg.title, { body: msg.body, tag: msg.sessionId, renotify: true } as NotificationOptions)
-        shown.current.add(n)
-        n.onclose = () => shown.current.delete(n)
-        n.onclick = () => {
-          window.focus()
-          navigate(`/s/${msg.sessionId}`)
-          n.close()
-        }
+        if (msg.type === 'notice') receive(msg)
       }
       socket.onclose = () => {
         if (!stopped) retryTimer = setTimeout(connect, Math.min(30_000, 1000 * 2 ** attempts++))
@@ -138,6 +110,7 @@ export function usePresence(locked: boolean) {
     const changed = () => {
       connect()
       report.current()
+      dismissActive()
       if (isForeground()) for (const n of shown.current) n.close()
     }
     window.addEventListener('focus', changed)
@@ -160,4 +133,5 @@ export function usePresence(locked: boolean) {
     lockedRef.current = locked
     report.current()
   }, [locked])
+  return { notices, dismiss }
 }

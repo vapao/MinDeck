@@ -2,7 +2,7 @@ import { askSideModel, generateTitle } from './providers/title';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
-import { acpDefaults, globalRoomId, getProviderUnavailableReason, isAcpProvider, defaultReviewer, providerIds, isImageMime, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
+import { acpDefaults, globalRoomId, getProviderUnavailableReason, isAcpProvider, defaultReviewer, providerIds, isImageMime, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type Notice, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
 import type { Store } from './store/db';
 import type { AttachmentStore } from './store/attachments';
 import type { MindeckMcp, OutgoingMessage, ProviderSession, StartOptions } from './providers/types';
@@ -14,6 +14,7 @@ import { summarizeToolInput } from './providers/summary';
 import { coordinateConfigSchema, inlinePrompt, reviewContext, reviewPrompt, reviewResponseInstructions, reviewTitles } from './review';
 import type { EventPayloads, InlineWorkflow, SendMessageBody, StartReviewBody, WorkflowResult } from '@mindeck/shared';
 import type { Push } from './push';
+import type { RoomNoticeResolver } from './room';
 
 const providers: Record<Session['provider'], (o: StartOptions) => ProviderSession> = { 'agy-claude': (o) => startGeminiSession(o, 'agy-claude'), gemini: startGeminiSession, claude: startClaudeSession, codex: startCodexSession, deepseek: startClaudeSession };
 /** 从 anchor 分叉出新的 Provider 会话，返回其 id；原会话记录不动 */
@@ -41,6 +42,7 @@ const overlaps = (a: string, b: string) => a === b || a.startsWith(b + sep) || b
 
 // Hub：Session 元数据 + append-only 事件流 + 多端 fan-out。Provider 会话在首条消息时才拉起。
 export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (sessionId: string) => MindeckMcp, push: Push, startProviders = providers, readQuota = refreshGeminiQuota) {
+  let roomNoticeTarget: RoomNoticeResolver | undefined;
   const live = new Map<string, ProviderSession>();
   /** 订阅者收到的是落库后的事件（带 seq）或不落库的流式片段 */
   type LiveMessage = { type: 'event'; event: AgentEvent } | MessageDelta;
@@ -113,7 +115,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   }
 
   function setStatus(sessionId: string, status: SessionStatus, reason?: 'completed' | 'interrupted') {
-    const was = store.getSession(sessionId)?.status;
+    const session = getSession(sessionId);
+    const was = session.status;
     store.setSessionStatus(sessionId, status);
     emit(sessionId, { type: 'session.status', payload: { status } });
     const housekeeping = (status === 'idle' || status === 'error') && quietTurns.delete(sessionId);
@@ -121,10 +124,15 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     // 父会话还在等子会话回报时的 idle 也不推（"已交给 xx 复核"），最后一个回报处理完才推；压缩提示和压缩那几轮的 idle 不推
     const awaitsChild = [...watchers.values()].some((parents) => parents.has(sessionId))
       || [...workflows.values()].some((w) => w.autoNotify && w.parentId === sessionId);
-    if ((was === 'running' || was === 'waiting_user') && status !== 'running' && status !== was && !(status !== 'waiting_user' && (watchers.has(sessionId) || workflows.get(sessionId)?.autoNotify)) && !(status === 'idle' && (housekeeping || awaitsChild)) && !getSession(sessionId).steward) {
-      // 同步处理完再看：一轮结束时可能紧接着发出带续跑的压缩，那就等续跑完的落点再推
+    if ((was === 'running' || was === 'waiting_user') && status !== 'running' && status !== was && !session.steward && reason !== 'interrupted') {
       const upTo = store.lastSeq(sessionId);
-      setImmediate(() => pushStatus(sessionId, status, upTo));
+      if (session.roomKind) {
+        // session.status 的 Room 订阅已结算 worker 并唤醒 Lead。此刻判定才能区分同一事件循环内先后结束的成员。
+        pushStatus(sessionId, status, upTo);
+      } else if (!(status !== 'waiting_user' && (watchers.has(sessionId) || workflows.get(sessionId)?.autoNotify)) && !(status === 'idle' && (housekeeping || awaitsChild))) {
+        // 普通会话等本轮同步回调完成，再检查是否已进入带续跑的压缩。
+        setImmediate(() => pushStatus(sessionId, status, upTo));
+      }
     }
     // 插入的追加指令处理完才算结束（Provider 只在那时报 turn 结束）；waiting_user 不回调：父会话代批不了，靠用户自己处理
     if (status === 'idle' || status === 'error') {
@@ -136,22 +144,41 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     }
   }
 
+  function sendNotice(session: Session, kind: Notice['kind'], body: string, inbox?: PendingRequest | Report) {
+    const report = inbox && 'summary' in inbox ? inbox : undefined;
+    const icon = { waiting: inbox ? '❓' : '⏳', completed: '✅', error: '❌', report: '📋' }[kind];
+    if (session.roomKind) {
+      const target = roomNoticeTarget?.(session, kind);
+      if (target) push.send({ ...target, sessionId: session.id, kind, title: `${icon} ${target.title}`, body });
+      return;
+    }
+    const name = report?.title ?? `${session.title ?? 'New session'} · ${session.cwd.split('/').pop()}`;
+    const item = report ? 'report' : 'request';
+    push.send({
+      kind, title: `${icon} ${name}`, body, ...(report ? {} : { sessionId: session.id }),
+      key: inbox ? `${item}:${inbox.id}` : `session:${session.id}`,
+      path: inbox ? `/inbox/${item}/${inbox.id}` : `/s/${session.id}`,
+    });
+  }
+
   function pushStatus(sessionId: string, status: SessionStatus, upTo: number) {
     const session = store.getSession(sessionId);
     // 紧接着跑的是压缩提示 / 压缩时，这一轮就是真正的落点，按落点时的事件推
     if (!session || (session.status !== status && !quietTurns.has(sessionId))) return;
-    const name = `${session.title ?? 'New session'} · ${session.cwd.split('/').pop()}`;
-    const events = store.eventsAfter(sessionId, Math.max(0, upTo - 300)).filter((e) => e.seq <= upTo);
-    const turn = events.slice(events.findLastIndex((e) => e.type === 'turn.started') + 1);
     if (status === 'waiting_user') {
       const pending = store.pendingBySession(sessionId).filter((p) => p.kind !== 'question' || p.delivery !== 'async');
-      push.send(`⏳ ${name}`, pending.map(pendingText).join('\n\n---\n\n'), sessionId);
-    } else if (status === 'error') {
+      sendNotice(session, 'waiting', pending.map(pendingText).join('\n\n---\n\n'));
+      return;
+    }
+    const afterSeq = session.roomKind ? store.latestEvent(sessionId, 'turn.started')?.seq ?? 0 : Math.max(0, upTo - 300);
+    const events = store.eventsAfter(sessionId, afterSeq).filter((e) => e.seq <= upTo);
+    const turn = events.slice(events.findLastIndex((e) => e.type === 'turn.started') + 1);
+    if (status === 'error') {
       const failure = turn.findLast((e) => e.type === 'turn.failed' || e.type === 'error');
-      push.send(`❌ ${name}`, (failure?.payload as { message?: string } | undefined)?.message ?? 'Failed', sessionId);
-    } else if (!turn.some((e) => e.type === 'turn.completed' && e.payload.reason === 'interrupted')) {
+      sendNotice(session, 'error', failure?.payload.message ?? 'Failed');
+    } else {
       const reply = turn.findLast((e) => e.type === 'message.completed')?.payload.text;
-      push.send(`✅ ${name}`, reply ?? 'Finished', sessionId);
+      sendNotice(session, 'completed', reply ?? 'Finished');
     }
   }
 
@@ -162,7 +189,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
 
   function pushQuestion(request: PendingRequest) {
     const session = getSession(request.sessionId);
-    push.send(`❓ ${session.title ?? 'New session'} · ${session.cwd.split('/').pop()}`, pendingText(request), session.id);
+    sendNotice(session, 'waiting', pendingText(request), request);
   }
 
   function finishWorkflow(childId: string, outcome: EventPayloads['workflow.completed']['outcome']) {
@@ -208,7 +235,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         emit(parentId, { type: 'error', payload: { message } });
         // 父会话之前等回报时的 idle 没推，这里不推用户就不知道它停住了
         const parent = getSession(parentId);
-        if (!parent.steward) push.send(`❌ ${parent.title ?? 'New session'} · ${parent.cwd.split('/').pop()}`, message, parentId);
+        if (!parent.steward) sendNotice(parent, 'error', message);
         continue;
       }
       autoWakes.set(parentId, wakes + 1);
@@ -640,6 +667,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   }
 
   return {
+    setRoomNoticeResolver(resolve: RoomNoticeResolver) { roomNoticeTarget = resolve; },
     deliverRecoveredCallbacks() {
       for (const [id, status] of recoveredCallbacks) notifyWatchers(id, status);
       recoveredCallbacks.clear();
@@ -1009,7 +1037,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       const session = getSession(sessionId);
       const row: Report = { ...report, id: randomUUID(), sessionId, createdAt: new Date().toISOString(), readAt: null };
       store.createReport(row);
-      push.send(`📋 ${report.title}`, `**${report.summary}**\n\n${report.body}\n\n_${session.title ?? 'New session'} · ${session.cwd.split('/').pop()}_`, sessionId);
+      sendNotice(session, 'report', `**${report.summary}**\n\n${report.body}\n\n_${session.title ?? 'New session'} · ${session.cwd.split('/').pop()}_`, row);
       return row;
     },
 
