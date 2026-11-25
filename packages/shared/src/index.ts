@@ -536,7 +536,7 @@ export const globalRoomId = 'global';
 export const roomPath = (roomId: string) => roomId === globalRoomId ? '/room' : '/room/' + encodeURIComponent(roomId);
 export const roomProviders = ['codex', 'claude', 'gemini', 'deepseek', 'agy-claude'] as const;
 export type RoomProvider = typeof roomProviders[number];
-export const roomMention = /((?<=^|\s)@(?:codex|claude|gemini|deepseek|agy-claude|all)(?![a-z0-9_-]))/gi;
+export const roomMention = /((?<=^|\s)@(?:codex|claude|gemini|deepseek|agy-claude|all)(?![a-z0-9_/-]|\.[\p{L}\p{N}]))/giu;
 export function roomSpeakers(mentions: string[], enabled: RoomProvider[], available: RoomProvider[], speakers: RoomProvider[] = []) {
   const selected = new Set(mentions.length || speakers.length ? speakers : enabled);
   for (const token of mentions) {

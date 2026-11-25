@@ -20,11 +20,11 @@ const choices = {
 } as const
 type Kind = RoomReviewBody['kind']
 
-export function RoomWorkflows({ roomId, project, config, available, hasConversation, disabled, running, onClarify, onStarted }: {
+export function RoomWorkflows({ page, setPage, roomId, project, config, available, hasConversation, disabled, running, onClarify, onStarted }: {
+  page: Kind | 'menu' | null; setPage: (page: Kind | 'menu' | null) => void
   roomId: string; project: boolean; config: RoomConfig; available: RoomProvider[]; hasConversation: boolean
   running: boolean; disabled: boolean; onClarify: () => void; onStarted: () => void
 }) {
-  const [page, setPage] = useState<Kind | 'menu' | null>(null)
   const [selected, setSelected] = useState<RoomProvider>()
   const [focus, setFocus] = useState('')
   const panel = useRef<HTMLElement>(null)
@@ -48,7 +48,7 @@ export function RoomWorkflows({ roomId, project, config, available, hasConversat
     document.addEventListener('pointerdown', outside)
     document.addEventListener('keydown', escape)
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape) }
-  }, [page, start.isPending])
+  }, [page, start.isPending, setPage])
   const busy = project && page !== 'plan' && page !== 'decision' && status.data?.busy
   const blocked = disabled || !provider || start.isPending || (page === 'plan' ? !hasConversation : busy)
   const dialogOpen = page === 'decision' || page === 'new-project'

@@ -9,7 +9,7 @@ import { setImmediate } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { providerIds, type UsageInfo, type RoomPayloads, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
+import { providerIds, roomMention, type UsageInfo, type RoomPayloads, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
 import { quotaWindows } from '../providers/gemini/quota';
 import { createSkillLibrary } from '../skills';
 import { createHub } from '../hub';
@@ -68,6 +68,13 @@ function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async (
   t.after(async () => { await setImmediate(); rooms.close(); hub.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
   return { store, hub, rooms, room, live, reply, project, root, attachments, connect, push, skills };
 }
+
+test('Room mentions distinguish file paths from names followed by punctuation', () => {
+  const text = '@codex/file @claude.md @all/path @gemini.2 @claude.文档 x@codex @all-tools';
+  assert.deepEqual(text.match(roomMention) ?? [], []);
+  assert.deepEqual('请看 @codex. @Claude，确认 @all。\n@agy-claude @Gemini'.match(roomMention),
+    ['@codex', '@Claude', '@all', '@agy-claude', '@Gemini']);
+});
 
 function watchNotices(push: ReturnType<typeof createPush>) {
   const notices: Extract<ServerMessage, { type: 'notice' }>[] = [];

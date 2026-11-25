@@ -1,15 +1,21 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, File, FolderOpen, SquareTerminal, LoaderCircle, MessageSquarePlus, Paperclip, Square, Sparkles, Star, X } from 'lucide-react'
-import { maxAttachmentBytes, maxAttachmentsPerMessage, roomMention, isAcpProvider, roomSpeakers, type Attachment, type RoomConfig, type RoomProvider, type RoomState, type SkillSummary, type Settings } from '@mindeck/shared'
-import { api } from '../api'
+import { ArrowUp, File, Folder, FolderOpen, SquareTerminal, LoaderCircle, MessageSquarePlus, Paperclip, Square, Sparkles, Star, Users, X } from 'lucide-react'
+import { maxAttachmentBytes, maxAttachmentsPerMessage, roomMention, isAcpProvider, roomSpeakers, type Attachment, type RoomConfig, type RoomProvider, type RoomReviewBody, type RoomState, type SkillSummary, type Settings } from '@mindeck/shared'
+import { api, fileTargetUrl } from '../api'
 import { providerName } from '../format'
 import { readDraft, saveDraft, saveDraftAttachments } from '../session/drafts'
 import { shownTypes, weekPace } from './RateMeter'
 import { RoomWorkflows } from './RoomWorkflows'
 import { openProjectFinder, openProjectTerminal, showAttachment } from './FilePreview'
+import modal from './Dialog.module.css'
+import review from './ReviewPanel.module.css'
 import composer from './Composer.module.css'
 import styles from '../pages/RoomPage.module.css'
+
+type Choice =
+  | { kind: 'member' | 'file' | 'directory'; name: string }
+  | { kind: 'skill'; name: string; description: string; trigger: SkillSummary['trigger'] }
 
 type DraftFile = { key: string; name: string; mimeType: string; attachment?: Attachment; error?: string }
 function savedFiles(filesKey: string): DraftFile[] {
@@ -18,7 +24,7 @@ function savedFiles(filesKey: string): DraftFile[] {
 }
 
 export function RoomComposer({ roomId, workspace, desktop, hasConversation, roomName, draftKey, config, available, skills, members, deepseek, configuring, onToggle, connected, running, onStop, stopping, onNewTopic, resetting, onSent }: {
-  skills: SkillSummary[]; workspace?: string; desktop: boolean; hasConversation: boolean
+  skills: SkillSummary[]; workspace: RoomState['workspace']; desktop: boolean; hasConversation: boolean
   roomId: string; roomName: string; draftKey: string; config: RoomConfig; available: RoomProvider[]; members: RoomState['members']; deepseek?: Settings['deepseek']; configuring: boolean; onToggle: (p: RoomProvider) => void
   connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onNewTopic: () => void; resetting: boolean; onSent: () => void
 }) {
@@ -33,13 +39,74 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
   const picker = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
   const [mention, setMention] = useState<{ kind: '$' | '@'; start: number; end: number; query: string } | null>(null)
+  const [panel, setPanel] = useState<RoomReviewBody['kind'] | 'menu' | 'members' | null>(null)
+  const membersPanel = useRef<HTMLElement>(null)
+  const membersButton = useRef<HTMLButtonElement>(null)
+  const boxWrap = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (panel !== 'members') return
+    const menu = membersPanel.current!
+    const box = boxWrap.current!
+    const viewport = window.visualViewport
+    const fit = () => {
+      const space = box.getBoundingClientRect().top - (viewport?.offsetTop ?? 0)
+      menu.style.maxHeight = `${Math.max(0, space - 12)}px`
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(box.closest('footer')!)
+    observer.observe(box)
+    viewport?.addEventListener('resize', fit)
+    viewport?.addEventListener('scroll', fit)
+    menu.querySelector<HTMLButtonElement>('button[aria-pressed]:enabled')?.focus({ preventScroll: true })
+    function outside(event: PointerEvent) {
+      if (!menu.contains(event.target as Node) && !membersButton.current?.contains(event.target as Node)) setPanel(null)
+    }
+    function escape(event: globalThis.KeyboardEvent) {
+      if (event.key === 'Escape') { setPanel(null); membersButton.current?.focus() }
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('keydown', escape)
+    return () => {
+      observer.disconnect()
+      viewport?.removeEventListener('resize', fit)
+      viewport?.removeEventListener('scroll', fit)
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [panel])
   const [index, setIndex] = useState(0)
-  const options = mention?.kind === '$'
-    ? skills.filter((s) => s.name.includes(mention.query.toLowerCase())).map((s) => ({ name: s.name, description: s.description, trigger: s.trigger }))
-    : mention && available.length ? [...available, 'all'].filter((p) => p.startsWith(mention.query.toLowerCase())).map((name) => ({ name, description: '', trigger: '' })) : []
+  const projectMention = !!workspace && mention?.kind === '@'
+  const query = projectMention ? mention.query : ''
+  const directory = !query || query.endsWith('/')
+  const [search, setSearch] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(query), 250)
+    return () => clearTimeout(timer)
+  }, [query])
+  const path = directory ? query.replace(/\/+$/, '') : ''
+  const target = workspace && { workspaceId: workspace.id }
+  const entries = useQuery({
+    queryKey: ['projectFiles', target && fileTargetUrl(target), directory ? 'dir' : 'search', directory ? path : query, false],
+    queryFn: () => api.listProjectFiles(target!, path, directory ? '' : query, false),
+    enabled: projectMention && (directory || search === query),
+    retry: false,
+  })
+  const memberOptions: Choice[] = mention?.kind === '@' && available.length
+    ? [...available, 'all'].filter((name) => name.startsWith(mention.query.toLowerCase())).map((name) => ({ kind: 'member', name }))
+    : []
+  const fileOptions: Choice[] = projectMention ? (entries.data?.entries ?? []).map((entry) => ({
+    kind: entry.dir ? 'directory' : 'file', name: entry.path,
+  })) : []
+  const options: Choice[] = mention?.kind === '$'
+    ? skills.filter((s) => s.name.includes(mention.query.toLowerCase())).map((s) => ({ kind: 'skill', ...s }))
+    : [...memberOptions, ...fileOptions]
+  const loading = projectMention && entries.isPending
   const selectedIndex = Math.min(index, Math.max(0, options.length - 1))
   const list = useRef<HTMLDivElement>(null)
-  useEffect(() => { list.current?.children[selectedIndex]?.scrollIntoView({ block: 'nearest' }) }, [selectedIndex])
+  useEffect(() => {
+    list.current?.querySelector('[data-active]')?.scrollIntoView({ block: 'nearest' })
+  }, [selectedIndex, query])
   const enabled = config.enabled
   const usage = useQuery({ queryKey: ['usage'], queryFn: api.getUsage, refetchInterval: 5000 })
   useEffect(() => { saveDraft(draftKey, text) }, [draftKey, text])
@@ -102,54 +169,74 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
     finally { locked.current = false; setSending(false) }
   }
   function syncMention(el: HTMLTextAreaElement) {
+    setPanel(null)
     const end = el.selectionStart
     const before = el.value.slice(0, end)
     const skill = before.match(/^\$([a-z0-9_-]*)$/i)
-    const member = before.match(/(?:^|\s)@([a-z-]*)$/i)
+    const quoted = workspace && before.match(/(?:^|\s)@"((?:\\.|[^"\\\r\n])*)$/)
+    const member = before.match(workspace ? /(?:^|\s)@(\S*)$/ : /(?:^|\s)@([a-z-]*)$/i)
     if (skill) setMention({ kind: '$', start: 0, end: el.value.match(/^\$[a-z0-9_-]*/i)![0].length, query: skill[1] })
-    else setMention(member ? { kind: '@', start: end - member[1].length - 1, end, query: member[1] } : null)
+    else if (quoted) {
+      const tail = el.value.slice(end).match(/^(?:(?:\\.|[^"\\\r\n])*"|\S*)/)![0]
+      setMention({ kind: '@', start: end - quoted[1].length - 2, end: end + tail.length, query: quoted[1].replace(/\\(["\\])/g, '$1') })
+    } else {
+      const tail = workspace ? el.value.slice(end).match(/^\S*/)![0] : ''
+      setMention(member ? { kind: '@', start: end - member[1].length - 1, end: end + tail.length, query: member[1] } : null)
+    }
     setIndex(0)
   }
   function openSkills() {
+    setPanel(null)
     const rest = text.replace(/^\$\S*\s*/, '')
     setText(rest ? '$ ' + rest : '$')
     setMention({ kind: '$', start: 0, end: 1, query: '' })
     setIndex(0)
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(1, 1) })
   }
-  function pick(name: string) {
+  function pick(choice: Choice) {
     if (!mention) return
-    const insert = mention.kind + name + ' '
-    setText(text.slice(0, mention.start) + insert + text.slice(mention.end).trimStart())
+    const dir = choice.kind === 'directory'
+    let insert: string
+    if (dir) {
+      const path = choice.name + '/'
+      insert = '@' + (/\s/.test(path) ? JSON.stringify(path).slice(0, -1) : path)
+    } else if (choice.kind === 'file') {
+      insert = (/\s/.test(choice.name) ? JSON.stringify(choice.name) : choice.name) + ' '
+    } else {
+      insert = mention.kind + choice.name + ' '
+    }
+    const rest = text.slice(mention.end)
+    setText(text.slice(0, mention.start) + insert + (dir ? rest : rest.replace(/^ /, '')))
     const caret = mention.start + insert.length
-    setMention(null)
+    setMention(dir ? { kind: '@', start: mention.start, end: caret, query: choice.name + '/' } : null)
+    setIndex(0)
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(caret, caret) })
   }
   function keyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.nativeEvent.isComposing || sending) return
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || sending) return
     if (options.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-      e.preventDefault(); setIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length)
+      e.preventDefault(); setIndex((selectedIndex + (e.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length)
     } else if (options.length && !e.shiftKey && (e.key === 'Tab' || e.key === 'Enter')) {
-      e.preventDefault(); pick(options[selectedIndex].name)
+      e.preventDefault(); pick(options[selectedIndex])
+    } else if (loading && !e.shiftKey && (e.key === 'Tab' || e.key === 'Enter')) {
+      e.preventDefault()
     } else if (e.key === 'Escape') setMention(null)
     else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() }
   }
+  function renderChoice(option: Choice, i: number) {
+    const isPath = option.kind === 'directory' || option.kind === 'file'
+    return <button key={option.kind + ':' + option.name} role="option" id={`room-choice-${i}`} aria-selected={i === selectedIndex}
+      className={composer.mention} data-active={i === selectedIndex || undefined} onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setIndex(i)} onClick={() => pick(option)}>
+      {isPath && (option.kind === 'directory' ? <Folder size={14} /> : <File size={14} />)}
+      <code className={isPath ? composer.mentionPath : composer.mentionName}>{!isPath && mention?.kind}{option.name}{option.kind === 'directory' && '/'}</code>
+      {option.kind === 'skill' && <>
+        <span className={composer.mentionDesc} title={option.description}>{option.description}</span>
+        <small className={composer.trigger}>{option.trigger === 'auto' ? 'Auto' : 'Manual'}</small>
+      </>}
+    </button>
+  }
   const hint = preflight || error || files.find((f) => f.error)?.error
   return <div className={styles.composer}>
-    <div className={styles.members} aria-label="Room members">{available.map((p) => {
-      const windows = Object.values(usage.data ?? {}).filter((u) => u.provider === p && (isAcpProvider(p) || shownTypes.includes(u.rateLimitType)))
-      const meter = windows.sort((a, b) => b.utilization - a.utilization || Number(weekPace(b) !== null) - Number(weekPace(a) !== null))[0]
-      const danger = windows.some((u) => {
-        const pace = weekPace(u)
-        return u.utilization >= .9 || (pace !== null && u.utilization > pace)
-      })
-      return <button key={p} type="button" aria-pressed={enabled.includes(p)} disabled={!connected || configuring || sending} onClick={() => onToggle(p)}
-        title={`Toggle ${providerName[p]} for future messages${meter ? ' · ' + meter.rateLimitType : ''}`}>
-        {p === config.lead && <Star size={11} className={styles.leadStar} />}
-        <span className={members[p]?.status === 'running' ? styles.shimmer : undefined}>{providerName[p]}</span>
-        {meter && <code data-danger={danger || undefined}>{Math.round(meter.utilization * 100)}%</code>}
-      </button>
-    })}</div>
     {clarifying && <button type="button" className={composer.mode} disabled={sending} aria-label="Cancel Clarify mode"
       onClick={() => { setClarifying(false); input.current?.focus() }}>Mode: Clarify <X size={12} /></button>}
     {files.length > 0 && <div className={composer.chips}>{files.map((f) => <div key={f.key} className={composer.chip} data-status={f.error ? 'error' : undefined}>
@@ -157,15 +244,20 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
         {f.attachment || f.error ? <File size={14} /> : <LoaderCircle size={14} className={composer.spinner} />}<code className={composer.chipName}>{f.name}</code>
       </button><button className={composer.chipRemove} aria-label={`Remove ${f.name}`} disabled={sending} onClick={() => setFiles((current) => current.filter((x) => x.key !== f.key))}><X size={14} /></button>
     </div>)}</div>}
-    <div className={composer.boxWrap}>
-      {mention && (options.length > 0 || mention.kind === '$') && <div ref={list} className={composer.mentions} role="listbox" id="room-mentions" aria-label={mention.kind === '$' ? 'Skills' : 'Room members'}>
-        {options.length === 0 && <div className={composer.mentionEmpty}>No matching skills</div>}
-        {options.map((option, i) => <button key={option.name} role="option" id={`room-choice-${i}`} aria-selected={i === selectedIndex}
-          className={composer.mention} data-active={i === selectedIndex || undefined} onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setIndex(i)} onClick={() => pick(option.name)}>
-          <code className={composer.mentionName}>{mention.kind}{option.name}</code>
-          {option.description && <span className={composer.mentionDesc} title={option.description}>{option.description}</span>}
-          {option.trigger && <small className={composer.trigger}>{option.trigger === 'auto' ? 'Auto' : 'Manual'}</small>}
-        </button>)}</div>}
+    <div ref={boxWrap} className={composer.boxWrap}>
+      {mention && (options.length > 0 || loading || mention.kind === '$') && <div ref={list} className={composer.mentions} role="listbox" id="room-mentions" aria-label={mention.kind === '$' ? 'Skills' : projectMention ? 'Room members and files' : 'Room members'}>
+        {projectMention ? <>
+          {memberOptions.length > 0 && <div role="group" aria-label="Members">
+            <div className={styles.mentionHeading} aria-hidden="true">Members</div>
+            {memberOptions.map(renderChoice)}
+          </div>}
+          {fileOptions.length > 0 && <div role="group" aria-label="Files">
+            <div className={styles.mentionHeading} aria-hidden="true">Files</div>
+            {fileOptions.map((option, i) => renderChoice(option, memberOptions.length + i))}
+          </div>}
+          {loading && !options.length && <div className={composer.mentionEmpty}>Loading files…</div>}
+        </> : options.length ? options.map(renderChoice) : <div className={composer.mentionEmpty}>No matching skills</div>}
+      </div>}
       <div className={composer.box} data-dragging={dragging || undefined}
         onDragOver={(e) => { e.preventDefault(); setDragging(e.dataTransfer.types.includes('Files')) }}
         onDragLeave={() => setDragging(false)} onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files) }}>
@@ -178,12 +270,34 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
           <input ref={picker} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
           <button className={composer.attach} title="Attach files" aria-label="Attach files" disabled={sending || files.length >= maxAttachmentsPerMessage} onClick={() => picker.current?.click()}><Paperclip size={15} /></button>
           <button type="button" className={composer.attach} title="Use a skill" aria-label="Use a skill" disabled={sending} onClick={openSkills}><Sparkles size={15} /></button>
-          <RoomWorkflows running={running} roomId={roomId} project={!!workspace} available={available} config={config} hasConversation={hasConversation}
+          <button ref={membersButton} type="button" className={`${composer.attach} ${styles.membersButton}`} title="Members" aria-label="Members"
+            aria-haspopup="dialog" aria-expanded={panel === 'members'} data-multiple={enabled.length > 1 || undefined}
+            onClick={() => { setMention(null); setPanel(panel === 'members' ? null : 'members') }}><Users size={16} /></button>
+          {panel === 'members' && <section ref={membersPanel} className={`${review.panel} ${styles.membersPanel}`} role="dialog" aria-label="Members">
+            <div className={modal.head}><div className={modal.title}>Members</div>
+              <button type="button" className={modal.close} aria-label="Close members" onClick={() => { setPanel(null); membersButton.current?.focus() }}><X size={16} /></button>
+            </div>
+            <div className={styles.members}>{available.map((p) => {
+              const windows = Object.values(usage.data ?? {}).filter((u) => u.provider === p && (isAcpProvider(p) || shownTypes.includes(u.rateLimitType)))
+              const meter = windows.sort((a, b) => b.utilization - a.utilization || Number(weekPace(b) !== null) - Number(weekPace(a) !== null))[0]
+              const danger = windows.some((u) => {
+                const pace = weekPace(u)
+                return u.utilization >= .9 || (pace !== null && u.utilization > pace)
+              })
+              return <button key={p} type="button" aria-pressed={enabled.includes(p)} disabled={!connected || configuring || sending} onClick={() => onToggle(p)}
+                title={`Toggle ${providerName[p]} for future messages${meter ? ' · ' + meter.rateLimitType : ''}`}>
+                {p === config.lead && <Star aria-label="Lead" size={12} className={styles.leadStar} />}
+                <span className={members[p]?.status === 'running' ? styles.shimmer : undefined}>{providerName[p]}</span>
+                {meter && <code data-danger={danger || undefined}>{Math.round(meter.utilization * 100)}%</code>}
+              </button>
+            })}</div>
+          </section>}
+          <RoomWorkflows page={panel === 'members' ? null : panel} setPage={setPanel} running={running} roomId={roomId} project={!!workspace} available={available} config={config} hasConversation={hasConversation}
             disabled={!connected || !config.lead || sending || configuring || resetting}
             onClarify={() => { setClarifying(true); input.current?.focus() }} onStarted={() => { setClarifying(false); onSent() }} />
           {desktop && workspace && <>
-            <button type="button" className={composer.fresh} onClick={() => openProjectFinder(workspace)} aria-label="Open in Finder" title="Open this project folder in Finder"><FolderOpen size={16} /></button>
-            <button type="button" className={composer.fresh} onClick={() => openProjectTerminal(workspace)} aria-label="Open in Terminal" title="Open a terminal in this project"><SquareTerminal size={16} /></button>
+            <button type="button" className={composer.fresh} onClick={() => openProjectFinder(workspace.path)} aria-label="Open in Finder" title="Open this project folder in Finder"><FolderOpen size={16} /></button>
+            <button type="button" className={composer.fresh} onClick={() => openProjectTerminal(workspace.path)} aria-label="Open in Terminal" title="Open a terminal in this project"><SquareTerminal size={16} /></button>
           </>}
           <button type="button" className={composer.fresh} aria-label="New topic"
             title={running ? 'Wait for Room members to finish' : 'Start a new topic in this Room'} disabled={!connected || running || resetting}

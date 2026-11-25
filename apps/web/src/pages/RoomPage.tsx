@@ -176,10 +176,6 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
     </header>
     {memoryOpen && <RoomMemoryDialog roomId={roomId} onClose={() => setMemoryOpen(false)} />}
     <div className={styles.body}><div className={styles.chat}>
-    {!!room?.tasks.length && <section className={styles.activeTasks} aria-label="Active tasks">
-      {room.tasks.map((worker) => <ActiveTaskRow key={worker.id} worker={worker} connected={connected}
-        waiting={worker.status === 'waiting_user' || room.pendingRequests.some((r) => r.sessionId === worker.id)} />)}
-    </section>}
     <ConnectionBanner connection={state.connection} replay={state.replay} />
     <div className={styles.viewport} ref={viewport} onScroll={(e) => {
       const el = e.currentTarget
@@ -213,6 +209,10 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
         })}
       </div>
     </div>
+    {!!room?.tasks.length && <section className={styles.activeTasks} aria-label="Active tasks">
+      {room.tasks.map((worker) => <ActiveTaskRow key={worker.id} worker={worker} connected={connected}
+        waiting={worker.status === 'waiting_user' || room.pendingRequests.some((r) => r.sessionId === worker.id)} />)}
+    </section>}
     {room && <footer className={styles.footer}><div className={styles.dock}>
       {room.pendingRequests.length > 0 && <div className={styles.pending}>{room.pendingRequests.map((r) => {
         const session = [...room.tasks, ...Object.values(room.members)].find((s) => s.id === r.sessionId)
@@ -223,7 +223,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
       {stop.error && <div className={styles.error}>{stop.error.message}</div>}
       {configure.error && <div role="alert" className={styles.error}>{configure.error.message}</div>}
       {settings.error && <div role="alert" className={styles.error}>{settings.error.message}</div>}
-      <RoomComposer skills={skills.data?.skills ?? []} workspace={room.workspace?.path} desktop={desktop} hasConversation={room.hasConversation} roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} deepseek={settings.data?.deepseek} configuring={configure.isPending}
+      <RoomComposer skills={skills.data?.skills ?? []} workspace={room.workspace} desktop={desktop} hasConversation={room.hasConversation} roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} deepseek={settings.data?.deepseek} configuring={configure.isPending}
         onToggle={(p) => configure.mutate({ enabled: room.config.enabled.includes(p) ? room.config.enabled.filter((m) => m !== p) : [...room.config.enabled, p] })}
         connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
         onNewTopic={() => reset.mutate()} resetting={reset.isPending}
