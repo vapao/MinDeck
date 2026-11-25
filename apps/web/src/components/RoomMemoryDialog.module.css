@@ -1,0 +1,13 @@
+.body { display: grid; gap: 18px; padding: 16px; max-height: 70dvh; overflow: auto; }
+.body h3 { margin: 0 0 6px; color: var(--text-strong); font-size: 13px; }
+.body p { margin: 0; color: var(--text-3); font-size: 13px; }
+.row { display: flex; align-items: center; gap: 4px; padding-block: 4px; font-size: 13px; }
+.row span { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.form { display: grid; gap: 8px; border-top: 1px solid var(--border); padding-top: 14px; }
+.actions { display: flex; justify-content: space-between; align-items: center; }
+.actions > button { margin-left: auto; }
+.scope { min-height: 32px; padding-inline: 10px; border: 1px solid transparent; border-radius: var(--radius-control); background: none; color: var(--text-3); cursor: pointer; }
+.scope[aria-pressed='true'] { border-color: var(--accent-border); background: var(--accent-bg); color: var(--accent); }
+@media (max-width: 600px) {
+  .row button, .actions button { min-width: 40px; min-height: 40px; }
+}

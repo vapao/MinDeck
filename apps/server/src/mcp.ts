@@ -12,7 +12,6 @@ import type { Store } from './store/db';
 import type { Services } from './services';
 import type { createScheduler } from './schedules';
 import type { MindeckMcp } from './providers/types';
-import type { Steward } from './steward';
 import { roomMcpTools } from './providers/room-tools';
 import type { Rooms } from './room';
 
@@ -36,24 +35,21 @@ const maxLogLines = 1000;
 const secretScript = resolve(import.meta.dirname, '../../../scripts/secret.mjs');
 const secretCommand = `node ${secretScript} get`;
 
-// 管家 v1 只看和说：除了自己的四个工具，只给只读工具和 add_todo
-const stewardTools = new Set(['work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'list_services', 'get_service_log', 'list_schedules', 'add_todo']);
-
 /** 名单只控制 Provider 审批。工具按角色注册，派生与定时任务写操作由 Hub 独立审批。 */
-const autoApprove = ['get_skill', 'search_room_history', 'room_dispatch', 'work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'send_message', 'interrupt', 'list_services', 'get_service_log', 'compact_after_turn', 'ask_user', 'submit_review_result', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
+const autoApprove = ['get_skill', 'search_room_history', 'room_dispatch', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'send_message', 'interrupt', 'list_services', 'get_service_log', 'compact_after_turn', 'ask_user', 'submit_review_result', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
 
 export function mindeckMcpFor(url: string, sessionId: string): MindeckMcp {
   return { url, headers: { [callerHeader]: sessionId }, timeoutSec: toolTimeoutSec, autoApprove };
 }
 
-export function registerMcpRoute(app: FastifyInstance, hub: Hub, store: Store, services: Services, scheduler: Scheduler, steward: Steward, rooms: Rooms) {
+export function registerMcpRoute(app: FastifyInstance, hub: Hub, store: Store, services: Services, scheduler: Scheduler, rooms: Rooms) {
   app.post('/mcp', async (req, reply) => {
     const callerId = req.headers[callerHeader];
     if (typeof callerId !== 'string' || !store.getSession(callerId)) return reply.code(403).send({ message: 'MinDeck MCP is only available to MinDeck sessions' });
     // 调用方断开（工具超时、轮被中断）时作废还在等的审批 / 等待
     const controller = new AbortController();
     reply.raw.on('close', () => controller.abort());
-    const server = createMcpServer(hub, store, services, scheduler, callerId, controller.signal, steward, rooms);
+    const server = createMcpServer(hub, store, services, scheduler, callerId, controller.signal, rooms);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.raw.on('close', () => void server.close());
     reply.hijack();
@@ -67,15 +63,12 @@ export function registerMcpRoute(app: FastifyInstance, hub: Hub, store: Store, s
 
 const json = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }] });
 
-export function createMcpServer(hub: Hub, store: Store, services: Services, scheduler: Scheduler, callerId: string, signal: AbortSignal, steward?: Steward, rooms?: Rooms): McpServer {
+export function createMcpServer(hub: Hub, store: Store, services: Services, scheduler: Scheduler, callerId: string, signal: AbortSignal, rooms?: Rooms): McpServer {
   const server = new McpServer({ name: 'mindeck', version: '0.0.0' });
   const caller = store.getSession(callerId);
-  const isSteward = !!caller?.steward;
-  // 管家会话只注册 stewardTools 里的工具；转型保留 registerTool 按 inputSchema 推导回调参数
   const roomTools = roomMcpTools(caller?.roomKind);
   const tool = ((name: string, ...rest: unknown[]) => {
     if (roomTools && !roomTools.includes(name)) return;
-    if (isSteward && !stewardTools.has(name)) return;
     return (server.registerTool as (...args: unknown[]) => unknown).call(server, name, ...rest);
   }) as typeof server.registerTool;
   const notSelf = (id: string) => {
@@ -291,7 +284,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       note: z.string().optional().describe('Context needed to pick it up again'),
       remindOn: z.string().optional().describe('YYYY-MM-DD, local date of the MinDeck host'),
     },
-  }, ({ title, note, remindOn }) => json({ id: hub.createTodo({ title, note, remindOn: remindOn ?? null, cwd: isSteward || caller?.roomKind === 'lead' ? null : store.getSession(callerId)!.cwd, sessionId: callerId }).id }));
+  }, ({ title, note, remindOn }) => json({ id: hub.createTodo({ title, note, remindOn: remindOn ?? null, cwd: caller?.roomKind === 'lead' ? null : store.getSession(callerId)!.cwd, sessionId: callerId }).id }));
 
   // 密钥值不经过 MCP：Agent 只拿到名字，用的时候在 shell 里由 secret.mjs 现取，值不进上下文
   // 浏览器脚本（如 ego-browser nodejs）不在 shell 里跑、cwd 不是项目，只能在脚本里起子进程取值并显式给 cwd
@@ -469,29 +462,18 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     return json({ ok: true });
   });
 
-  if (isSteward && steward) {
-    tool('work_snapshot', {
-      description: 'Current state of the user\'s work in MinDeck: recent sessions (status, project, unfinished-work summary), approvals and questions waiting for the user, unread reports, open todos, scheduled tasks, services, and uncommitted files per project. Times are local to the MinDeck host.',
-      inputSchema: {},
-    }, async () => json(await steward.snapshot()));
-
-    tool('publish_brief', {
-      description: 'Publish the brief to the top of the user\'s Steward page. Call once per brief request.',
-      inputSchema: { body: z.string().min(1).describe('Markdown') },
-    }, ({ body }) => json({ id: steward.publishBrief(callerId, body).id }));
-  }
-
-  if ((isSteward || caller?.roomKind === 'lead') && steward) {
+  if (caller?.roomKind === 'lead' && rooms) {
+    const memoryRoom = () => rooms.get(caller.roomId ?? globalRoomId);
     tool('remember', {
-      description: 'Save one lasting fact about the user to your long-term memory: a preference, rule, goal or standing request. One self-contained sentence. Not for the state of work.',
-      inputSchema: { text: z.string().min(1) },
-    }, ({ text }) => json({ id: steward.remember(text, !isSteward).id }));
+      description: 'Save one lasting fact about the user to your long-term memory: a preference, rule, goal or standing request. Project Rooms default to project memory. Use global for a fact that applies across projects. Global Room always saves global memory.',
+      inputSchema: { text: z.string().min(1), scope: z.enum(['project', 'global']).optional() },
+    }, ({ text, scope }) => json({ id: memoryRoom().remember(text, scope).id }));
 
     tool('forget', {
       description: 'Remove an item from your long-term memory that is wrong or outdated.',
       inputSchema: { id: z.string().describe('The id shown in brackets in your memory list') },
     }, ({ id }) => {
-      steward.forget(id, !isSteward);
+      memoryRoom().forget(id);
       return json({ ok: true });
     });
   }

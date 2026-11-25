@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { markdownPreview } from '../markdown-preview';
 import { baseMimeType, globalRoomId } from '@mindeck/shared';
-import type { AgentEvent, Attachment, EventType, PendingRequest, PendingRequestBody, PermissionMode, ProviderEvent, Report, Resolution, RoomEntry, RoomPayloads, RoomProvider, Schedule, ScheduleConfig, Secret, ServiceConfig, Session, SessionStatus, Settings, StewardBrief, StewardMemory, Todo, UnfinishedSession, Wakeup, Workspace } from '@mindeck/shared';
+import type { AgentEvent, Attachment, EventType, PendingRequest, PendingRequestBody, PermissionMode, ProviderEvent, Report, Resolution, RoomEntry, RoomPayloads, RoomProvider, Schedule, ScheduleConfig, Secret, ServiceConfig, Session, SessionStatus, Settings, RoomMemory, Todo, Wakeup, Workspace } from '@mindeck/shared';
 
 export type Store = ReturnType<typeof openStore>;
 /** pid 是服务进程组的组长；startedAt 是它在 ps 里的启动时间，用来识别 pid 是否已被别的进程复用 */
@@ -140,17 +140,13 @@ export function openStore(path: string) {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
-    -- 不跟会话一起删：简报是给用户看的记录，删掉某段管家对话不该连带丢掉
-    CREATE TABLE IF NOT EXISTS steward_briefs (
-      id         TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      body       TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
   `);
-  // 旧库没有就补上（SQLite 没有 ADD COLUMN IF NOT EXISTS）：model / effort 是切片 8 加的，permission_mode 是权限模式那次加的，archived_at 是切片 12 加的，parent_id 是派生会话隶属关系那次加的，spawn_granted_at 是派生授权持久化那次加的，schedule_id 是 Automations 运行记录那次加的，review_* 是没收尾判断那次加的（review_summary 是补会话概况那次），forked_* 是分叉来源那次加的，steward 是管家那次加的
+  // 老记忆没有项目归属，新增的 NULL 列将它们保留为全局记忆。
+  if (!db.prepare('PRAGMA table_info(steward_memories)').all().some((column) => column.name === 'room_id')) {
+    db.exec('ALTER TABLE steward_memories ADD COLUMN room_id TEXT');
+  }
   const sessionCols = new Set((db.prepare(`PRAGMA table_info(sessions)`).all() as { name: string }[]).map((c) => c.name));
-  for (const col of ['model', 'effort', 'permission_mode', 'archived_at', 'title', 'parent_id', 'spawn_granted_at', 'schedule_id', 'review_for', 'review_state', 'review_next', 'review_summary', 'forked_from_id', 'codex_instructions']) if (!sessionCols.has(col)) db.exec(`ALTER TABLE sessions ADD COLUMN ${col} TEXT`);
+  for (const col of ['model', 'effort', 'permission_mode', 'archived_at', 'title', 'parent_id', 'spawn_granted_at', 'schedule_id', 'forked_from_id', 'codex_instructions']) if (!sessionCols.has(col)) db.exec(`ALTER TABLE sessions ADD COLUMN ${col} TEXT`);
   if (!sessionCols.has('forked_at_seq')) db.exec('ALTER TABLE sessions ADD COLUMN forked_at_seq INTEGER');
   if (!sessionCols.has('room_kind')) db.exec("ALTER TABLE sessions ADD COLUMN room_kind TEXT CHECK (room_kind IN ('lead','advisor','scout','execute'))");
   if (!sessionCols.has('room_started_seq')) db.exec('ALTER TABLE sessions ADD COLUMN room_started_seq INTEGER');
@@ -251,8 +247,6 @@ export function openStore(path: string) {
   for (const [alias, model] of [['fable', 'claude-fable-5-1'], ['opus', 'claude-opus-5-5'], ['sonnet', 'claude-sonnet-5-5'], ['haiku', 'claude-haiku-4-5']]) {
     db.prepare(`UPDATE settings SET value = json_set(value, '$.claude.model', ?)
       WHERE key = 'defaults' AND json_extract(value, '$.claude.model') = ?`).run(model!, alias!);
-    db.prepare(`UPDATE settings SET value = json_set(value, '$.titles.model', ?)
-      WHERE key = 'defaults' AND json_extract(value, '$.titles.provider') = 'claude' AND json_extract(value, '$.titles.model') = ?`).run(model!, alias!);
   }
 
   // 移除旧模型选项后，默认设置和定时任务必须同步迁移，否则下一次创建会话会被模型校验拒绝。
@@ -260,26 +254,21 @@ export function openStore(path: string) {
   for (const [oldModel, model] of [['gpt-6-astra', 'gpt-6.2-astra'], ['gpt-6-sol', 'gpt-6.2-sol'], ['gpt-6.1-sol', 'gpt-6.2-sol']]) {
     db.prepare(`UPDATE settings SET value = json_set(value, '$.codex.model', ?)
       WHERE key = 'defaults' AND json_extract(value, '$.codex.model') = ?`).run(model!, oldModel!);
-    for (const section of ['titles', 'steward']) {
-      db.prepare(`UPDATE settings SET value = json_set(value, '$.${section}.model', ?)
-        WHERE key = 'defaults' AND json_extract(value, '$.${section}.provider') = 'codex'
-        AND json_extract(value, '$.${section}.model') = ?`).run(model!, oldModel!);
-    }
     db.prepare(`UPDATE schedules SET config = json_set(config, '$.model', ?)
       WHERE json_extract(config, '$.provider') = 'codex' AND json_extract(config, '$.model') = ?`).run(model!, oldModel!);
   }
 
   const insertSession = db.prepare(
-    `INSERT INTO sessions (id, provider, cwd, provider_session_id, status, model, effort, permission_mode, parent_id, schedule_id, steward, codex_instructions, room_kind, room_id, room_started_seq, spawn_granted_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO sessions (id, provider, cwd, provider_session_id, status, model, effort, permission_mode, parent_id, schedule_id, codex_instructions, room_kind, room_id, room_started_seq, spawn_granted_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
-  // AI 标题独立保存；旧会话和生成失败时仍展示原来的首条消息。
+  // 已保存的标题优先，缺省时在读取时取首条用户消息。
   const sessionColumns = `sessions.*, (
     SELECT json_extract(payload, '$.text') FROM events
     WHERE events.session_id = sessions.id AND type = 'message.user' ORDER BY seq LIMIT 1
   ) AS fallback_title`;
-  const selectSession = db.prepare(`SELECT ${sessionColumns} FROM sessions WHERE id = ?`);
-  const selectSessions = db.prepare(`SELECT ${sessionColumns} FROM sessions ORDER BY updated_at DESC`);
+  const selectSession = db.prepare(`SELECT ${sessionColumns} FROM sessions WHERE id = ? AND steward IS NOT 1`);
+  const selectSessions = db.prepare(`SELECT ${sessionColumns} FROM sessions WHERE steward IS NOT 1 ORDER BY updated_at DESC`);
   const updateStatus = db.prepare(`UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?`);
   // 归档不动 updated_at：它不是会话活动，取消归档后仍按原来的活动时间排
   const updateArchivedAt = db.prepare(`UPDATE sessions SET archived_at = ? WHERE id = ?`);
@@ -359,7 +348,6 @@ export function openStore(path: string) {
     roomId: r.room_id as string | null,
     roomKind: r.room_kind as Session['roomKind'],
     roomStartedSeq: r.room_started_seq as number | null,
-    steward: r.steward === 1,
     forkedFrom: r.forked_from_id ? { id: r.forked_from_id as string, seq: Number(r.forked_at_seq) } : null,
     spawnGranted: r.spawn_granted_at != null,
     createdAt: r.created_at as string,
@@ -392,8 +380,6 @@ export function openStore(path: string) {
     createdAt: r.created_at as string,
     doneAt: (r.done_at as string | null) ?? null,
   });
-  // 判断结果只对 review_for 那次活动有效；会话再有活动 updated_at 就变了，结果自动失效
-  const currentReview = `review_for = updated_at`;
   const rowToAttachment = (r: Record<string, unknown>): Attachment => ({
     id: r.id as string,
     sessionId: r.session_id as string,
@@ -438,7 +424,7 @@ export function openStore(path: string) {
     insertSession.run(
       session.id, session.provider, session.cwd, session.providerSessionId,
       session.status, session.model, session.effort, session.permissionMode,
-      session.parentId, session.scheduleId ?? null, session.steward ? 1 : null, codexInstructions,
+      session.parentId, session.scheduleId ?? null, codexInstructions,
       session.roomKind ?? null, session.roomId ?? (session.roomKind ? globalRoomId : null), session.roomStartedSeq ?? null, session.roomKind === 'lead' ? session.createdAt : null, session.createdAt, session.updatedAt,
     );
   }
@@ -602,9 +588,6 @@ export function openStore(path: string) {
         AND type IN ('message.user', 'message.completed', 'turn.completed', 'turn.failed', 'error') ORDER BY seq DESC`);
       for (const row of rows.iterate(sessionId, upToSeq)) yield rowToEvent(row);
     },
-    hasUserText(id: string): boolean {
-      return db.prepare(`SELECT json_extract(payload, '$.text') AS text FROM events WHERE session_id = ? AND type = 'message.user'`).all(id).some((row) => (row.text as string).trim().length > 0);
-    },
     setSessionTitle(id: string, title: string) {
       // 元数据更新不改变最近活动时间；删除后的迟到结果不会重建会话。
       db.prepare('UPDATE sessions SET title = ? WHERE id = ? AND title IS NULL').run(title, id);
@@ -695,40 +678,6 @@ export function openStore(path: string) {
     getReport(id: string): Report | undefined {
       const row = db.prepare(`SELECT * FROM reports WHERE id = ?`).get(id);
       return row && rowToReport(row);
-    },
-    /**
-     * 下一个该判断是否收尾的会话：空闲满 cutoff、没归档、不是定时任务运行或子会话（父会话已删的算顶层）、
-     * 有过 Agent 回复、当前这次活动还没判断过（或判为没收尾但还没有会话概况，即概况上线前判断的）。新近空闲的优先
-     */
-    nextSessionToReview(cutoff: string): { id: string; updatedAt: string } | undefined {
-      const row = db.prepare(`SELECT id, updated_at FROM sessions s WHERE status IN ('idle', 'error') AND archived_at IS NULL AND schedule_id IS NULL AND steward IS NULL AND room_kind IS NULL
-        AND (parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = s.parent_id))
-        AND updated_at <= ? AND (review_for IS NULL OR NOT ${currentReview} OR (review_state = 'open' AND review_summary IS NULL))
-        AND EXISTS (SELECT 1 FROM events WHERE session_id = s.id AND type = 'message.completed')
-        ORDER BY updated_at DESC LIMIT 1`).get(cutoff);
-      return row && { id: row.id as string, updatedAt: row.updated_at as string };
-    },
-    /** 最近 limit 条用户消息与 Agent 回复，旧的在前 */
-    recentMessages(sessionId: string, limit: number): { role: 'user' | 'agent'; text: string }[] {
-      return db.prepare(`SELECT type, json_extract(payload, '$.text') AS text FROM events WHERE session_id = ? AND type IN ('message.user', 'message.completed') ORDER BY seq DESC LIMIT ?`)
-        .all(sessionId, limit).reverse().map((r) => ({ role: r.type === 'message.user' ? 'user' as const : 'agent' as const, text: (r.text as string | null) ?? '' }));
-    },
-    /** state 为 null 表示判断失败：这次活动不再重试 */
-    setReview(sessionId: string, reviewedFor: string, state: 'done' | 'open' | null, summary: string, next: string) {
-      db.prepare(`UPDATE sessions SET review_for = ?, review_state = ?, review_summary = ?, review_next = ? WHERE id = ?`).run(reviewedFor, state, summary, next, sessionId);
-    },
-    /** 返回 false 表示它已不在 Inbox 里（有了新活动或已处理） */
-    dismissReview(sessionId: string): boolean {
-      return db.prepare(`UPDATE sessions SET review_state = 'dismissed' WHERE id = ? AND review_state = 'open' AND ${currentReview}`).run(sessionId).changes === 1;
-    },
-    unfinishedSessions(): UnfinishedSession[] {
-      return db.prepare(`SELECT id, review_summary, review_next, updated_at FROM sessions WHERE room_kind IS NULL AND review_state = 'open' AND ${currentReview} AND archived_at IS NULL ORDER BY updated_at DESC`).all()
-        .map((r) => ({ sessionId: r.id as string, summary: (r.review_summary as string | null) ?? '', next: r.review_next as string, idleSince: r.updated_at as string }));
-    },
-    /** 判为已收尾、之后再没活动、空闲早于 cutoff 的会话移到 Inactive */
-    archiveFinished(cutoff: string) {
-      db.prepare(`UPDATE sessions SET archived_at = ? WHERE archived_at IS NULL AND status IN ('idle', 'error') AND review_state = 'done' AND ${currentReview} AND updated_at <= ?`)
-        .run(new Date().toISOString(), cutoff);
     },
     createTodo(t: Todo) {
       db.prepare(`INSERT INTO todos (id, title, note, cwd, session_id, remind_on, created_at, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(t.id, t.title, t.note, t.cwd, t.sessionId, t.remindOn, t.createdAt, t.doneAt);
@@ -835,25 +784,22 @@ export function openStore(path: string) {
     deleteSchedule(id: string): boolean {
       return db.prepare(`DELETE FROM schedules WHERE id = ?`).run(id).changes === 1;
     },
-    listStewardMemories(): StewardMemory[] {
-      return db.prepare(`SELECT * FROM steward_memories ORDER BY created_at`).all().map((r) => ({ id: r.id as string, text: r.text as string, createdAt: r.created_at as string, updatedAt: r.updated_at as string }));
+    listMemories(projectId: string | null): RoomMemory[] {
+      return db.prepare('SELECT * FROM steward_memories WHERE room_id IS NULL OR room_id = ? ORDER BY created_at, id').all(projectId)
+        .map((r) => ({ id: r.id as string, scope: r.room_id === null ? 'global' : 'project', text: r.text as string, createdAt: r.created_at as string, updatedAt: r.updated_at as string }));
     },
-    createStewardMemory(m: StewardMemory) {
-      db.prepare(`INSERT INTO steward_memories (id, text, created_at, updated_at) VALUES (?, ?, ?, ?)`).run(m.id, m.text, m.createdAt, m.updatedAt);
+    createMemory(projectId: string | null, text: string): RoomMemory {
+      const now = new Date().toISOString();
+      const id = randomUUID();
+      db.prepare('INSERT INTO steward_memories (id, room_id, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(id, projectId, text, now, now);
+      return { id, scope: projectId === null ? 'global' : 'project', text, createdAt: now, updatedAt: now };
     },
-    updateStewardMemory(id: string, text: string): boolean {
-      return db.prepare(`UPDATE steward_memories SET text = ?, updated_at = ? WHERE id = ?`).run(text, new Date().toISOString(), id).changes === 1;
+    updateMemory(projectId: string | null, id: string, text: string) {
+      return db.prepare('UPDATE steward_memories SET text = ?, updated_at = ? WHERE id = ? AND (room_id IS NULL OR room_id = ?)').run(text, new Date().toISOString(), id, projectId).changes === 1;
     },
-    deleteStewardMemory(id: string): boolean {
-      return db.prepare(`DELETE FROM steward_memories WHERE id = ?`).run(id).changes === 1;
+    deleteMemory(projectId: string | null, id: string) {
+      return db.prepare('DELETE FROM steward_memories WHERE id = ? AND (room_id IS NULL OR room_id = ?)').run(id, projectId).changes === 1;
     },
-    createStewardBrief(b: StewardBrief) {
-      db.prepare(`INSERT INTO steward_briefs (id, session_id, body, created_at) VALUES (?, ?, ?, ?)`).run(b.id, b.sessionId, b.body, b.createdAt);
-    },
-    listStewardBriefs(limit: number): StewardBrief[] {
-      return db.prepare(`SELECT * FROM steward_briefs ORDER BY created_at DESC LIMIT ?`).all(limit).map((r) => ({ id: r.id as string, sessionId: r.session_id as string, body: r.body as string, createdAt: r.created_at as string }));
-    },
-    /** 零散的小状态（如最近一次自动简报），一个 key 一行 JSON */
     getState<T>(key: string): T | null {
       const row = selectSetting.get(key);
       return row ? (JSON.parse(row.value as string) as T) : null;

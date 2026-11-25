@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight, FileDiff, Search, Terminal } from 'lucide-react'
 import type { RoomEntry, Session } from '@mindeck/shared'
-import { formatTime } from '../format'
 import { api } from '../api'
 import { navigate } from '../router'
 import { useDiscardChange } from './ChangesPanel'
@@ -14,19 +13,18 @@ import { formatElapsed } from './useElapsed'
 import { roomBusy } from '../session/useRoomStream'
 import styles from '../pages/RoomPage.module.css'
 
-type Props = { draftKey: string; start?: RoomEntry<'task.started'>; end?: RoomEntry<'task.completed'>; worker?: Session; pending: boolean; sidebar?: boolean; sessionAvailable?: boolean }
+type Props = { draftKey: string; start?: RoomEntry<'task.started'>; end?: RoomEntry<'task.completed'>; worker?: Session; pending: boolean }
 
-export function RoomTaskCard({ draftKey, start, end, worker, pending, sidebar = false, sessionAvailable = true }: Props) {
+export function RoomTaskCard({ draftKey, start, end, worker, pending }: Props) {
   const entry = start ?? end!
   const id = entry.sessionId!
   const scout = entry.payload.mode === 'scout'
   const [open, setOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const target = { sessionId: id }
-  const changesEnabled = !scout && sessionAvailable && (!sidebar || open)
-  const changes = useQuery({ enabled: changesEnabled, queryKey: ['changes', target], queryFn: () => api.listChanges(target), refetchInterval: roomBusy(worker) ? 10_000 : false })
+  const changes = useQuery({ enabled: !scout, queryKey: ['changes', target], queryFn: () => api.listChanges(target), refetchInterval: roomBusy(worker) ? 10_000 : false })
   const { refetch } = changes
-  useEffect(() => { if (end && !sidebar && changesEnabled) void refetch() }, [end, sidebar, changesEnabled, refetch])
+  useEffect(() => { if (end && !scout) void refetch() }, [end, scout, refetch])
   const files = changes.data?.files ?? []
   const discard = useDiscardChange(target, files, roomBusy(worker))
   const status = end?.payload.outcome ?? (pending || worker?.status === 'waiting_user' ? 'waiting' : 'running')
@@ -56,13 +54,12 @@ export function RoomTaskCard({ draftKey, start, end, worker, pending, sidebar = 
       {expanded && detailGoal && <p>{detailGoal}</p>}
       {expanded && summary && <AssistantMessage sessionId={id} draftKey={draftKey} text={summary} streaming={false} />}
     </div>
-    {sidebar && <time className={styles.taskTime} dateTime={(end ?? entry).createdAt} title={(end ?? entry).createdAt}>{formatTime((end ?? entry).createdAt)}</time>}
     <div className={styles.actions}>
       {(summary || detailGoal) && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {summary ? (expanded ? 'Hide report' : 'Report') : (expanded ? 'Hide details' : 'Details')}
       </button>}
-      {!scout && (sidebar || files.length > 0) && <button disabled={!sessionAvailable} onClick={() => setOpen(true)}><FileDiff size={14} />Changes{!sidebar && ` (${files.length})`}</button>}
-      <button disabled={!sessionAvailable} title={sessionAvailable ? undefined : 'Session deleted'} onClick={() => navigate('/s/' + id)}>Open session <ArrowUpRight size={14} /></button>
+      {!scout && files.length > 0 && <button onClick={() => setOpen(true)}><FileDiff size={14} />Changes ({files.length})</button>}
+      <button onClick={() => navigate('/s/' + id)}>Open session <ArrowUpRight size={14} /></button>
     </div>
     {open && <ContentDialog title={`Changes · ${entry.payload.alias}`} onClose={() => setOpen(false)}>
       <div className={styles.changedFiles}>

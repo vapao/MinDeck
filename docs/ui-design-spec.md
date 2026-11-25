@@ -113,26 +113,30 @@ Files 工具栏提供 `FilePlus` / `FolderPlus` 图标，在项目根新建文�
 
 三栏：侧栏 280（`--panel`，右边线）· 主区（顶栏 60 + 消息流 + 输入区）。消息流居中 880 列（与输入框同宽），上内边距 28。输入区：附件芯片行 + 提示文字，下方输入框（`--surface`、`--border-2`、12px 圆角），右侧附件按钮与发送按钮各 36px。有一轮在运行时提示"当前有一轮在运行，发送将作为追加指令排队"，顶栏显示"中断"按钮（danger 描边）。
 
-左侧栏优先展示 Room。品牌行下方依次为 Steward、Inbox、Todos、Sessions、Automations 和 `ROOMS` 分组。Global 固定第一，项目按最近活动时间倒序，空项目在末尾按创建顺序排列。Global 与项目名称左对齐。Inbox 用琥珀角标显示待处理数，Todos 用等宽文字显示未完成数，Automations 显示下次运行时间（当天显示时刻，其他日期显示日期）。当前项使用 `--selected` 和 1px 内描边。Sessions 为单行入口，在 `/sessions` 与 `/s/:id` 高亮。导航可独立滚动，额度区和 Projects / Settings 固定在底部。
+左侧栏优先展示 Room。品牌行下方依次为 Inbox、Todos、Sessions、Automations 和 `ROOMS` 分组。Global 固定第一，项目按最近活动时间倒序，空项目在末尾按创建顺序排列。Global 与项目名称左对齐。Inbox 用琥珀角标显示待处理数，Todos 用等宽文字显示未完成数，Automations 显示下次运行时间（当天显示时刻，其他日期显示日期）。当前项使用 `--selected` 和 1px 内描边。Sessions 为单行入口，在 `/sessions` 与 `/s/:id` 高亮。导航可独立滚动，额度区和 Projects / Settings 固定在底部。
+
+Room 顶栏的书本按钮打开 Room memory 弹窗。项目 Room 依次显示 Project 与 Global 两组，新建默认选中 Project。Global Room 仅显示 Global。手机沿用同一顶栏入口和单列弹窗。
 
 Room 项常驻两行，桌面行高 44px，移动抽屉 48px。13px 名称和 11px 摘要间隔 3px，均单行省略，悬停可看全名。首行右侧只显示优先级最高的一项：琥珀待处理数、蓝色运行点、绿色未读点或弱化相对时间（无记录留空）。次行优先显示琥珀审批／提问，其次是派工模式与标题（额外任务显示 `+N`）、Lead 回复中、本机文字或附件草稿、当前话题最近动态，最后显示 `No activity yet` 或 `New topic`。未读按浏览器记录非用户进展，首次加载以现状为已读，前台查看即清除。
 
 桌面与手机共用 `/sessions` 二级页管理普通会话。桌面顶栏右侧提供 New session，列表列宽最多 760px、居中。Active / Inactive 分段页签使用 `--surface-2` 底，选中项用 `--surface` 和 1px 边。按工作区分组的会话列表（两个页签同一结构；分组按组内最近活动排；组头：折叠箭头 + 名称（11px 600、保留原始大小写便于识别、`--text-2`，不用 `--text-4`）+ 等宽计数，点击折叠，组间距 20，组内会话项左缩进 18 表示从属；折叠后仍露出 running / waiting_user / 未读完成 / 有草稿的项；项：标题 +`Draft` 标记（当前浏览器保存的非空白输入；清空或发送后消失，琥珀色描边芯片、600 字重）+ 时间 / Provider 名（等宽、`--text-4`、无底色，不与组头抢权重）+ 状态文字（Running 蓝 / Waiting for you 琥珀 / Error 红 / Done 绿 = 跑完后还没看过，按浏览器记在 localStorage，看过即消失；idle 已读不显示），hover 右上角出行操作：Active 是"移到 Inactive / 永久删除"，Inactive 是"移回 / 永久删除"；手机仅在 Inactive 页签常显行操作）。
 
-首页 `/` 是 Inbox：顶栏标题 + 右侧筛选芯片（All / Blocking / Decide / Reports / Follow-up / Done，选中项琥珀描边与底，数字等宽）；主区左列表 380px、右详情（内容列最大 760、居中）。列表按 Blocking → Decide → Reports → Reminders（到期待办）→ Unfinished work（没收尾的会话）分段（All / Follow-up 时显示段标题），行：26px 图标块（审批 / 提问 / 提醒琥珀，汇报 / 没收尾灰）+ 类型 · 来源会话标题 + 等宽相对时间，下一行标题（未处理前加 6px 琥珀圆点），再一行摘要。详情：来源会话标题 + Provider 芯片 + Open session，下接标题、Markdown 正文与原审批卡 / 提问卡（Decide 的提问卡不重复显示问题）；处理后自动选中下一条。没收尾的详情：会话标题作标题，琥珀描边框里是「Left off at」+ 下一步，下接项目与空闲起始时间、操作（Continue 主按钮 / Later… / Done, delete session / Dismiss）。到期待办的详情：标题、备注纯文本、项目与提醒日期、操作（Done 主按钮 / Tomorrow / Next week / Edit…）。
+首页 `/` 是 Inbox：顶栏标题 + 右侧筛选芯片（All / Blocking / Decide / Reports / Reminders / Done，选中项琥珀描边与底，数字等宽）；主区左列表 380px、右详情（内容列最大 760、居中）。列表按 Blocking → Decide → Reports → Reminders（到期待办）分段（All 时显示段标题），行：26px 图标块（审批 / 提问 / 提醒琥珀，汇报灰）+ 类型 · 来源会话标题 + 等宽相对时间，下一行标题（未处理前加 6px 琥珀圆点），再一行摘要。详情：来源会话标题 + Provider 芯片 + Open session，下接标题、Markdown 正文与原审批卡 / 提问卡（Decide 的提问卡不重复显示问题）；处理后自动选中下一条。到期待办的详情：标题、备注纯文本、项目与提醒日期、操作（Done 主按钮 / Tomorrow / Next week / Edit…）。
 
-Todos（`/todos`）：版式同 Automations，内容列最大 760；顶栏标题 + Open / Done 芯片 + New todo。列表上方一个输入框（回车即加）。行：18px 圆形勾选框（完成后绿底白勾、标题划线变灰）+ 标题（14px 500）/ 备注首行（12px `--text-3`）/ 项目小标签 + 等宽提醒日期（到期琥珀）；桌面行尾是关联会话按钮。点行打开编辑弹窗（标题、备注、项目、提醒日期 + Tomorrow / In 3 days / Next week 快捷芯片）。会话页顶栏的 Create todo 打开同一弹窗，内容由模型起草。
+Todos（`/todos`）：版式同 Automations，内容列最大 760；顶栏标题 + Open / Done 芯片 + New todo。列表上方一个输入框（回车即加）。行：18px 圆形勾选框（完成后绿底白勾、标题划线变灰）+ 标题（14px 500）/ 备注首行（12px `--text-3`）/ 项目小标签 + 等宽提醒日期（到期琥珀）；桌面行尾是关联会话按钮。点行打开编辑弹窗（标题、备注、项目、提醒日期 + Tomorrow / In 3 days / Next week 快捷芯片）。
 
 Automations（`/schedules`）：顶栏标题 + New task（描边按钮）；内容列最大 960 居中。Scheduled tasks 段：每个任务一张 `--surface` 卡片——名称（14px 600）+ On/Off 小胶囊（On 用 `--ok-bg` / `--ok`）+ 右侧图标按钮（Run now / 开关 / 编辑 / 删除）；两行 12px `--text-3` 元信息（项目、等宽 Provider · 模型、周期、权限模式；等宽 Next / Last）；错误另起一行；底部分隔线下是 Recent runs 芯片（等宽 11px、`--surface-3` 底、6px 状态点）。Upcoming wake-ups 段：每行等宽琥珀时间 + note + 会话标题 + 取消。停用的任务名称与元信息 0.55 透明度。选中项底 `--surface-3`。
 
-Room 桌面右栏沿用会话侧栏的拖拽把手，默认 380px，范围 280–720px。Room 单独记住宽度和显隐。项目 Room 的页签为 Changes、Files、Services、Tasks，Services 用运行点，Tasks 显示未结算任务数。Global 仅显示 Tasks。宽度低于 1024px 时隐藏右栏及顶栏开关。
+Room 桌面右栏沿用会话侧栏的拖拽把手，默认 380px，范围 280–720px。Room 单独记住宽度和显隐。项目 Room 的页签为 Changes、Files、Services，Services 用运行点。Global Room 以及宽度低于 1024px 的项目 Room 均隐藏右栏及开关。
+
+Room 顶栏下方、消息滚动区上方固定显示当前 Room 的未结算任务。行与消息列同宽，依次为 6px 蓝色运行点（等待用户时为琥珀色）、等宽模式标签、单行省略标题和右对齐的等宽耗时。整行可点，桌面最小行高 28px，手机 44px。全部任务结算后整条移除，不留间距。
 
 ### 移动（< 1024，按 390 设计）
 
 - 抽屉品牌栏和页面顶栏统一高 60px（另加安全区），顶层页标题 16px。列表首次请求尚未完成时显示 `Loading sessions…`，后台刷新不替换已有列表；加载组件与详情共用。首次进入详情、尚无消息且连接未就绪时，显示旋转图标和 `Loading conversation…`，减少动态效果偏好下不旋转。
 - 输入框状态栏使用模型显示名（如 `Opus-5`、`GPT-6 Astra`）和首字母大写的思考等级，保留原始模型 ID 用于 Provider 请求；手机已有会话隐藏独立的 Provider 名称，空会话保留 Agent / 模型切换入口。手机底部操作栏依次为上传、快捷指令、可收缩的模型信息、新开会话、发送 / 中断：上传和快捷指令按钮为 32×32px，图标保持 16px，上传图标左边缘与输入文字对齐；上传图标到快捷指令图标、快捷指令图标到模型文字的视觉间距均为 16px（含空会话切换入口）；右侧图标按钮保留 40px 点击区域，按钮间不额外留间距；中间文字过长时截尾，切换箭头保持可见，右侧按钮始终留在输入框内。上传、排队等状态提示独占下一行并允许换行。
 - 顶层页左上角的菜单图标和当前页标题共用一个至少 44px 高的按钮，点击打开左侧抽屉。Inbox 或 Room 有待处理事项时，菜单图标右上角显示琥珀圆点。Room 的活跃状态文字与右侧 Lead 选择器独立于此按钮。
-- 手机顶栏沿用无底部分隔线的样式。抽屉顶部显示与桌面共用的品牌 logo（28px）、MinDeck 和关闭按钮。主导航依次为 Steward、Inbox、Todos、Sessions、Automations 和 `ROOMS` 分组，高亮当前页。抽屉共用桌面的双行内容、状态优先级与排序；Steward 提示新简报；Inbox 显示待处理数；Todos 显示未完成数；Automations 显示下次运行时间。底部固定全局额度条，其下为 Projects 和 Settings。
+- 手机顶栏沿用无底部分隔线的样式。抽屉顶部显示与桌面共用的品牌 logo（28px）、MinDeck 和关闭按钮。主导航依次为 Inbox、Todos、Sessions、Automations 和 `ROOMS` 分组，高亮当前页。抽屉共用桌面的双行内容、状态优先级与排序；Inbox 显示待处理数；Todos 显示未完成数；Automations 显示下次运行时间。底部固定全局额度条，其下为 Projects 和 Settings。
 - 切换顶层页替换当前历史记录。关闭按钮、遮罩、Escape 和路由切换均会收起抽屉。Session 详情、Inbox 详情、Projects、Settings 保留返回入口，回到最近的顶层页。底部输入区、列表和抽屉底部为系统安全区留白。
 - Inbox 顶栏右侧保留新建会话，下面是横向滚动的筛选芯片和事项列表（每项最小高 64px）。详情页顶栏含返回、类型和 Open session，正文同桌面。
 - Sessions 顶栏右侧是新建会话快捷按钮（图标 24px、触控区 44px），下方分组会话列表独立滚动。详情返回箭头 32px，向左偏移 7px 抵消 SVG 内部留白；删除图标 22px，触控区 44px，会话标题 16px。
@@ -172,10 +176,6 @@ Room 桌面右栏沿用会话侧栏的拖拽把手，默认 380px，范围 280�
 - 桌面 Composer 底部在 Start fresh 左侧紧邻放置 SquareTerminal 图标（符号自带外框），tooltip / aria-label 为 Open in iTerm2；手机不显示。点击使用当前会话 cwd 打开 SSH 终端，未配置主机时使用统一提示弹窗。Settings 的 iTerm2 on this Mac 同样失焦或回车自动保存 SSH host 到当前浏览器，不应用 Finder 路径映射。
 - 终端图标左侧放置 FolderOpen 图标，aria-label 为 Open in Finder；同样仅桌面显示。点击将当前会话 cwd 按 Finder 映射交给辅助应用直接打开目录；无匹配映射时用统一弹窗提示配置 Settings → Finder on this Mac。
 
-## AI 会话标题（2026-09-22）
-
-设置页在 Features 下提供 `AI session titles`，沿用现有 section / 两列字段布局，提供 `Automatic titles`（Off / On）、`Provider`、`Model`。切换标题 Provider 时模型重置为该 Provider 的首个选项；初始为关闭、Claude / Haiku。修改后自动保存。说明首条文字会额外发送到所选 Provider、消耗额度，标题最多 15 字符、只生成一次、失败保留原文预览。会话详情和 Sessions 列表沿用原有标题位置，不增加加载状态。
-
 ## Codex 模型与思考等级（2026-09-23）
 
 - 设置页与新建会话页按所选模型展示 Reasoning effort：GPT-6 Astra / Sol 为 Low、Medium、High、Xhigh（`xhigh`）、Max、Ultra；GPT-6 Luna 无 Ultra。模型为 Default 时只提供这些模型共有的等级。
@@ -213,6 +213,6 @@ Finder / Terminal 的常规打开与测试直接唤起助手，不弹出打开�
 
 ## 设置页改版：分类页签与自动保存
 
-- 设置页固定顶栏下方增加 4 个横向分类页签：`Providers`（Claude / Codex / DeepSeek / Gemini）、`Features`（AI session titles / Steward）、`This Mac`（Finder & Terminal / Finder on this Mac / iTerm2 on this Mac）、`Secrets`；沿用 Inbox / Todos 同款芯片样式，手机端单行横向滚动。通过 `/settings#desktop-helper` 跳转时自动切至 `This Mac` 并定位安装区。
-- 移除页底全局 `Save changes` 按钮：下拉项选中即保存；`Permissions` 切至 `Bypass approval` 时立即弹危险确认框，确认后保存、取消则保持原值；文本与时间输入在失焦、回车或停止输入防抖后校验保存；`DeepSeek API Key` 保留行内 `Save` 与确认后立即生效的 `Clear`。
+- 设置页固定顶栏下方增加 5 个横向分类页签：`Providers`（Claude / Codex / DeepSeek / Gemini）、`Features`（Reviewer / Room）、`Skills`、`This Mac`（Finder & Terminal / Finder on this Mac / iTerm2 on this Mac）、`Secrets`；沿用 Inbox / Todos 同款芯片样式，手机端单行横向滚动。通过 `/settings#desktop-helper` 跳转时自动切至 `This Mac` 并定位安装区。
+- 移除页底全局 `Save changes` 按钮：下拉项选中即保存；`Permissions` 切至 `Bypass approval` 时立即弹危险确认框，确认后保存、取消则保持原值；文本输入在失焦、回车或停止输入防抖后校验保存；`DeepSeek API Key` 保留行内 `Save` 与确认后立即生效的 `Clear`。
 - 顶栏右侧显示轻量保存状态（`Saving…` / 带绿勾的 `Saved`，2 秒后淡出）；各分组校验或请求错误直接在对应字段 / 分组原地显示，互不阻塞其它分组保存。

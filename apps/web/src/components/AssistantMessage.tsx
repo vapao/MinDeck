@@ -132,7 +132,7 @@ export function AssistantMessage({ text, streaming, sessionId, draftKey = sessio
             return <button type="button" className={styles.followup} title={prompt} onClick={() => fillComposer(draftKey, prompt)}>{children}<ArrowRight size={13} /></button>
           },
           a: ({ href, children }) => {
-            // [标题](session:ID)：管家和编排会话引用别的会话，点了进会话页
+            // [标题](session:ID)：编排会话引用别的会话，点了进会话页
             const session = href?.match(/^session:([\w-]+)$/)?.[1]
             if (session) return <a href={`/s/${session}`} onClick={(e) => { e.preventDefault(); navigate(`/s/${session}`) }}>{children}</a>
             const file = fileReference(href ?? '')

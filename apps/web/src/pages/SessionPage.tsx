@@ -1,8 +1,7 @@
 import { useChatViewport } from '../session/useChatViewport'
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type UIEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ListTree, MessagesSquare, ChevronLeft, CornerLeftUp, GitBranch, ListPlus, Network, Trash2 } from 'lucide-react'
-import { openTodo } from '../components/TodoDialog'
+import { ListTree, MessagesSquare, ChevronLeft, CornerLeftUp, GitBranch, Network, Trash2 } from 'lucide-react'
 import { Loading } from '../components/Loading'
 import { skillToken, type PendingRequest, type ProviderId, type Resolution, type SendMessageBody, type Session } from '@mindeck/shared'
 import { api } from '../api'
@@ -393,9 +392,6 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
         )}
         <button type="button" className={styles.iconButton} data-active={info?.spawnGranted || undefined} onClick={onToggleSpawnGrant} disabled={!info || spawnGrant.isPending} aria-label="Auto-approve new sessions" aria-pressed={!!info?.spawnGranted} title={info?.spawnGranted ? 'New sessions started by this agent are auto-approved. Click to require approval again' : 'Auto-approve new sessions started by this agent'}>
           <Network size={16} />
-        </button>
-        <button type="button" className={styles.iconButton} onClick={() => openTodo({ draftFrom: sessionId, cwd: session?.cwd ?? null, sessionId })} disabled={!session} aria-label="Create todo" title="Create a todo from this conversation">
-          <ListPlus size={16} />
         </button>
         <button type="button" className={styles.iconButton} data-danger onClick={onDelete} disabled={!session || remove.isPending} aria-label="Delete session" title="Delete the session and all its history">
           <Trash2 size={16} />

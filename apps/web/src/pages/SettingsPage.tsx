@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronLeft, Eye, EyeOff } from 'lucide-react'
-import { availableProviders, isAcpProvider, providerIds, getEffortOptions, modelOptions, permissionModeOptions, type ProviderId, type Settings, type UpdateSettingsBody } from '@mindeck/shared'
+import { availableProviders, providerIds, getEffortOptions, modelOptions, permissionModeOptions, type ProviderId, type Settings, type UpdateSettingsBody } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
 import { backToTab } from '../router'
@@ -16,7 +16,7 @@ import layout from './SettingsPage.module.css'
 // 应用级默认值：新建会话时用；已有会话不受影响。是否生效看会话头部的模型标签。
 
 type SettingsTab = 'providers' | 'features' | 'mac' | 'secrets' | 'skills'
-type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'reviewer' | 'titles' | 'steward' | 'room'
+type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'reviewer' | 'room'
 
 const tabs: readonly { id: SettingsTab; label: string }[] = [
   { id: 'providers', label: 'Providers' },
@@ -51,14 +51,11 @@ export function SettingsPage() {
   const [savedNotice, setSavedNotice] = useState(false)
   const savedTimerRef = useRef<number | null>(null)
 
-  // 文本 / 时间输入独立维护草稿，避免输入时被服务端 trim 覆盖或某项非法阻塞其它分组保存
+  // 文本输入独立维护草稿，避免输入时被服务端 trim 覆盖或某项非法阻塞其它分组保存
   const [codexInstructions, setCodexInstructions] = useState('')
   const codexValueRef = useRef('')
   const codexTimerRef = useRef<number | null>(null)
   const [deepseekBaseUrl, setDeepseekBaseUrl] = useState('')
-  const [briefTime, setBriefTime] = useState('')
-  const briefValueRef = useRef('')
-  const briefTimerRef = useRef<number | null>(null)
 
   // DeepSeek API Key 采用行内 Save / Clear，不随 blur 误存
   const [apiKey, setApiKey] = useState<string | undefined>()
@@ -96,8 +93,6 @@ export function SettingsPage() {
       setCodexInstructions(saved.data.codex.customInstructions)
       codexValueRef.current = saved.data.codex.customInstructions
       setDeepseekBaseUrl(saved.data.deepseek.baseUrl)
-      setBriefTime(saved.data.steward.briefTime)
-      briefValueRef.current = saved.data.steward.briefTime
       return
     }
     if (!focusedRef.current.has('codexInstructions')) {
@@ -107,11 +102,7 @@ export function SettingsPage() {
     if (!focusedRef.current.has('deepseekBaseUrl') && !sectionErrors.deepseekBaseUrl) {
       setDeepseekBaseUrl(saved.data.deepseek.baseUrl)
     }
-    if (!focusedRef.current.has('briefTime') && !sectionErrors.steward) {
-      setBriefTime(saved.data.steward.briefTime)
-      briefValueRef.current = saved.data.steward.briefTime
-    }
-  }, [saved.data, sectionErrors.deepseekBaseUrl, sectionErrors.steward])
+  }, [saved.data, sectionErrors.deepseekBaseUrl])
 
   useEffect(() => {
     const onLocation = () => {
@@ -219,28 +210,6 @@ export function SettingsPage() {
     )
   }
 
-  const saveBriefTime = (raw: string) => {
-    if (briefTimerRef.current !== null) {
-      window.clearTimeout(briefTimerRef.current)
-      briefTimerRef.current = null
-    }
-    const base = serverRef.current
-    if (!base || raw === base.steward.briefTime) return
-    void commitServer(
-      'steward',
-      (cur) => ({ ...cur, steward: { ...cur.steward, briefTime: raw } }),
-      {
-        optimistic: false,
-        onSuccess: (updated) => {
-          if (mountedRef.current && !focusedRef.current.has('briefTime')) {
-            setBriefTime(updated.steward.briefTime)
-            briefValueRef.current = updated.steward.briefTime
-          }
-        },
-      },
-    )
-  }
-
   useEffect(() => {
     mountedRef.current = true
     return () => {
@@ -251,17 +220,6 @@ export function SettingsPage() {
         const trimmed = codexValueRef.current.trim()
         if (base && trimmed !== base.codex.customInstructions) {
           void api.updateSettings({ ...base, codex: { ...base.codex, customInstructions: trimmed } })
-            .then((u) => queryClient.setQueryData(['settings'], u))
-            .catch(() => {})
-        }
-      }
-      if (briefTimerRef.current !== null) {
-        window.clearTimeout(briefTimerRef.current)
-        briefTimerRef.current = null
-        const base = serverRef.current
-        const raw = briefValueRef.current
-        if (base && raw !== base.steward.briefTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(raw)) {
-          void api.updateSettings({ ...base, steward: { ...base.steward, briefTime: raw } })
             .then((u) => queryClient.setQueryData(['settings'], u))
             .catch(() => {})
         }
@@ -689,116 +647,6 @@ export function SettingsPage() {
                 </div>
                 <p className={layout.connectionInfo}>Rooms follow this default until you choose a lead in the Room.</p>
                 {sectionErrors.room && <div className={styles.error}>{sectionErrors.room}</div>}
-              </section>
-            )}
-            {settings.titles && (
-              <section className={layout.section} aria-labelledby="titles-heading">
-                <div className={layout.sectionHead}><h2 id="titles-heading">AI session titles</h2></div>
-                <div className={`${styles.field} ${layout.field}`}>
-                  <span>Automatic titles</span>
-                  <Select
-                    ariaLabel="Automatic titles"
-                    value={String(settings.titles.enabled)}
-                    options={[{ value: 'false', label: 'Off' }, { value: 'true', label: 'On' }]}
-                    onChange={(v) => void commitServer('titles', (base) => ({ ...base, titles: { ...base.titles, enabled: v === 'true' } }))}
-                  />
-                </div>
-                <div className={`${styles.field} ${layout.field}`}>
-                  <span>Provider</span>
-                  <Select
-                    ariaLabel="Title provider"
-                    value={settings.titles.provider}
-                    options={availableProviders(settings).filter((p) => !isAcpProvider(p)).map((value) => ({ value, label: providerName[value] }))}
-                    onChange={(v) => {
-                      const provider = v as ProviderId
-                      void commitServer('titles', (base) => ({ ...base, titles: { ...base.titles, provider, model: modelOptions[provider][0]!.value } }))
-                    }}
-                  />
-                </div>
-                <div className={`${styles.field} ${layout.field}`}>
-                  <span>Model</span>
-                  <Select
-                    ariaLabel="Title model"
-                    value={settings.titles.model}
-                    options={[...modelOptions[settings.titles.provider]]}
-                    onChange={(model) => void commitServer('titles', (base) => ({ ...base, titles: { ...base.titles, model } }))}
-                  />
-                </div>
-                {sectionErrors.titles && <div className={layout.connectionInfo}><div className={styles.error}>{sectionErrors.titles}</div></div>}
-                <p className={layout.connectionInfo}>Generates a title of up to 15 characters once, after the first text message. Sends that text to the selected provider in an extra request using your existing sign-in or API key. Uses additional quota or API credits. Existing conversations are not renamed; failures keep the message preview.</p>
-              </section>
-            )}
-
-            {settings.steward && (
-              <section className={layout.section} aria-labelledby="steward-heading">
-                <div className={layout.sectionHead}><h2 id="steward-heading">Steward</h2></div>
-                <div className={`${styles.field} ${layout.field}`}>
-                  <span>Provider</span>
-                  <Select
-                    ariaLabel="Steward provider"
-                    value={settings.steward.provider}
-                    options={availableProviders(settings).map((value) => ({ value, label: providerName[value] }))}
-                    onChange={(v) => {
-                      const provider = v as ProviderId
-                      void commitServer('steward', (base) => ({
-                        ...base,
-                        steward: { ...base.steward, provider, model: provider === 'deepseek' ? modelOptions.deepseek[0]!.value : '', effort: '' },
-                      }))
-                    }}
-                  />
-                </div>
-                <div className={`${styles.field} ${layout.field}`}>
-                  <span>Model</span>
-                  <Select
-                    ariaLabel="Steward model"
-                    value={settings.steward.model}
-                    options={settings.steward.provider === 'deepseek' ? [...modelOptions.deepseek] : [{ value: '', label: 'Default' }, ...modelOptions[settings.steward.provider]]}
-                    onChange={(model) => void commitServer('steward', (base) => ({
-                      ...base,
-                      steward: {
-                        ...base.steward,
-                        model,
-                        effort: getEffortOptions(base.steward.provider, model).some((o) => o.value === base.steward.effort) ? base.steward.effort : '',
-                      },
-                    }))}
-                  />
-                </div>
-                {settings.steward.provider !== 'deepseek' && (
-                  <div className={`${styles.field} ${layout.field}`}>
-                    <span>Reasoning effort</span>
-                    <Select
-                      ariaLabel="Steward reasoning effort"
-                      value={settings.steward.effort}
-                      options={[{ value: '', label: 'Default' }, ...getEffortOptions(settings.steward.provider, settings.steward.model)]}
-                      onChange={(effort) => void commitServer('steward', (base) => ({ ...base, steward: { ...base.steward, effort } }))}
-                    />
-                  </div>
-                )}
-                <label className={`${styles.field} ${layout.field}`}>
-                  <span>Brief on weekdays at</span>
-                  <input
-                    className={styles.input}
-                    type="time"
-                    value={briefTime}
-                    onFocus={() => focusedRef.current.add('briefTime')}
-                    onChange={(e) => {
-                      const v = e.target.value
-                      setBriefTime(v)
-                      briefValueRef.current = v
-                      if (sectionErrors.steward) setSectionErrors((prev) => ({ ...prev, steward: undefined }))
-                      if (briefTimerRef.current !== null) window.clearTimeout(briefTimerRef.current)
-                      if (/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) {
-                        briefTimerRef.current = window.setTimeout(() => saveBriefTime(v), 400)
-                      }
-                    }}
-                    onBlur={() => {
-                      focusedRef.current.delete('briefTime')
-                      saveBriefTime(briefValueRef.current)
-                    }}
-                  />
-                </label>
-                {sectionErrors.steward && <div className={layout.connectionInfo}><div className={styles.error}>{sectionErrors.steward}</div></div>}
-                <p className={layout.connectionInfo}>Used for the daily brief and the Steward conversation. Always asks for approval. A change applies from your next message, which starts a fresh thread; memory and the latest brief carry over.</p>
               </section>
             )}
           </>}

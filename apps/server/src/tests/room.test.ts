@@ -20,7 +20,6 @@ import type { OutgoingMessage, StartOptions } from '../providers/types';
 import { createPush } from '../push';
 import { createRoom, createRooms } from '../room';
 import { createScheduler } from '../schedules';
-import { createSteward } from '../steward';
 import { createServices } from '../services';
 import { createAttachmentStore } from '../store/attachments';
 import { openStore } from '../store/db';
@@ -52,11 +51,10 @@ function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async (
   const rooms = createRooms(store, hub, attachments, join(root, 'room'));
   const room = rooms.get();
   const services = createServices(store, join(root, 'logs'));
-  const steward = createSteward(store, hub, services, join(root, 'steward'));
   async function connect(id: string) {
     const client = new Client({ name: 'test', version: '0' });
     const [a, b] = InMemoryTransport.createLinkedPair();
-    const server = createMcpServer(hub, store, services, createScheduler(store, hub), id, new AbortController().signal, steward, rooms);
+    const server = createMcpServer(hub, store, services, createScheduler(store, hub), id, new AbortController().signal, rooms);
     await server.connect(b);
     await client.connect(a);
     t.after(() => client.close());
@@ -68,7 +66,7 @@ function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async (
     onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 25, costUsd: 0 } });
   };
   t.after(async () => { await setImmediate(); rooms.close(); hub.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
-  return { store, hub, rooms, room, live, reply, project, root, attachments, steward, connect, push, skills };
+  return { store, hub, rooms, room, live, reply, project, root, attachments, connect, push, skills };
 }
 
 function watchNotices(push: ReturnType<typeof createPush>) {
@@ -199,13 +197,12 @@ test('two members ending in the same event loop emit one completion for the Glob
     title: '✅ Global Room', body: 'last', sessionId: claude!.id }]);
 });
 
-test('ordinary and scheduled results open their session, Inbox items open their detail and Steward stays quiet', async (t) => {
+test('ordinary and scheduled results open their session, Inbox items open their detail', async (t) => {
   const { hub, project, reply, push } = fixture(t);
   const notices = watchNotices(push);
   const ordinary = hub.createSession('codex', project);
   const scheduled = hub.createSession('codex', project, { scheduleId: 'daily' });
-  const steward = hub.createSession('codex', project, { steward: true });
-  for (const session of [ordinary, scheduled, steward]) {
+  for (const session of [ordinary, scheduled]) {
     hub.sendMessage(session.id, 'start', []);
     reply(session.id, 'done');
   }
@@ -344,8 +341,8 @@ test('advisor receives new task result after speaking during the scout, includin
   stop();
 });
 
-test('Room sessions are hidden from ordinary MCP and unfinished review but retained for idle updates and repository locks', async (t) => {
-  const { room, store, hub, project, reply, connect, live } = fixture(t);
+test('Room sessions are hidden from ordinary MCP but retained for idle updates and repository locks', async (t) => {
+  const { room, hub, project, reply, connect, live } = fixture(t);
   const ordinary = hub.createSession('codex', project);
   await room.send({ text: 'start' });
   const lead = room.state().members.codex!;
@@ -364,9 +361,6 @@ test('Room sessions are hidden from ordinary MCP and unfinished review but retai
     ['add_todo', 'forget', 'get_service_log', 'get_session', 'get_skill', 'interrupt', 'list_services', 'list_workspaces', 'remember', 'room_dispatch', 'search_room_history', 'send_message']);
   reply(worker.sessionId, 'done');
   reply(lead.id, 'verified');
-  assert.equal(store.nextSessionToReview('9999-01-01'), undefined);
-  store.appendEvent(ordinary.id, { type: 'message.completed', payload: { messageId: 'ordinary', text: 'reply' } });
-  assert.equal(store.nextSessionToReview('9999-01-01')?.id, ordinary.id);
 });
 
 test('explicit Room recipients override chips for one turn and all selected members receive the roster', async (t) => {
@@ -661,10 +655,9 @@ test('DeepSeek availability and image constraints are enforced before appending 
   assert.deepEqual(room.state().config, { lead: 'codex', enabled: ['claude'] });
 });
 
-test('Room and Steward share remembered facts, edits and deletions with cold and hot members', async (t) => {
-  const { room, steward, live, connect } = fixture(t);
-  const first = steward.remember('use metric units', true);
-  const stewardId = steward.send('hello').sessionId;
+test('Global Room shares remembered facts, edits and deletions with cold and hot members', async (t) => {
+  const { room, live, connect } = fixture(t);
+  const first = room.remember('use metric units');
   room.configure({ enabled: ['codex', 'claude'] });
   await room.send({ text: 'hello' });
   const { codex, claude } = room.state().members;
@@ -673,24 +666,20 @@ test('Room and Steward share remembered facts, edits and deletions with cold and
   const client = await connect(codex!.id);
   const added = await client.callTool({ name: 'remember', arguments: { text: 'prefer pnpm' } });
   const { id } = JSON.parse((added.content as { text: string }[])[0].text);
-  steward.send('continue');
-  assert.match(last(stewardId), /prefer pnpm/);
   await room.send({ text: 'continue' });
   for (const member of [codex!, claude!]) assert.match(last(member.id), /prefer pnpm/);
   await room.send({ text: '@claude again' });
   assert.doesNotMatch(last(claude!.id), /prefer pnpm/);
-  steward.updateMemory(first.id, 'use SI units');
+  room.updateMemory(first.id, 'use SI units');
   await client.callTool({ name: 'forget', arguments: { id } });
   await room.send({ text: 'edited' });
   for (const member of [codex!, claude!]) {
     assert.match(last(member.id), /use SI units/);
     assert.doesNotMatch(last(member.id), /prefer pnpm|use metric units/);
   }
-  steward.forget(first.id, true);
+  room.forget(first.id);
   await room.send({ text: '@claude cleared' });
   assert.match(last(claude!.id), /\(empty\)/);
-  steward.send('check memory');
-  assert.match(last(stewardId), /\(empty\)/);
 });
 
 test('recover wakes the current lead for an undelivered result only once across role changes', async (t) => {
@@ -752,9 +741,6 @@ test('legacy settings preserve disabled providers and active turns remain interr
   assert.throws(() => hub.setProvider(empty.id, 'claude'), /claude is disabled/);
   assert.throws(() => hub.sendMessage(session.id, 'steer', []), /claude is disabled/);
   assert.equal(store.lastSeq(session.id), before);
-  const settings = hub.settings();
-  hub.updateSettings({ ...settings, titles: { ...settings.titles, enabled: true, provider: 'claude' } });
-  assert.deepEqual(await hub.todoDraft(session.id), { title: '', note: '' });
   assert.equal(live.get(session.id)!.sent.length, 1);
   await hub.interrupt(session.id);
   assert.equal(hub.getSession(session.id).status, 'idle');
@@ -1210,10 +1196,10 @@ test('Room skill bodies, auto discovery and dispatch honor role and history boun
 
 for (const depth of ['standard', 'high-stakes'] as const) {
   test(`${depth} decision gets a fresh, history-blind challenger before the Lead synthesizes`, async (t) => {
-    const { room, live, reply, connect, steward, hub } = fixture(t);
+    const { room, live, reply, connect, hub } = fixture(t);
     await room.send({ text: '@all Original topic preference' });
     for (const member of Object.values(room.state().members)) reply(member.id, 'Old opinion');
-    steward.remember('Hidden memory', true);
+    room.remember('Hidden memory');
     const { claude: previous, codex: lead } = room.state().members;
     await room.review({ kind: 'decision', question: 'What now?', options: 'A or B', constraints: 'Offline', challenger: 'claude', depth });
     const first = room.state().members.claude!;
@@ -1296,4 +1282,70 @@ test('New project starts in an empty registered project and sends the staged pro
   for (const stage of [0, 1, 2, 3, 4, 5]) assert.match(prompt, new RegExp('Stage ' + stage + ' ·'));
   for (const term of ['先派 room_dispatch(mode: scout)', 'Plan review 选择 claude', '用户确认 PRD 后才进入选型', '此前严禁建库或写数据库迁移', '待定实体不得进入骨架']) assert.ok(prompt.includes(term));
   assert.deepEqual(room.state().tasks, []);
+});
+
+test('Room lead tools and prompts use only global and current-project memories', async (t) => {
+  const { store, rooms, room: global, root, connect, live } = fixture(t);
+  store.createWorkspace({ id: 'other', path: join(root, 'other'), alias: 'Other', createdAt: new Date().toISOString() });
+  const project = rooms.get('w');
+  const other = rooms.get('other');
+  const clientFor = async (room: typeof project) => {
+    await room.send({ text: 'hello' });
+    return connect(room.state().members.codex!.id);
+  };
+  const a = await clientFor(project);
+  const b = await clientFor(other);
+  const g = await clientFor(global);
+  const remember = async (client: Client, text: string, scope?: string) => {
+    const response = await client.callTool({ name: 'remember', arguments: { text, scope } });
+    assert.ok(!response.isError);
+    return JSON.parse((response.content as { text: string }[])[0].text).id as string;
+  };
+  const id = await remember(a, 'alpha-only');
+  await remember(b, 'beta-only', 'project');
+  await remember(a, 'shared-from-project', 'global');
+  await remember(g, 'shared-from-global', 'project');
+  const invalid = await a.callTool({ name: 'remember', arguments: { text: 'invalid', scope: 'other' } });
+  assert.equal(invalid.isError, true);
+  store.setWorkspaceAlias('w', 'Renamed');
+  for (const client of [b, g]) {
+    const denied = await client.callTool({ name: 'forget', arguments: { id } });
+    assert.equal(denied.isError, true);
+  }
+  for (const current of [project, other, global]) {
+    await current.send({ text: 'continue' });
+    const prompt = live.get(current.state().members.codex!.id)!.sent.at(-1)!.text;
+    assert.match(prompt, /全局记忆\n[^]*shared-from-project/);
+    assert.match(prompt, /shared-from-global/);
+    if (current === global) assert.doesNotMatch(prompt, /当前项目记忆|alpha-only|beta-only/);
+    else {
+      assert.match(prompt, current === project ? /当前项目记忆\n[^]*alpha-only/ : /当前项目记忆\n[^]*beta-only/);
+      assert.doesNotMatch(prompt, current === project ? /beta-only/ : /alpha-only/);
+    }
+  }
+  assert.ok(!(await a.callTool({ name: 'forget', arguments: { id } })).isError);
+  assert.ok(!project.listMemories().some((m) => m.id === id));
+});
+
+test('Inbox aggregates blocking requests, async decisions, unread reports and due open todos', (t) => {
+  const { store, hub, project } = fixture(t);
+  const { id: sessionId } = hub.createSession('codex', project);
+  const base = { sessionId, status: 'pending' as const, createdAt: new Date().toISOString(), resolvedAt: null, toolUseId: 'tool' };
+  store.createPending({ ...base, id: 'approval', kind: 'approval', toolName: 'Tool', input: {}, suggestions: [], sessionAllowPatterns: [] });
+  store.createPending({ ...base, id: 'sync', kind: 'question', questions: [] });
+  store.createPending({ ...base, id: 'codex', kind: 'question', delivery: 'async', questions: [] });
+  const question = hub.fileQuestion(sessionId, { question: 'Proceed?', options: [], multiSelect: false });
+  const secret = hub.fileSecretRequest(sessionId, { name: 'TOKEN', description: 'Token', shared: false });
+  const report = hub.fileReport(sessionId, { title: 'Result', summary: 'Ready', body: 'Details' });
+  const read = hub.fileReport(sessionId, { title: 'Old', summary: 'Done', body: '' });
+  hub.markReportRead(read.id);
+  const due = hub.createTodo({ title: 'Due', remindOn: '2000-01-01' });
+  hub.createTodo({ title: 'Future', remindOn: '2999-01-01' });
+  const done = hub.createTodo({ title: 'Done', remindOn: '2000-01-01' });
+  hub.updateTodo(done.id, { done: true });
+  const inbox = hub.inbox(false);
+  assert.deepEqual(Object.keys(inbox).sort(), ['reports', 'requests', 'todos']);
+  assert.deepEqual(inbox.requests.map((r) => r.id).sort(), ['approval', 'sync', 'codex', question.id, secret.id].sort());
+  assert.deepEqual(inbox.reports, [report]);
+  assert.deepEqual(inbox.todos, [due]);
 });

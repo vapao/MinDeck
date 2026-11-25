@@ -1,5 +1,4 @@
 import { useState, type ReactNode } from 'react'
-import { ListChecks } from 'lucide-react'
 import { useResizable } from './Resizer'
 import styles from './ChangesPanel.module.css'
 
@@ -19,10 +18,4 @@ export function ProjectSidebar({ room, tabs, children }: { room?: boolean; tabs:
     <header className={styles.head}>{tabs}</header>
     {children}
   </aside>
-}
-
-export function TasksTab({ count, active, onClick }: { count: number; active: boolean; onClick?: () => void }) {
-  return <button type="button" className={styles.tab} aria-pressed={active} onClick={onClick}>
-    <ListChecks size={14} />Tasks{count > 0 && <code className={styles.count}>{count}</code>}
-  </button>
 }

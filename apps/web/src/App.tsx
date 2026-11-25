@@ -3,7 +3,7 @@ import { useMarkRoomsSeen, useRoomSeen } from './session/roomSeen'
 import type { ReactNode } from 'react'
 import { globalRoomId, type RoomSummary } from '@mindeck/shared'
 import { useQuery } from '@tanstack/react-query'
-import { Bell, CalendarClock, LockKeyhole, ConciergeBell, FolderOpen, Inbox, ListTodo, MessageSquare, Settings } from 'lucide-react'
+import { Bell, CalendarClock, LockKeyhole, FolderOpen, Inbox, ListTodo, MessageSquare, Settings } from 'lucide-react'
 import { api, readRetry } from './api'
 import { formatTime, providerName } from './format'
 import { isTabPath, navigate, roomIdFromPath, roomPath, usePathname } from './router'
@@ -25,12 +25,11 @@ import { WorkspacesPage } from './pages/WorkspacesPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { SchedulesPage } from './pages/SchedulesPage'
 import { InboxPage } from './pages/InboxPage'
-import { hasUnseenBrief, StewardPage, useSteward } from './pages/StewardPage'
 import { TodosPage, useTodos } from './pages/TodosPage'
 import { TodoHost } from './components/TodoDialog'
 import styles from './App.module.css'
 
-// 新建会话是全局弹窗，不占路由。路由：/steward 管家、/ 与 /inbox/:kind/:id Inbox、/sessions 会话列表、/todos 待办、/s/:id 会话页、/workspaces 项目、/schedules 定时任务、/settings 设置
+// 新建会话是全局弹窗，不占路由。路由：/ 与 /inbox/:kind/:id Inbox、/sessions 会话列表、/todos 待办、/s/:id 会话页、/workspaces 项目、/schedules 定时任务、/settings 设置
 export default function App() {
   const pathname = usePathname()
   const desktop = useMediaQuery('(min-width: 1024px)')
@@ -47,7 +46,7 @@ export default function App() {
   useMarkRoomsSeen(rooms.data, roomId)
   const pending = inboxCount(inbox.data)
   const primary = <PrimaryNavigation pathname={pathname} mobile={!desktop} pending={pending} rooms={rooms.data} now={rooms.dataUpdatedAt} />
-  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/steward' ? <StewardPage /> : pathname === '/sessions' ? <SessionListPage /> : <InboxPage />
+  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/sessions' ? <SessionListPage /> : <InboxPage />
 
   return (
     <>
@@ -103,12 +102,10 @@ function Sidebar({ screenLock, primary }: { screenLock: ReturnType<typeof useScr
 function PrimaryNavigation({ pathname, mobile, pending, rooms, now }: {
   pathname: string; mobile: boolean; pending: number; rooms?: RoomSummary[]; now: number
 }) {
-  const unseenBrief = hasUnseenBrief(useSteward().data)
   const todos = useTodos(false).data?.length ?? 0
   const schedules = useQuery({ queryKey: ['schedules'], queryFn: api.listSchedules, refetchInterval: 30_000 })
   const nextRun = schedules.data?.map((s) => (s.enabled ? s.nextRunAt : null)).filter((at): at is string => !!at).sort()[0]
   const items = [
-    { path: '/steward', label: 'Steward', Icon: ConciergeBell, status: unseenBrief && pathname !== '/steward' && <span className={styles.dot} title="New brief" /> },
     { path: '/', label: 'Inbox', Icon: Inbox, status: pending > 0 && <span className={styles.badge}>{pending}</span> },
     { path: '/todos', label: 'Todos', Icon: ListTodo, status: todos > 0 && <span className={styles.hint}>{todos} open</span> },
     { path: '/sessions', label: 'Sessions', Icon: MessageSquare, status: null },

@@ -1,9 +1,18 @@
 .page { height: 100%; min-width: 0; display: flex; flex-direction: column; }
 .body { display: flex; flex: 1; min-height: 0; }
 .chat { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
-.taskList { display: grid; gap: 8px; padding: 4px; }
-.taskList .cardHead { flex-wrap: wrap; }
-.taskTime { display: block; margin-bottom: 8px; font-size: 11px; color: var(--text-3); }
+.activeTasks { flex: none; max-height: 30%; overflow-y: auto; padding-block: 2px; border-bottom: 1px solid var(--border); background: var(--panel); }
+.activeTask {
+  display: flex; align-items: center; gap: 8px; width: min(calc(100% - 32px), var(--stream-w)); min-height: 28px; margin-inline: auto;
+  padding: 0 6px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.activeTask:hover:enabled { background: var(--hover); }
+.taskDot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--running); }
+.activeTask[data-waiting] .taskDot { background: var(--accent); }
+.activeTask code, .taskElapsed { flex: none; font: 11px var(--font-mono); color: var(--text-2); }
+.activeTask code { padding: 2px 5px; border-radius: 4px; background: var(--surface-2); }
+.taskTitle { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.taskElapsed { color: var(--text-3); }
 .topbar { flex: none; height: calc(var(--topbar-h) + env(safe-area-inset-top)); display: flex; align-items: center; gap: 10px; padding: env(safe-area-inset-top) 20px 0; background: var(--panel); border-bottom: 1px solid var(--border); color: var(--text-2); }
 .topbar h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; font-size: 16px; font-weight: 600; color: var(--text-strong); }
 .topic { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12px; }
@@ -116,7 +125,7 @@
   .page { position: fixed; inset-inline: 0; top: var(--viewport-top, 0px); height: var(--viewport-height, 100dvh); }
   .topbar { padding-inline: 16px; gap: 8px; border-bottom: 0; }
   .topbar h1 button { max-width: 100%; margin-left: 0; padding-inline: 0; }
-  .lead button { min-height: 44px; }
+  .lead button, .activeTask { min-height: 44px; }
   .stream { gap: 16px; padding-block: 12px; }
   .replyCopy { width: 28px; height: 28px; margin-left: 4px; justify-content: center; opacity: 1; }
   .replyCopy > span { display: none; }

@@ -1,8 +1,8 @@
 import type { LocalSkillCandidate, SkillDetail, SkillImportResult, SkillInput } from '@mindeck/shared'
 import type { ProjectFilesResponse, CreateServiceBody, ListServicesResponse, Service, ServiceLogResponse, UpdateServiceBody, CreateSessionBody, CreateSessionResponse, CreateWorkspaceBody, DeleteSessionResponse, DiffResponse, EntriesResponse, ForkSessionBody, ForkSessionResponse, FileResponse, InterruptResponse, ListChangesResponse, ListDirsResponse, ListSessionsResponse, ListWorkspacesResponse, ResolvePendingBody, ResolvePendingResponse, SendMessageBody, SendMessageResponse, SettingsResponse, SkillsResponse, UpdateSessionBody, UpdateSessionResponse, UpdateSettingsBody, UpdateWorkspaceBody, UploadAttachmentResponse, UsageResponse, Workspace } from '@mindeck/shared'
-import type { CreateTodoBody, InboxResponse, ListTodosResponse, Todo, TodoDraftResponse, UpdateTodoBody, ListSchedulesResponse, ListWakeupsResponse, RunScheduleResponse, Schedule, ScheduleConfig, UpdateStatusResponse } from '@mindeck/shared'
-import type { RoomReviewBody, RoomReviewStatus, RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomTaskRecord, RoomSummary } from '@mindeck/shared'
-import type { StewardMessageBody, StewardMessageResponse, StewardMemory, StewardResponse } from '@mindeck/shared'
+import type { CreateTodoBody, InboxResponse, ListTodosResponse, Todo, UpdateTodoBody, ListSchedulesResponse, ListWakeupsResponse, RunScheduleResponse, Schedule, ScheduleConfig, UpdateStatusResponse } from '@mindeck/shared'
+import type { RoomReviewBody, RoomReviewStatus, RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomSummary } from '@mindeck/shared'
+import type { RoomMemory, MemoryScope } from '@mindeck/shared'
 import type { StartReviewBody, StartReviewResponse } from '@mindeck/shared'
 import type { SaveSecretBody, Secret, SecretValueResponse, UpdateSecretBody } from '@mindeck/shared'
 import type { CreateProjectEntryBody, DeleteProjectEntryBody, DiscardChangeBody, SaveProjectFileBody } from '@mindeck/shared'
@@ -48,7 +48,10 @@ export const api = {
   listRooms: ({ signal, timeoutMs }: ReadOptions = {}) => request<RoomSummary[]>('/api/rooms', { signal, timeoutMs }),
   resetRoom: (roomId: string) => request<{ seq: number }>(roomUrl(roomId) + '/reset', { method: 'POST' }),
   room: (roomId: string, options?: ReadOptions) => request<RoomResponse>(roomUrl(roomId), options),
-  roomTasks: (roomId: string) => request<RoomTaskRecord[]>(roomUrl(roomId) + '/tasks'),
+  roomMemories: (roomId: string) => request<RoomMemory[]>(roomUrl(roomId) + '/memories'),
+  createMemory: (roomId: string, text: string, scope: MemoryScope) => request<RoomMemory>(roomUrl(roomId) + '/memories', { method: 'POST', body: JSON.stringify({ text, scope }) }),
+  updateMemory: (roomId: string, id: string, text: string) => request<{ ok: true }>(roomUrl(roomId) + '/memories/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify({ text }) }),
+  deleteMemory: (roomId: string, id: string) => request<{ ok: true }>(roomUrl(roomId) + '/memories/' + encodeURIComponent(id), { method: 'DELETE' }),
   roomEntries: (roomId: string, before: number) => request<RoomPage>(`${roomUrl(roomId)}/entries?beforeSeq=${before}`),
   configureRoom: (roomId: string, body: UpdateRoomConfigBody) => request<RoomConfig>(roomUrl(roomId) + '/config', { method: 'PATCH', body: JSON.stringify(body) }),
   roomReviewStatus: (roomId: string) => request<RoomReviewStatus>(roomUrl(roomId) + '/reviews/status'),
@@ -125,8 +128,6 @@ export const api = {
   listWakeups: () => request<ListWakeupsResponse>('/api/wakeups'),
   cancelWakeup: (id: string) => request<{ ok: true }>(`/api/wakeups/${id}`, { method: 'DELETE' }),
   inbox: (done: boolean, options?: ReadOptions) => request<InboxResponse>(`/api/inbox${done ? '?done=true' : ''}`, options),
-  dismissReview: (sessionId: string) => request<{ ok: true }>(`/api/sessions/${sessionId}/review/dismiss`, { method: 'POST' }),
-  todoDraft: (sessionId: string) => request<TodoDraftResponse>(`/api/sessions/${sessionId}/todo-draft`, { method: 'POST' }),
   listTodos: (done: boolean) => request<ListTodosResponse>(`/api/todos?done=${done}`),
   createTodo: (body: CreateTodoBody) => request<Todo>('/api/todos', { method: 'POST', body: JSON.stringify(body) }),
   updateTodo: (id: string, body: UpdateTodoBody) => request<Todo>(`/api/todos/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
@@ -139,10 +140,4 @@ export const api = {
   },
   attachmentPreview: (id: string) => request<OutputFile>(`/api/attachments/${id}/preview`),
   attachmentUrl: (id: string, download = false) => `/api/attachments/${id}${download ? '?download=1' : ''}`,
-  steward: ({ signal, timeoutMs }: ReadOptions = {}) => request<StewardResponse>('/api/steward', { signal, timeoutMs }),
-  stewardMessage: (body: StewardMessageBody) => request<StewardMessageResponse>('/api/steward/messages', { method: 'POST', body: JSON.stringify(body) }),
-  stewardBrief: () => request<StewardMessageResponse>('/api/steward/brief', { method: 'POST' }),
-  createMemory: (text: string) => request<StewardMemory>('/api/steward/memories', { method: 'POST', body: JSON.stringify({ text }) }),
-  updateMemory: (id: string, text: string) => request<{ ok: true }>(`/api/steward/memories/${id}`, { method: 'PATCH', body: JSON.stringify({ text }) }),
-  deleteMemory: (id: string) => request<{ ok: true }>(`/api/steward/memories/${id}`, { method: 'DELETE' }),
 }

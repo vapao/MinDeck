@@ -27,8 +27,7 @@ export function nextRun(kind: Schedule['kind'], time: string, after: Date): Date
   return at;
 }
 
-/** onTick：同一个 30 秒节拍上的其他到点任务（管家的自动简报） */
-export function createScheduler(store: Store, hub: Hub, now = () => new Date(), onTick?: (now: Date) => void) {
+export function createScheduler(store: Store, hub: Hub, now = () => new Date()) {
   function validate(config: ScheduleConfig): string | null {
     if (!config.name.trim() || !config.prompt.trim()) throw new HubError(400, 'Name and prompt are required');
     if (!['once', 'daily', 'weekdays'].includes(config.kind)) throw new HubError(400, `Unknown schedule kind ${config.kind}`);
@@ -50,7 +49,7 @@ export function createScheduler(store: Store, hub: Hub, now = () => new Date(), 
     const workspace = store.getWorkspace(s.workspaceId);
     if (!workspace) throw new HubError(400, 'Project was removed');
     const session = hub.createSession(s.provider, workspace.path, { model: s.model, effort: s.effort, permissionMode: s.permissionMode, scheduleId: s.id });
-    // 先占住标题：每次执行都是同一句 prompt，AI 标题分不出是哪天的
+    // 标题带运行日期，便于区分同一个定时任务的多次运行
     store.setSessionTitle(session.id, `${s.name} · ${localDate(now())}`);
     try {
       if (s.allowChildSessions) hub.setSpawnGranted(session.id, true);
@@ -74,8 +73,6 @@ export function createScheduler(store: Store, hub: Hub, now = () => new Date(), 
   function tick() {
     const t = now();
     hub.fireDueWakeups(t);
-    void hub.reviewIdleSessions(t);
-    onTick?.(t);
     for (const s of store.listSchedules()) {
       if (!s.enabled || !s.nextRunAt || new Date(s.nextRunAt) > t) continue;
       // 下一次从现在算而不是从这次的到期时间算：停机多天回来不会连跑多次

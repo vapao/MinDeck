@@ -11,9 +11,8 @@ import form from './NewSessionDialog.module.css'
 import manage from '../pages/Manage.module.css'
 import styles from './TodoDialog.module.css'
 
-// 待办的新建 / 编辑是全局弹窗：Todos 页、Inbox（Later、提醒）、会话页（Create todo）都从这里开。<TodoHost /> 在根部挂一次
-// draftFrom：会话 ID，打开后用 AI 标题模型从对话起草标题和备注，失败就空着让用户自己填
-type Init = { todo?: Todo; title?: string; note?: string; cwd?: string | null; sessionId?: string | null; remindOn?: string | null; draftFrom?: string }
+// 待办的新建 / 编辑是全局弹窗：Todos 页、Inbox 提醒都从这里开。<TodoHost /> 在根部挂一次
+type Init = { todo?: Todo }
 let request: (Init & { id: number }) | null = null
 let seq = 0
 const listeners = new Set<() => void>()
@@ -51,27 +50,13 @@ function TodoDialog({ init }: { init: Init }) {
     if (!el.current!.open) el.current!.showModal()
   }, [])
   const todo = init.todo
-  const [title, setTitle] = useState(todo?.title ?? init.title ?? '')
-  const [note, setNote] = useState(todo?.note ?? init.note ?? '')
-  const [cwd, setCwd] = useState(todo ? todo.cwd : (init.cwd ?? null))
-  const [remindOn, setRemindOn] = useState(todo ? todo.remindOn : (init.remindOn ?? null))
-  const sessionId = todo ? todo.sessionId : (init.sessionId ?? null)
+  const [title, setTitle] = useState(todo?.title ?? '')
+  const [note, setNote] = useState(todo?.note ?? '')
+  const [cwd, setCwd] = useState(todo?.cwd ?? null)
+  const [remindOn, setRemindOn] = useState(todo?.remindOn ?? null)
+  const sessionId = todo?.sessionId ?? null
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
   const queryClient = useQueryClient()
-  const draftRequested = useRef(false)
-  const { draftFrom } = init
-  const { mutate: requestDraft, isPending: drafting, error: draftError } = useMutation({
-    mutationFn: api.todoDraft,
-    onSuccess: (d) => {
-      setTitle((t) => t || d.title)
-      setNote((n) => n || d.note)
-    },
-  })
-  useEffect(() => {
-    if (!draftFrom || draftRequested.current) return
-    draftRequested.current = true
-    requestDraft(draftFrom)
-  }, [draftFrom, requestDraft])
   const done = () => {
     queryClient.invalidateQueries({ queryKey: ['todos'] })
     queryClient.invalidateQueries({ queryKey: ['inbox'] })
@@ -105,11 +90,9 @@ function TodoDialog({ init }: { init: Init }) {
           </button>
         </div>
         <div className={form.body}>
-          {drafting && <div className={styles.hint}>Drafting from the conversation…</div>}
-          {draftError && <div className={styles.hint}>Couldn't draft it: {draftError.message}</div>}
           <label className={form.field}>
             <span>Title</span>
-            <input className={manage.input} value={title} autoFocus={!draftFrom} placeholder="What needs doing" onChange={(e) => setTitle(e.target.value)} />
+            <input className={manage.input} value={title} autoFocus placeholder="What needs doing" onChange={(e) => setTitle(e.target.value)} />
           </label>
           <label className={form.field}>
             <span>Note</span>
@@ -149,7 +132,7 @@ function TodoDialog({ init }: { init: Init }) {
           <button type="button" className={modal.secondary} onClick={() => el.current!.close()}>
             Cancel
           </button>
-          <button type="button" className={modal.primary} disabled={!title.trim() || save.isPending || drafting} onClick={() => save.mutate()}>
+          <button type="button" className={modal.primary} disabled={!title.trim() || save.isPending} onClick={() => save.mutate()}>
             {todo ? 'Save' : 'Add'}
           </button>
         </div>

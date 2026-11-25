@@ -28,9 +28,9 @@
 
 `workspaces` 表 + 目录浏览（限家目录内，弹窗内选）添加、别名、移除，源码运行首次启动种入本仓库；安装版初始为空，由用户添加项目（见 `installer.md`）。添加成功直接弹出新建会话并选中该项目；项目行可新建会话，桌面另有 Finder / iTerm2。新建会话是全局弹窗（不占路由）：项目页、侧栏分组头 hover 的 `+`、侧栏 New session（带上当前会话的项目）都可打开并预选项目，没带时用上次新建所选；项目选择框可按别名 / 路径搜索。设置页：各 Provider 默认模型与 effort，创建会话时传给 Provider，靠 init 回包校验。
 
-Settings → Codex 的 Custom instructions 默认为空。手动新建 Codex 会话时保存当时的指令，首次发送和恢复会话时用同一份；清空保存可对之后新建的会话关闭。自动化、管家、Agent 派生和内置工作流使用各自的指令。
+Settings → Codex 的 Custom instructions 默认为空。手动新建 Codex 会话时保存当时的指令，首次发送和恢复会话时用同一份；清空保存可对之后新建的会话关闭。自动化、Agent 派生和内置工作流使用各自的指令。
 
-Codex 模型目录手工维护。2026-11-18 升至依赖 `0.169.1`，新增 `gpt-6.2-astra` / `gpt-6.2-sol`，两者均提供 low / medium / high / xhigh / max / ultra；可选模型仅保留 6.2 Astra / 6.2 Sol / 6 Luna；启动时把默认设置、AI 标题、管家和定时任务中的 Codex 旧 Astra / Sol 分别迁移为 6.2 Astra / Sol（含 6.1 Sol），保留原思考等级与权限，已有会话保存的模型不迁移。已通过真实 Provider 验证两个 6.2 模型的流式回复、重启 app-server 后恢复上下文、shell 审批与执行；档位来自该版本 `model/list`，未逐档进行真实调用。
+Codex 模型目录手工维护。2026-11-18 升至依赖 `0.169.1`，新增 `gpt-6.2-astra` / `gpt-6.2-sol`，两者均提供 low / medium / high / xhigh / max / ultra；可选模型仅保留 6.2 Astra / 6.2 Sol / 6 Luna；启动时把默认设置和定时任务中的 Codex 旧 Astra / Sol 分别迁移为 6.2 Astra / Sol（含 6.1 Sol），保留原思考等级与权限，已有会话保存的模型不迁移。已通过真实 Provider 验证两个 6.2 模型的流式回复、重启 app-server 后恢复上下文、shell 审批与执行；档位来自该版本 `model/list`，未逐档进行真实调用。
 
 ## 切片 9：删除会话
 
@@ -144,7 +144,7 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 ## Provider 启用开关
 
 - Settings → Providers 可分别停用五个 Provider。开关保留模型、思考等级、权限和密钥。旧设置缺少开关时按启用读取，旧客户端保存时保留已存开关；DeepSeek 还需配置 Key。
-- 禁用后仍可查看历史及中断当前轮。新建、切入、续发、插话、唤醒、分叉和派工会在调用前被拒绝。无人值守任务记录执行错误。标题模型不可用时，自动标题、空闲审查和待办起草跳过模型调用。
+- 禁用后仍可查看历史及中断当前轮。新建、切入、续发、插话、唤醒、分叉和派工会在调用前被拒绝。无人值守任务记录执行错误。
 - Room 的成员、Lead、点名补全和广播只使用可用成员。手动点名不可用成员时整条消息被拒绝。Lead 不可用时回退至首个可用成员，全部不可用时暂停，重新启用后补投待处理的任务结果。
 
 ## Gemini 与 Claude (AGY) 接入
@@ -152,8 +152,8 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 - 在运行 Hub 的 macOS 用户下安装 Antigravity CLI，执行一次 `agy acp --login`。在 New session 中选 Gemini 即可使用本机 Google 登录。已验证 CLI 1.5.15、Gemini 3.8 Flash；思考等级支持 Low、Medium、High。
 - Hub 通过 ACP 接收流式回复、工具步骤和审批，请求里带图片时传入图片内容。原生会话 ID 随 MinDeck 会话保存，Hub 重启后用它续聊。普通追加指令走 ACP steer；等待审批时到达的指令在原请求完成后发送，整轮只记一次结束。中断会作废未处理的审批与追加指令。MinDeck MCP 复用现有会话身份和派生审批。
 - Antigravity 的会话和策略分别保存在 `~/.gemini/mindeck-approval/` 和 `~/.gemini/mindeck-bypass/`。Hub 管理这两个目录的工具权限设置，沿用个人 CLI 的 deny 规则；approval 模式还沿用 ask 规则，对命令和文件写入请求审批。审批卡只授予单次许可。
-- Gemini 可用于普通会话、工作流、定时任务和管家。支持手动发送裸 `/compact` 和用 `$` 选择技能。原生历史分叉和 AI 标题暂未接入。
-- 独立成员 `@agy-claude` 显示为 Claude (AGY)，通过相同 ACP 适配器使用 Opus 5.5 或 Sonnet 5.5，默认 Opus 5.5 / Medium。可与 `@gemini` 并发。两者新建及恢复时均显式应用模型和思考等级，核对两项回包后才发送提示；均支持裸 `/compact`、技能和会话恢复，不支持预约压缩、原生分叉和 AI 标题。
+- Gemini 可用于普通会话、工作流、定时任务和 Room。支持手动发送裸 `/compact` 和用 `$` 选择技能。原生历史分叉暂未接入。
+- 独立成员 `@agy-claude` 显示为 Claude (AGY)，通过相同 ACP 适配器使用 Opus 5.5 或 Sonnet 5.5，默认 Opus 5.5 / Medium。可与 `@gemini` 并发。两者新建及恢复时均显式应用模型和思考等级，核对两项回包后才发送提示；均支持裸 `/compact`、技能和会话恢复，不支持预约压缩、原生分叉。
 - 两个 ACP Provider 任一启用时，两者任一轮末都会在后台刷新同一份账号快照。`gemini-*` 属于 Gemini，`3p-5h` 和 `3p-weekly` 属于 Claude (AGY)，两套周窗口均显示周进度；原生 Claude 订阅独立。额度条只显示已启用成员，读取失败保留上次缓存。
 
 ## DeepSeek 接入
@@ -165,12 +165,9 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 - 默认模型和权限只作用于新会话；地址和 Key 在 Provider 进程下次启动（含 resume）时读取。不展示 Claude 订阅额度。
 - 「验证连接」经真实 SDK 发简短请求，需先保存配置，有少量费用。**真实 DeepSeek 服务尚未验证。**
 
-## AI 会话标题
+## 会话标题
 
-- 设置页开关（默认关）、独立 Provider / 模型，复用既有认证。
-- 首条带文字的普通消息入库后后台请求一次（输入最多 8000 字符）；纯中文最多 15 字、含英文最多 30 字符（仅 Prompt 约束，服务端不截断）。已有文字的会话不补生成，失败不重试。
 - `sessions.title` 单独持久化；无标题时显示首条消息首行前 80 字符。更新不改 `updated_at`。
-- 独立请求，不进聊天上下文或事件流。Claude 走 SDK（临时目录、不加载 settings、禁工具与 hooks、不保存会话）；DeepSeek 直接 `fetch` `/v1/messages`（`max_tokens: 64`、`thinking: disabled`，不走 Hub 代理环境变量）；Codex 复用 app-server 临时只读 thread，关闭执行 / 外部工具与 MCP，结束后 unsubscribe。
 
 ## 会话输出文件与项目文件树
 
@@ -206,7 +203,7 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 
 ## 定时任务
 
-- 侧栏 / 手机底部 tab 的 Automations 页（路由仍是 `/schedules`）：到点在指定项目新建一个会话并发出 prompt。周期三选一：一次性（本机时区的日期时间）、每天、工作日（周一到周五，**不处理法定假日和调休**）。每次执行都新建会话，标题为"任务名 · 日期"（先占住标题，AI 标题不覆盖）。
+- 侧栏 / 手机底部 tab 的 Automations 页（路由仍是 `/schedules`）：到点在指定项目新建一个会话并发出 prompt。周期三选一：一次性（本机时区的日期时间）、每天、工作日（周一到周五，**不处理法定假日和调休**）。每次执行都新建会话，标题为"任务名 · 日期"。
 - 调度在 Hub 进程内：`schedules` 表 + 每 30 秒检查一次，启动时立即检查一次。先用条件更新推进 `next_run_at`（认领）再建会话，同一次到期最多执行一次；下一次从当前时间算，不逐次补跑。
 - 错过（Hub 重启、宕机）：过期 1 小时内的启动后补跑一次；更久的只在 `last_error` 记一条 Missed，不执行。执行失败（项目被移除、Key 未配等）也记在 `last_error`，不重试。一次性任务执行或错过后自动关闭。
 - model / effort 保存具体值（空 = Provider 默认）；权限模式存在任务上、不跟设置走，默认 approval，选 bypass 时前端二次确认。approval 模式下首个审批会停住等人，此时会话是 waiting_user，`update-when-idle` 会一直等它。
@@ -219,13 +216,14 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 
 方向：工作模式逐步转向 Agent 自主运行，用户只处理汇报和决策。Inbox 是首页（`/`），汇总所有需要用户处理的事。
 
-- 三类事项：
+- 四类事项：
   - **Blocking**：卡着一轮的审批和同步提问（会话 waiting_user），在 Inbox 详情里直接用原审批卡 / 提问卡处理。
-  - **Decide**：异步提问——Agent 经 MCP `ask_user` 提交的待决定事项，以及 Codex 的非阻塞提问（规则 14）。答案作为一条用户消息发回原会话并唤醒它（运行中则插入当前轮）。可 Dismiss：不答就关掉，记为作废，不通知 Agent。
+  - **Decide**：异步提问——Agent 经 MCP `ask_user` 提交的待决定事项，密钥请求和 Codex 的非阻塞提问（规则 14）。普通问题的答案作为一条用户消息发回原会话并唤醒它（运行中则插入当前轮）。密钥请求只回送密钥名，处理规则见「密钥」。可 Dismiss：不答就关掉，记为作废，不通知 Agent。
   - **Report**：Agent 经 MCP `report_to_user` 提交的汇报，只读，Mark as read 后进 Done。只用于结果（任务完成或确定无法完成）；等用户时只发 `ask_user`，进度写进 details，同一件事不同时出现在 Decide 和 Report（工具说明里约束）。
+  - **Reminders** 显示本机日期已到 `remindOn` 的未完成待办，可完成、编辑或改期。
 - `ask_user(question, details?, options?, multiSelect?)`：存为 `pending_requests` 里 `kind: 'question'`、`delivery: 'async'`、`filed: true` 的一行，不挂起调用方、不改会话状态，提交即返回。`filed` 事项 **Hub 重启不作废**（其余待处理请求照旧作废）；用户中断提交它的那一轮时作废（之前几轮提交的不动）；会话删除时随会话删除。会话流里显示为非阻塞提问卡（说明按纯文本），Inbox 里问题作标题、说明按 Markdown 渲染。
 - `report_to_user(title, summary, body)`：存 `reports` 表，随会话删除。两个工具 Provider 侧免审。
-- REST：`GET /api/inbox`（待处理请求 + 未读汇报；`?done=true` 为已处理的异步提问（带答案）与已读汇报，各最近 50 条）、`POST /api/pending/:id/dismiss`（只限异步提问）、`POST /api/reports/:id/read`。前端 5s 轮询，侧栏角标与手机 tab 角标共用。
+- REST：`GET /api/inbox`（待处理请求、未读汇报和到期待办；`?done=true` 为已处理的异步提问（带答案）与已读汇报，各最近 50 条）、`POST /api/pending/:id/dismiss`（只限异步提问）、`POST /api/reports/:id/read`。前端 5s 轮询，桌面和手机抽屉共用角标计数。
 - Agent 是否使用这两个工具取决于它自己的判断和任务 prompt；定时任务的 prompt 里要写明"待决定事项用 ask_user 提交，结论用 report_to_user 汇报，等用户时不另发汇报"。
 - 新提问和汇报会推送到手机，见「推送到手机」。
 
@@ -237,17 +235,10 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 - Automations 页的 Upcoming wake-ups 列出全部待触发唤醒（时间、note、会话），可取消（`GET /api/wakeups`、`DELETE /api/wakeups/:id`）。Agent 侧没有取消工具。
 - 未做：自动唤醒的次数上限（bypass 会话可以无限续约，靠 Upcoming 列表人工发现）。
 
-## 没收尾提醒与待办（2026-11-04）
+## 待办（2026-11-04）
 
-解决"做到一半的事被忘掉"。用户习惯是验证没问题也不会回会话说一声，所以宁可多提醒，由用户在 Inbox 里删或忽略。
-
-- **没收尾判断**：调度器每次 tick（30 秒）判断一个会话，用 AI 标题的 Provider / 模型（AI 标题关闭时不做）。对象是空闲（idle / error）满 24 小时、没归档、不是定时任务运行、不是子会话（父会话已删的算顶层）、有过 Agent 回复、这次活动还没判断过的会话，新近空闲的优先。输入是最近 12 条消息（单条超 1500 字留头尾，总长不超过 8000 字），输出 `done` / `open` + 会话概况（这个会话在做什么、现在停在哪，2–3 句，给已经忘了它的人看）+ 一句"下一步"。只有明确收尾（问题答完无后续、用户确认 / 关闭 / 放弃）才算 done；做到一半、stash 暂停、等用户验证或预览、等用户拍板、等外部都算 open。
-- 结果存在会话上（`review_for` / `review_state` / `review_summary` / `review_next`），**只对判断时那次活动有效**：会话再有活动（`updated_at` 变了）结论即失效，再空闲满 24 小时重新判断。概况上线前判为 open 的（`review_summary` 为空）会被重新判断一次补上概况。请求失败（网络、额度、超时）整体暂停 30 分钟、不记结果；模型答非所问记为失败、这次活动不再重试。
-- open 的进 Inbox（Unfinished work 段）：Continue（进会话）/ Later…（以会话标题和下一步预填，转成关联该会话、默认一周后提醒的待办）/ Done, delete session（走会话删除确认，可连子会话）/ Dismiss（保留会话，直到有新活动）。`POST /api/sessions/:id/review/dismiss`。
-- **自动归档**：判为 done、之后再没活动、空闲满 7 天的会话移到 Inactive（随时可移回，发消息也会自动回到 Active）。这是"只有用户手动归档"之外唯一的自动归档。
 - **待办**（`todos` 表，`/todos` 页，侧栏主导航与手机 tab）：标题、备注、项目（存路径，可空）、提醒日期（本机本地日期，可空）、关联会话（可空）；状态只有未完成 / 完成。到提醒日期当天起进 Inbox（Reminders 段），可 Done / 推到明天 / 推一周 / 编辑。删除关联会话时待办保留、关联置空。
-  - 来源：Todos 页输入框回车即加，New todo 填全字段；会话页顶栏 Create todo 用 AI 标题模型从最近对话起草标题和备注（`POST /api/sessions/:id/todo-draft`，AI 标题关闭时 400，弹窗留空手填）；Inbox 的 Later…；Agent 经 MCP `add_todo(title, note?, remindOn?)`（关联调用方会话与项目，Provider 侧免审）。
-  - 带关联会话新建待办时，该会话的 Unfinished 一并从 Inbox 移除。
+  - 来源：Todos 页输入框回车即加，New todo 填全字段；Agent 经 MCP `add_todo(title, note?, remindOn?)`（关联调用方会话与项目，Provider 侧免审）。
   - REST：`GET /api/todos?done=`（未完成按提醒日期、没日期的在后；完成的按完成时间倒序最近 100 条）、`POST /api/todos`、`PATCH /api/todos/:id`（只改传入字段，`done` 切换完成）、`DELETE /api/todos/:id`。
 - 未做：待办的排序 / 分组 / 优先级、重复提醒、到点推送。
 
@@ -263,19 +254,13 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 - 边界：Agent 有 shell，直接读库能拿到所有项目的密钥；命令输出若回显了值（如报错打印请求头）仍会进上下文；Agent 被注入的指令诱导外发也拦不住，token 尽量给最小权限。
 - 未做：Keychain、加密、过期、按会话注入环境变量、命令占位符替换。
 
-## 管家 Steward（2026-11-08）
+## Room 派工
 
-解决"要一个个点开会话、Inbox 才知道现在什么情况"。管家汇总现状、判断哪些要用户处理，对话长期连续、记得用户偏好，用户不需要关心上下文用量。v1 只看和说，不替用户操作会话。
+项目 Room 和 Global Room 都在聊天顶栏下方显示未结算任务。每行显示状态、scout / execute、标题与耗时，点击进入子会话。任务结算时该行立即移除，结果保留在时间线卡片中。桌面项目右栏只显示 Changes、Files、Services，Global Room 和手机使用单列聊天。
 
-- **入口**：侧栏 Inbox 上方的 Steward（`/steward`），有没看过的新简报时显示圆点；手机端是底部第一个 tab（Brief / Memory / Chat 三个子 tab）。
-- **简报**：工作日按 Settings → Steward 的时间（默认 08:00，主机本地时间）由调度器自动跑一次（Hub 停机错过的，1 小时内启动后补跑，更晚不跑；当天跑过就不再跑），页面上 Run brief 随时跑。Hub 把现状快照连同要求发给管家，管家调 MCP `publish_brief(body)` 发布 Markdown 简报（Needs you / Watch / Can clean up，会话写成 `[标题](session:ID)`，点了进会话页），存 `steward_briefs` 表。页面顶部显示最新一份，可翻看历史。自动跑失败记在页面上，不重试。
-- **现状快照**由 Hub 组装，不让管家自己查：近 14 天未归档会话（状态、项目、没收尾判断的概况与下一步）、待处理的审批与提问、未读汇报、未完成待办、定时任务（下次执行、最近错误）、项目服务运行状态、各项目未提交文件数。聊天中管家可随时调 `work_snapshot` 取最新一份，用 `get_session` 看某个会话的细节。
-- **长期记忆**：`steward_memories` 表，一条一句。管家在用户说出长期偏好、规则、目标或要求记住时调 `remember(text)`，过时了调 `forget(id)`；易变的状态不进记忆。页面右栏列出全部记忆，用户可增、改、删；用户改过后，管家下一条消息开头会收到最新记忆。
-- **连续对话 = 底层轮换会话**：管家的每段对话是一个带 `steward` 标记的普通会话，cwd 固定为 `data/steward/`（服务端生成，不在项目列表里），权限模式固定 approval，标题 `Steward · 日期`。不进侧栏、会话列表、MCP `list_sessions`，也不做没收尾判断和压缩提示。用户发消息或跑简报时，沿用最近一个管家会话，除非它不是今天建的、上下文已到 150K、或者 Provider / 模型 / 思考等级和设置不一致——此时新建一个（运行中的不换）。新会话的第一条消息前，Hub 只对 Provider 附上管家说明、全部记忆、最新简报和上一个会话的最后 12 条消息（界面上仍只显示用户原文）。页面只显示最近一个会话的对话流，之前的按日期列在下方，点开进普通会话页。
-- **模型**：Settings 页 Steward 分组选 Provider / 模型 / 思考等级，默认 Codex + Provider 默认模型。改了之后下一条消息起换到新会话。
-- **v1 只读**：管家的 MCP 只有只读工具（`list_workspaces` / `list_sessions` / `get_session` / `list_services` / `get_service_log` / `list_schedules`）、`add_todo`（不关联项目）和上面四个管家工具；不能派生、发消息、中断、改服务和定时任务。
-- REST：`GET /api/steward`（当前会话、历史会话、简报、记忆、下次与最近一次自动简报）、`POST /api/steward/messages`（`{ text }`，仅文字）、`POST /api/steward/brief`、`POST /api/steward/memories`、`PATCH / DELETE /api/steward/memories/:id`。
-- 未做：替用户操作会话、旧对话检索、推送、简报卡片上的快捷操作、自定义星期（目前只有工作日）。
+## Room 记忆
+
+Room 顶栏的 **Room memory** 可查看、新增、编辑和删除记忆。项目默认写入 Project，Global 用于跨项目共用的偏好。Global Room 只显示和写入 Global。历史共享记忆升级后沿用原 ID，归入 Global。项目改别名后仍保留原记忆。成员在冷启动或可见记忆变化后的下一次发言收到完整分组列表。详见 `docs/room.md`。
 
 ## 推送到手机（2026-11-08）
 
@@ -285,7 +270,7 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 - **什么时候推**（`push.ts`，在 `hub.ts` 调）：
   - 会话一轮"在跑"之后落到 Finished / 等待处理 / Failed，以 Hub 状态变化为准（不漏短轮次）；用户中断的不推。桌面系统通知也按这里的时机和内容。标题 `✅ / ⏳ / ❌ 会话标题 · 项目`，正文分别是这轮最后一段回复全文、待处理的审批（命令一行摘要）或提问（问题和选项）、错误信息。
   - Hub 发的压缩提示和压缩那几轮不算落点（2026-11-10 改）：一轮结束紧接着发出提示或压缩时，按这一轮的回复立刻推，提示轮和压缩轮的 idle 不推（失败照推）；压缩带 `continueWith` 时等续跑那轮结束再推。期间用户插话、子会话回报或异步提问的答案进来，这一轮就照常推。
-  - 父会话经 `notify` 等着结果的子会话结束时不推，由父会话收尾时推；子会话等审批照推。父会话还有 `notify` 回报没到时落到 idle 也不推（如"已交给 xx 复核"），最后一个回报处理完的落点才推；回报因自动唤醒超限被跳过时推一条 `❌`，免得停住没人知道。登记只在内存，Hub 重启后父会话不再被唤醒也不会补推。管家会话不推。
+  - 父会话经 `notify` 等着结果的子会话结束时不推，由父会话收尾时推；子会话等审批照推。父会话还有 `notify` 回报没到时落到 idle 也不推（如"已交给 xx 复核"），最后一个回报处理完的落点才推；回报因自动唤醒超限被跳过时推一条 `❌`，免得停住没人知道。登记只在内存，Hub 重启后父会话不再被唤醒也不会补推。
   - 异步提问（MCP `ask_user` / `request_secret`、Codex 非阻塞提问）提交时推 `❓`，`report_to_user` 推 `📋 标题`，正文为摘要和全文。
   - Room 成员和 worker 的审批、提问、密钥请求直接打开所属 Room。worker 的完成或失败由 Room 时间线记录。Lead 或 advisor 失败时立即提醒，正常结束时等当前话题的任务结算、同 Room 成员和排队的发言全部处理完，由最后结束的成员推一次收尾回复。
 - **人在的时候不推**（2026-11-08 改）：每个页面开一条单独的 WS，在线状态变了就发 `{ type: 'presence', device, foreground, locked }`（`device` 按 `(pointer: fine)` 分 desktop / mobile；`foreground` 为页面可见且窗口有焦点）。有任一页面在前台，或电脑页面在线且没锁屏（如切去微信）时不推；电脑锁屏、合盖、没开页面，只有手机连着时推。只在内存里，Hub 重启后等页面重连再报。
@@ -294,4 +279,4 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
   - 未实测：经 `tailscale serve` 代理时 ping 是否真到浏览器（若代理代回 pong，合盖检测失效）；Chrome 内存节省模式冻结 / 丢弃标签页会断开连接，被当成离开（可把站点加进"始终保持活动"）。
 - Spug 正文末尾的 `Open in MinDeck` 使用最近一次非本机 presence Host（含端口）和与站内提醒相同的目标路径。普通及定时会话状态打开 `/s/:sessionId`，Inbox 汇报和异步请求打开对应详情，Room 提醒打开 Global 或项目 Room。尚未记录 Host 时仅发送正文。经 Tailscale 访问时，手机需要连接 Tailscale。
 - 正文直接带回复全文，不做脱敏（开发者明确不在意）。4K 字符正文实测可推。
-- 未做：推送开关 UI、按事件类型过滤、合并节流、管家简报推送。
+- 未做：推送开关 UI、按事件类型过滤、合并节流。

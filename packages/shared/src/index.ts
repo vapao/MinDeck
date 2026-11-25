@@ -19,7 +19,7 @@ export type Session = {
   /** Provider 原生会话 ID（Claude session_id / Codex threadId），首轮 init 后才有 */
   providerSessionId: string | null;
   status: SessionStatus;
-  /** AI 生成的标题；未生成时取首条用户消息开头，空会话为 null */
+  /** 会话标题；缺省时取首条用户消息首行前 80 字符，空会话为 null */
   title: string | null;
   /** 创建时指定的模型 / 思考等级（来自设置或新建页覆盖）；null 交给 Provider 默认。实际生效的模型看 session.started */
   model: string | null;
@@ -32,8 +32,6 @@ export type Session = {
   parentId: string | null;
   /** 由哪个定时任务执行时创建；它不进 Active 侧栏，只在 Automations 的运行记录里，需要用户处理或在跑时才出现。分叉出来的会话不带 */
   scheduleId?: string | null;
-  /** 管家（Steward）的一段对话：不进侧栏和会话列表，只在 Steward 页 */
-  steward?: boolean;
   roomKind?: RoomKind | null;
   roomId?: string | null;
   roomStartedSeq?: number | null;
@@ -68,17 +66,11 @@ export const permissionModeOptions: readonly SelectOption[] = [
 
 /** 应用级默认值：新建会话时未覆盖就用它；model / effort 空字符串 = 交给 Provider 默认 */
 export type ProviderDefaults = { enabled?: boolean; model: string; effort: string; permissionMode: PermissionMode };
-export type TitleSettings = { enabled: boolean; provider: ProviderId; model: string };
-/** 管家用的 Provider / 模型 / 思考等级；model / effort 空字符串 = Provider 默认。改了之后下一条消息起换新会话 */
-/** briefTime：工作日自动简报的时间，HH:mm，主机本地时间 */
-export type StewardSettings = { provider: ProviderId; model: string; effort: string; briefTime: string };
 export type Settings = {
   'agy-claude': ProviderDefaults;
   gemini: ProviderDefaults;
   claude: ProviderDefaults;
   codex: ProviderDefaults & { customInstructions: string };
-  titles: TitleSettings;
-  steward: StewardSettings;
   reviewer: { provider: ProviderId };
   room: { defaultLead: RoomProvider };
   deepseek: ProviderDefaults & { baseUrl: string; apiKeyConfigured: boolean };
@@ -437,27 +429,18 @@ export type Report = { id: string; sessionId: string; title: string; summary: st
  * GET /api/inbox：requests 是所有会话里待处理的审批与提问（按创建时间），reports 是未读汇报（新的在前）。
  * ?done=true 时改为已处理的异步提问（带 resolution，作废的为 null）与已读汇报，各取最近 50 条
  */
-export type InboxResponse = { requests: (PendingRequest & { resolution?: Resolution | null })[]; reports: Report[]; unfinished: UnfinishedSession[]; todos: Todo[] };
+export type InboxResponse = { requests: (PendingRequest & { resolution?: Resolution | null })[]; reports: Report[]; todos: Todo[] };
 /**
- * 空闲满 24 小时的顶层会话由 AI 标题同一个模型判断一次是否收尾；判为没收尾的进 Inbox。
- * 只对判断时那次活动有效：会话再有活动（updatedAt 变了）就失效，空闲满 24 小时后重新判断。?done=true 时为空
- */
-/** summary：这个会话在做什么、停在哪，给已经忘了它的用户看；概况上线前判断的为空，会被重新判断补上 */
-export type UnfinishedSession = { sessionId: string; summary: string; next: string; idleSince: string };
-
-/**
- * 轻量待办：用户手记、从会话生成、Agent 经 MCP add_todo 记。remindOn 是本地日期 YYYY-MM-DD，当天起未完成的进 Inbox（?done=true 时为空）。
+ * 轻量待办：用户手记或 Agent 经 MCP add_todo 记。remindOn 是本地日期 YYYY-MM-DD，当天起未完成的进 Inbox（?done=true 时为空）。
  * 删了关联会话，待办保留、sessionId 置空
  */
 export type Todo = { id: string; title: string; note: string; cwd: string | null; sessionId: string | null; remindOn: string | null; createdAt: string; doneAt: string | null };
 /** GET /api/todos?done=：未完成的按提醒日期（没日期的在后）排，完成的按完成时间倒序（最近 100 条） */
 export type ListTodosResponse = Todo[];
-/** POST /api/todos。带 sessionId 时，该会话 Inbox 里的"没收尾"一并移除：已由这条待办跟进 */
+/** POST /api/todos */
 export type CreateTodoBody = { title: string; note?: string; cwd?: string | null; sessionId?: string | null; remindOn?: string | null };
 /** PATCH /api/todos/:id，只改传入字段 */
 export type UpdateTodoBody = { title?: string; note?: string; cwd?: string | null; remindOn?: string | null; done?: boolean };
-/** POST /api/sessions/:id/todo-draft：用 AI 标题模型从对话最近几轮起草，未开启 AI 标题时 400 */
-export type TodoDraftResponse = { title: string; note: string };
 
 /** Agent 经 MCP wake_later 预约的唤醒：到点把 note 作为消息发回同一个会话。触发或取消后删除 */
 export type Wakeup = { id: string; sessionId: string; at: string; note: string; createdAt: string };
@@ -523,35 +506,15 @@ export type SaveSecretBody = { workspaceId: string | null; name: string; usernam
 export type UpdateSecretBody = { workspaceId: string | null; username: string | null; description: string; value?: string };
 export type SecretValueResponse = { value: string };
 
-// ---- 管家 Steward ----
-
-/** 管家经 MCP publish_brief 发布的简报，Markdown */
-export type StewardBrief = { id: string; sessionId: string; body: string; createdAt: string };
-/** 长期记忆，一条一句；管家经 remember / forget 维护，用户在页面上也能改 */
-export type StewardMemory = { id: string; text: string; createdAt: string; updatedAt: string };
-/**
- * GET /api/steward：sessionId 是最近一个管家会话（还没有为 null），sessions 是全部管家会话（新的在前）。
- * briefs 新的在前，最近 30 份。lastAutoBrief 是最近一次自动简报的日期和失败原因
- */
-export type StewardResponse = {
-  sessionId: string | null;
-  sessions: { id: string; title: string | null; status: SessionStatus; createdAt: string }[];
-  briefs: StewardBrief[];
-  memories: StewardMemory[];
-  nextAutoBriefAt: string;
-  lastAutoBrief: { date: string; error: string | null } | null;
-};
-/** POST /api/steward/messages：可能换到新会话，返回实际发往的会话 */
-export type StewardMessageBody = { text: string };
-export type StewardMessageResponse = SendMessageResponse & { sessionId: string };
+export type MemoryScope = 'project' | 'global';
+export type RoomMemory = { id: string; scope: MemoryScope; text: string; createdAt: string; updatedAt: string };
 
 /** GET / PUT /api/settings */
 export type SettingsResponse = Settings;
-export type UpdateSettingsBody = Omit<Settings, 'agy-claude' | 'gemini' | 'codex' | 'deepseek' | 'steward' | 'reviewer' | 'room'> & {
+export type UpdateSettingsBody = Omit<Settings, 'agy-claude' | 'gemini' | 'codex' | 'deepseek' | 'reviewer' | 'room'> & {
   'agy-claude'?: ProviderDefaults;
   gemini?: ProviderDefaults;
   codex: ProviderDefaults & { customInstructions?: string };
-  steward?: StewardSettings;
   reviewer?: Settings['reviewer'];
   room?: Settings['room'];
   /** apiKey 省略保留原值；空字符串清除。普通设置响应不含密钥。 */

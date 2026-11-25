@@ -10,7 +10,7 @@ import websocket from '@fastify/websocket';
 import { registerAttachmentRoutes } from './attachment-routes';
 import fastifyStatic from '@fastify/static';
 import { maxAttachmentsPerMessage, providerIds, roomProviders, secretNamePattern } from '@mindeck/shared';
-import type { RoomReviewBody, RoomMessageBody, RoomInterruptBody, UpdateRoomConfigBody, StewardMessageBody } from '@mindeck/shared';
+import type { RoomReviewBody, RoomMessageBody, RoomInterruptBody, UpdateRoomConfigBody, MemoryScope } from '@mindeck/shared';
 import type { StartReviewBody } from '@mindeck/shared';
 import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleConfig, UpdateSecretBody, SendMessageBody, ServerMessage, SkillInput, SkillImportBody, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
 import { openStore } from './store/db';
@@ -25,7 +25,6 @@ import { mindeckMcpFor, registerMcpRoute } from './mcp';
 import { readUpdateStatus } from './update-status';
 import { createScheduler } from './schedules';
 import { createRooms } from './room';
-import { createSteward } from './steward';
 import { createPush } from './push';
 
 const repoRoot = resolve(import.meta.dirname, '../../..');
@@ -45,9 +44,8 @@ const push = createPush(store);
 const skills = createSkillLibrary(resolve(dirname(dbPath), 'skills'));
 const hub = createHub(store, attachments, (sessionId) => mindeckMcpFor(`http://127.0.0.1:${port}/mcp`, sessionId), push, undefined, undefined, skills);
 const services = createServices(store, resolve(dirname(dbPath), 'logs/services'));
-const steward = createSteward(store, hub, services, resolve(dirname(dbPath), 'steward'));
 const rooms = createRooms(store, hub, attachments, resolve(dirname(dbPath), 'room'));
-const scheduler = createScheduler(store, hub, undefined, steward.tick);
+const scheduler = createScheduler(store, hub);
 // 源码运行保留默认项目；安装版通过环境变量跳过，让用户在 Projects 添加目录。
 if (process.env.MINDECK_SEED_WORKSPACE !== '0' && store.listWorkspaces().length === 0) store.createWorkspace({ id: randomUUID(), path: repoRoot, alias: basename(repoRoot), createdAt: new Date().toISOString() });
 
@@ -222,7 +220,7 @@ const providerDefaults = {
 };
 app.put<{ Body: UpdateSettingsBody }>(
   '/api/settings',
-  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { room: { type: 'object', required: ['defaultLead'], additionalProperties: false, properties: { defaultLead: { enum: roomProviders } } }, reviewer: { type: 'object', required: ['provider'], additionalProperties: false, properties: { provider: { enum: providerIds } } }, titles: { type: 'object', required: ['enabled', 'provider', 'model'], properties: { enabled: { type: 'boolean' }, provider: { type: 'string' }, model: { type: 'string' } } }, steward: { type: 'object', required: ['provider', 'model', 'effort', 'briefTime'], properties: { provider: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, briefTime: { type: 'string' } } }, claude: providerDefaults, 'agy-claude': providerDefaults, gemini: providerDefaults, codex: { ...providerDefaults, properties: { ...providerDefaults.properties, customInstructions: { type: 'string' } } }, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
+  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { room: { type: 'object', required: ['defaultLead'], additionalProperties: false, properties: { defaultLead: { enum: roomProviders } } }, reviewer: { type: 'object', required: ['provider'], additionalProperties: false, properties: { provider: { enum: providerIds } } }, claude: providerDefaults, 'agy-claude': providerDefaults, gemini: providerDefaults, codex: { ...providerDefaults, properties: { ...providerDefaults.properties, customInstructions: { type: 'string' } } }, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
   (req) => {
     const wasPaused = rooms.get().config().lead === null;
     hub.updateSettings(req.body);
@@ -358,12 +356,6 @@ app.post<{ Params: { id: string } }>('/api/reports/:id/read', (req) => {
   return { ok: true };
 });
 
-app.post<{ Params: { id: string } }>('/api/sessions/:id/review/dismiss', (req) => {
-  hub.dismissReview(req.params.id);
-  return { ok: true };
-});
-app.post<{ Params: { id: string } }>('/api/sessions/:id/todo-draft', (req) => hub.todoDraft(req.params.id));
-
 app.get<{ Querystring: { done?: boolean } }>('/api/todos', { schema: { querystring: { type: 'object', properties: { done: { type: 'boolean' } } } } }, (req, reply) =>
   reply.header('cache-control', 'no-store').send(hub.listTodos(req.query.done ?? false)));
 app.post<{ Body: CreateTodoBody }>('/api/todos', { schema: { body: { type: 'object', required: ['title'], properties: { title: { type: 'string' } } } } }, (req) => hub.createTodo(req.body));
@@ -379,18 +371,23 @@ app.delete<{ Params: { id: string } }>('/api/wakeups/:id', (req) => {
   return { ok: true };
 });
 
-app.get('/api/steward', (_req, reply) => reply.header('cache-control', 'no-store').send(steward.view()));
-app.post<{ Body: StewardMessageBody }>('/api/steward/messages', { schema: { body: { type: 'object', additionalProperties: false, required: ['text'], properties: { text: { type: 'string', minLength: 1 } } } } },
-  (req, reply) => reply.code(202).send(steward.send(req.body.text)));
-app.post('/api/steward/brief', async (_req, reply) => reply.code(202).send(await steward.brief()));
-const memoryBody = { schema: { body: { type: 'object', additionalProperties: false, required: ['text'], properties: { text: { type: 'string', minLength: 1 } } } } };
-app.post<{ Body: { text: string } }>('/api/steward/memories', memoryBody, (req, reply) => reply.code(201).send(steward.remember(req.body.text, true)));
-app.patch<{ Params: { id: string }; Body: { text: string } }>('/api/steward/memories/:id', memoryBody, (req) => {
-  steward.updateMemory(req.params.id, req.body.text);
+
+type MemoryParams = { roomId: string; id: string };
+const memoryPath = '/api/rooms/:roomId/memories';
+const memoryText = { type: 'string', minLength: 1 };
+app.get<{ Params: MemoryParams }>(memoryPath, (req, reply) =>
+  reply.header('cache-control', 'no-store').send(rooms.get(req.params.roomId).listMemories()));
+app.post<{ Params: MemoryParams; Body: { text: string; scope?: MemoryScope } }>(memoryPath, {
+  schema: { body: { type: 'object', required: ['text'], additionalProperties: false, properties: { text: memoryText, scope: { enum: ['project', 'global'] } } } },
+}, (req, reply) => reply.code(201).send(rooms.get(req.params.roomId).remember(req.body.text, req.body.scope)));
+app.patch<{ Params: MemoryParams; Body: { text: string } }>(memoryPath + '/:id', {
+  schema: { body: { type: 'object', required: ['text'], additionalProperties: false, properties: { text: memoryText } } },
+}, (req) => {
+  rooms.get(req.params.roomId).updateMemory(req.params.id, req.body.text);
   return { ok: true };
 });
-app.delete<{ Params: { id: string } }>('/api/steward/memories/:id', (req) => {
-  steward.forget(req.params.id, true);
+app.delete<{ Params: MemoryParams }>(memoryPath + '/:id', (req) => {
+  rooms.get(req.params.roomId).forget(req.params.id);
   return { ok: true };
 });
 
@@ -423,7 +420,7 @@ for (const base of ['/api/room', '/api/rooms/:roomId']) {
 app.get<{ Params: { roomId: string } }>('/api/rooms/:roomId/reviews/status', (req) => rooms.get(req.params.roomId).reviewStatus());
 app.post<{ Params: { roomId: string } }>('/api/rooms/:roomId/reset', (req) => rooms.get(req.params.roomId).reset());
 
-registerMcpRoute(app, hub, store, services, scheduler, steward, rooms);
+registerMcpRoute(app, hub, store, services, scheduler, rooms);
 
 // 浏览器允许任意站点跨站发起 WebSocket（§11.3 Origin 检查）：Origin 存在时必须与访问的 Host 一致；非浏览器客户端没有 Origin，放行
 const checkOrigin = (req: { headers: { origin?: string; host?: string } }) => !req.headers.origin || req.headers.origin.endsWith(`//${req.headers.host}`);

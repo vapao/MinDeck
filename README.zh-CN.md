@@ -19,7 +19,7 @@
 
 - 多会话并行，Claude / Codex / DeepSeek / Gemini 统一界面，会话中途可切换 Provider
 - 审批卡、提问卡；权限模式默认逐项审批，可按会话改为 bypass
-- Inbox：Agent 通过 MCP 工具 `ask_user` / `report_to_user` / `wake_later` / `add_todo` 提问、汇报、预约唤醒、记待办；空闲会话的"没收尾"提醒
+- Inbox：Agent 通过 MCP 工具 `ask_user` / `report_to_user` / `wake_later` / `add_todo` 提问、汇报、预约唤醒、记待办。到期未完成待办进入 Inbox
 - 定时任务（Automations）、轻量待办
 - 改动侧栏（Git diff、单文件回退）、文件预览与编辑、`@` 文件 / `#` 会话 / `$` skill 补全
 - PWA，手机可添加到主屏幕

@@ -19,7 +19,7 @@ Single user, self-hosted. Not a SaaS, no accounts.
 
 - Parallel sessions with Claude, Codex, DeepSeek and Gemini in one UI; switch providers mid-session
 - Approval and question cards; sessions ask for approval by default and can be switched to bypass individually
-- Inbox: agents ask, report, schedule their own wake-ups and add todos through the MCP tools `ask_user`, `report_to_user`, `wake_later` and `add_todo`; idle sessions that look unfinished get a reminder
+- Inbox: agents ask, report, schedule their own wake-ups and add todos through the MCP tools `ask_user`, `report_to_user`, `wake_later` and `add_todo`. Due todos appear in the Inbox
 - Scheduled tasks (Automations) and lightweight todos
 - Changes panel (Git diff, per-file discard), file preview and editing, `@` file / `#` session / `$` skill completion
 - PWA, can be added to a phone's home screen

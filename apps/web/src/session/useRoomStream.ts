@@ -125,13 +125,10 @@ export function useRoomStream(roomId: string) {
         }
         if (msg.type === 'room.entry') {
           if (msg.entry.roomId !== roomId || msg.entry.seq <= latest) return
-          if (msg.entry.kind === 'task.started' || msg.entry.kind === 'task.completed') {
-            void client.invalidateQueries({ queryKey: ['roomTasks', roomId] })
-            if (msg.entry.kind === 'task.completed') {
-              const target = { workspaceId: roomId }
-              void client.invalidateQueries({ queryKey: ['changes', target] })
-              void client.invalidateQueries({ queryKey: ['projectFiles', fileTargetUrl(target)] })
-            }
+          if (msg.entry.kind === 'task.completed') {
+            const target = { workspaceId: roomId }
+            void client.invalidateQueries({ queryKey: ['changes', target] })
+            void client.invalidateQueries({ queryKey: ['projectFiles', fileTargetUrl(target)] })
           }
           latest = msg.entry.seq
           if (document.visibilityState === 'visible' && isRoomProgress(msg.entry)) {

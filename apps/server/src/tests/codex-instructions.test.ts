@@ -20,7 +20,7 @@ test('manual Codex sessions keep the instructions saved at creation', () => {
     const original = hub.createSession('codex', dir);
     hub.updateSettings({ ...defaults, codex: { ...defaults.codex, customInstructions: 'Write plain English.' } });
     const manual = hub.createSession('codex', dir);
-    for (const override of [{ parentId: manual.id }, { scheduleId: 'schedule' }, { steward: true }]) {
+    for (const override of [{ parentId: manual.id }, { scheduleId: 'schedule' }]) {
       assert.equal(store.getCodexInstructions(hub.createSession('codex', dir, override).id), null);
     }
     assert.equal(store.getCodexInstructions(hub.createSession('claude', dir).id), null);

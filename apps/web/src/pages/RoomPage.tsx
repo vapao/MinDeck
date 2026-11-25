@@ -1,7 +1,7 @@
 import { useChatViewport } from '../session/useChatViewport'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
-import { MessagesSquare, PanelRight, Square } from 'lucide-react'
+import { BookOpen, MessagesSquare, PanelRight, Square } from 'lucide-react'
 import { globalRoomId, skillToken, roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
 import { api } from '../api'
 import { navigate } from '../router'
@@ -14,8 +14,8 @@ import { ConnectionBanner } from '../components/ConnectionBanner'
 import { ErrorCard } from '../components/ErrorCard'
 import { Loading } from '../components/Loading'
 import { ChangesPanel } from '../components/ChangesPanel'
-import { ProjectSidebar, TasksTab, useSidebarToggle } from '../components/ProjectSidebar'
-import { RoomTasksPanel } from '../components/RoomTasksPanel'
+import { useSidebarToggle } from '../components/ProjectSidebar'
+import { RoomMemoryDialog } from '../components/RoomMemoryDialog'
 import panelStyles from '../components/ChangesPanel.module.css'
 import { RoomTaskCard } from '../components/RoomTaskCard'
 import { LiveElapsed } from '../components/TurnRow'
@@ -23,7 +23,7 @@ import { roomDraftKey } from '../session/drafts'
 import { RoomComposer } from '../components/RoomComposer'
 import { Select } from '../components/Select'
 import { NavigationTitle } from '../components/MobileNavigation'
-import { formatElapsed } from '../components/useElapsed'
+import { formatElapsed, useElapsed } from '../components/useElapsed'
 import { useAutoHideScrollbar } from '../session/useAutoHideScrollbar'
 import { roomBusy, useRoomStream, type RoomReply } from '../session/useRoomStream'
 import { useMediaQuery } from '../session/useMediaQuery'
@@ -71,7 +71,19 @@ function PendingCard({ request, session, alias }: { request: PendingRequest; ses
   </section>
 }
 
+function ActiveTaskRow({ worker, waiting, connected }: { worker: Session; waiting: boolean; connected: boolean }) {
+  const seconds = useElapsed(worker.createdAt, true)
+  const title = worker.title || 'Room task'
+  return <button type="button" className={styles.activeTask} data-waiting={waiting || undefined}
+    title={title} disabled={!connected || !worker.id} onClick={() => navigate('/s/' + worker.id)}>
+    <span className={styles.taskDot} role="img" aria-label={waiting ? 'Waiting for you' : 'Running'} />
+    <code>{worker.roomKind}</code><span className={styles.taskTitle}>{title}</span>
+    <span className={styles.taskElapsed}>{formatElapsed(seconds)}</span>
+  </button>
+}
+
 export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryResult<RoomSummary[]> }) {
+  const [memoryOpen, setMemoryOpen] = useState(false)
   const client = useQueryClient()
   const { state, snapshot, prepend, notFound } = useRoomStream(roomId)
   const listed = rooms.data?.some((r) => r.roomId === roomId)
@@ -150,7 +162,6 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
   const refreshRooms = () => { void client.invalidateQueries({ queryKey: ['rooms'] }) }
   const reset = useMutation({ mutationFn: () => api.resetRoom(roomId), onSuccess: refreshRooms })
   const roomName = roomId === globalRoomId ? 'Global' : rooms.data?.find((r) => r.roomId === roomId)?.workspace?.alias ?? room?.workspace?.alias
-  const tasks = room && <RoomTasksPanel room={room} draftKey={draftKey} />
   return <div ref={pageRef} className={styles.page}>
     <header className={styles.topbar}>
       {desktop && <MessagesSquare size={18} />}<h1><NavigationTitle>{roomName ?? 'Room'}</NavigationTitle></h1>
@@ -160,9 +171,15 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
           options={available.map((p) => ({ value: p, label: providerName[p] }))}
           disabled={!available.length || !connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
       </div>}
-      {desktop && room && <button type="button" className={panelStyles.iconButton} data-active={showPanel || undefined} aria-label="Room panel" aria-expanded={showPanel} onClick={togglePanel} title="Show / hide Room panel"><PanelRight size={16} /></button>}
+      {room && <button type="button" className={panelStyles.iconButton} aria-label="Room memory" title="Room memory" onClick={() => setMemoryOpen(true)}><BookOpen size={16} /></button>}
+      {desktop && room?.workspace && <button type="button" className={panelStyles.iconButton} data-active={showPanel || undefined} aria-label="Room panel" aria-expanded={showPanel} onClick={togglePanel} title="Show / hide Room panel"><PanelRight size={16} /></button>}
     </header>
+    {memoryOpen && <RoomMemoryDialog roomId={roomId} onClose={() => setMemoryOpen(false)} />}
     <div className={styles.body}><div className={styles.chat}>
+    {!!room?.tasks.length && <section className={styles.activeTasks} aria-label="Active tasks">
+      {room.tasks.map((worker) => <ActiveTaskRow key={worker.id} worker={worker} connected={connected}
+        waiting={worker.status === 'waiting_user' || room.pendingRequests.some((r) => r.sessionId === worker.id)} />)}
+    </section>}
     <ConnectionBanner connection={state.connection} replay={state.replay} />
     <div className={styles.viewport} ref={viewport} onScroll={(e) => {
       const el = e.currentTarget
@@ -213,9 +230,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
         onSent={() => { refreshRooms(); pinned.current = true; if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }} />
     </div></footer>}
     </div>
-    {desktop && showPanel && room && (room.workspace
-      ? <ChangesPanel target={{ workspaceId: room.workspace.id }} cwd={room.workspace.path} tasks={tasks} taskCount={room.tasks.length} />
-      : <ProjectSidebar room tabs={<TasksTab active count={room.tasks.length} />}>{tasks}</ProjectSidebar>)}
+    {desktop && showPanel && room?.workspace && <ChangesPanel target={{ workspaceId: room.workspace.id }} cwd={room.workspace.path} />}
     </div>
   </div>
 }

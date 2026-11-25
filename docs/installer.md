@@ -7,7 +7,7 @@
 ## 目录与生命周期
 
 - `~/.mindeck/app/`：Node、服务端单文件 bundle、前端 dist、从 npm 安装的 Claude / Codex 平台可执行文件、脚本和助手副本，升级整体替换。
-- `~/.mindeck/data/`：SQLite、uploads、logs、steward；升级及卸载均保留。
+- `~/.mindeck/data/`：SQLite、uploads、logs、room；升级及卸载均保留。
 - `~/.mindeck/MinDeck Finder.app`：稳定路径的已编译助手，注册 `mindeck-finder:`；没有常驻进程。
 - `~/.mindeck/install.json`：安装版本、端口和 launchd label；升级沿用端口及 label。
 - `~/Library/LaunchAgents/com.mindeck.hub.plist`：当前用户登录后启动、异常退出重启。安装时复制当前 shell 的代理变量；改代理后重跑安装命令。

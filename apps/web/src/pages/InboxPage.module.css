@@ -115,8 +115,7 @@
   background: var(--accent-bg-2);
   color: var(--accent);
 }
-.rowIcon[data-type='report'],
-.rowIcon[data-type='unfinished'] {
+.rowIcon[data-type='report'] {
   background: var(--surface-3);
   color: var(--text-2);
 }
@@ -413,24 +412,6 @@
   }
 }
 
-/* 没收尾的会话 / 到期待办的详情 */
-.nextStep {
-  margin-top: 4px;
-  padding: 12px 14px;
-  border: 1px solid var(--accent-border);
-  border-radius: var(--radius-card);
-  background: var(--accent-bg);
-  color: var(--text-strong);
-  font-size: 14px;
-  line-height: 1.6;
-}
-.nextLabel {
-  display: block;
-  margin-bottom: 2px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--accent);
-}
 .meta {
   margin-top: 10px;
   font-size: 12px;

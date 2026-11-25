@@ -8,7 +8,7 @@ Mac Mini 上自托管的 Claude / Codex / DeepSeek / Gemini 多端控制台：Ag
 
 | 文档 | 内容 |
 |---|---|
-| `docs/features.md` | 已实现功能（切片 1–17、DeepSeek、AI 标题）的行为、边界、未做项。改某功能前先读对应段 |
+| `docs/features.md` | 已实现功能（切片 1–17、DeepSeek、Room 记忆）的行为、边界、未做项。改某功能前先读对应段 |
 | `docs/remote_agent_hub_technical_plan.md` | 技术方案：架构、事件协议（§7）、持久化（§12）、API（§14）、P0 验证记录（§16） |
 | `docs/ui-design-spec.md` | UI 规范，前端实现以它为准 |
 | `docs/file-preview.md` | 文件预览、文件树、高亮的限制与边界 |

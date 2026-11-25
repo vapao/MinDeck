@@ -11,9 +11,10 @@ import type { RoomServerMessage, ServerMessage, Session } from '@mindeck/shared'
 import { openStore } from '../store/db';
 
 const json = (method: string, body: unknown) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, seed?: (path: string) => void) {
   const root = mkdtempSync(join(tmpdir(), 'mindeck-room-http-'));
   const path = join(root, 'hub.db');
+  seed?.(path);
   const store = openStore(path);
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/main.ts'], {
     cwd: resolve(import.meta.dirname, '../..'), stdio: ['ignore', 'pipe', 'pipe'],
@@ -220,4 +221,52 @@ test('workspace file routes enforce registration, preview boundaries and overlap
   assert.equal((await fetch(base + '/files', json('DELETE', entry))).status, 200);
   store.deleteWorkspace('project');
   assert.equal((await fetch(base + '/changes')).status, 404);
+});
+
+test('legacy memory migrates idempotently and retired settings and sessions stay out of the API', async (t) => {
+  const { url, root, store, path } = await fixture(t, (path) => {
+    const db = new DatabaseSync(path);
+    db.exec(`
+      CREATE TABLE steward_memories (id TEXT PRIMARY KEY, text TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      INSERT INTO steward_memories VALUES ('legacy', 'Original', 'before', 'before');
+      CREATE TABLE steward_briefs (id TEXT PRIMARY KEY, session_id TEXT, body TEXT, created_at TEXT);
+      INSERT INTO steward_briefs VALUES ('brief', 'old', 'History', 'before');
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, cwd TEXT, provider_session_id TEXT, status TEXT, created_at TEXT, updated_at TEXT, steward INTEGER, review_state TEXT);
+      INSERT INTO sessions VALUES ('old', 'codex', '/old', NULL, 'idle', 'before', 'before', 1, 'open');
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO settings VALUES ('defaults','{"titles":{"provider":"removed"},"steward":{"briefTime":"invalid"},"codex":{"customInstructions":"preserved"}}');
+    `);
+    db.close();
+  });
+  const get = async (route: string) => {
+    const response = await fetch(url + '/api/' + route);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const settings = await get('settings');
+  assert.equal(settings.codex.customInstructions, 'preserved');
+  assert.ok(!('steward' in settings) && !('titles' in settings));
+  assert.deepEqual(await get('sessions'), []);
+  assert.deepEqual(await get('inbox'), { requests: [], reports: [], todos: [] });
+  const history = new DatabaseSync(path);
+  try {
+    assert.equal(history.prepare('SELECT count(*) AS n FROM sessions WHERE steward = 1').get()!.n, 1);
+    assert.equal(history.prepare('SELECT body FROM steward_briefs').get()!.body, 'History');
+  } finally { history.close(); }
+  const global = 'rooms/global/memories';
+  assert.deepEqual(await get(global), [{ id: 'legacy', scope: 'global', text: 'Original', createdAt: 'before', updatedAt: 'before' }]);
+  for (const id of ['a', 'b']) store.createWorkspace({ id, path: join(root, id), alias: id, createdAt: 'now' });
+  const created = await fetch(url + '/api/rooms/a/memories', json('POST', { text: 'Private' }));
+  assert.equal(created.status, 201);
+  const memory = await created.json();
+  assert.equal(memory.scope, 'project');
+  for (const roomId of ['b', 'global']) {
+    const route = 'rooms/' + roomId + '/memories';
+    assert.deepEqual((await get(route)).map((m: { id: string }) => m.id), ['legacy']);
+    const item = url + '/api/' + route + '/' + memory.id;
+    assert.equal((await fetch(item, json('PATCH', { text: 'Changed' }))).status, 404);
+    assert.equal((await fetch(item, { method: 'DELETE' })).status, 404);
+  }
+  assert.ok((await get('rooms/a/memories')).some((m: { text: string }) => m.text === 'Private'));
+  assert.equal((await fetch(url + '/api/rooms/a/memories', json('POST', { text: 'Invalid', scope: 'other' }))).status, 400);
 });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, FileDiff, Folder, RefreshCw, Server } from 'lucide-react'
 import type { ChangedFile } from '@mindeck/shared'
@@ -6,7 +6,7 @@ import { showDiff } from './FilePreview'
 import { FilesPanel } from './FilesPanel'
 import { ServicesPanel, useServices } from './ServicesPanel'
 import { api, type FileTarget } from '../api'
-import { ProjectSidebar, TasksTab } from './ProjectSidebar'
+import { ProjectSidebar } from './ProjectSidebar'
 import { dialog } from './Dialog'
 import { useSessions } from '../session/useSessions'
 import styles from './ChangesPanel.module.css'
@@ -14,7 +14,7 @@ import styles from './ChangesPanel.module.css'
 // 项目侧栏（桌面端）：改动 diff、文件管理与项目服务。
 // version 在一轮结束 / 工具完成时递增，面板据此节流刷新，不轮询。
 
-type Props = { target: FileTarget; cwd: string; version?: number; busy?: boolean; onReview?: () => void; tasks?: ReactNode; taskCount?: number }
+type Props = { target: FileTarget; cwd: string; version?: number; busy?: boolean; onReview?: () => void }
 
 // 目录树：只含有改动的路径；只有一个子目录的目录链压成一行（apps/web/src）
 type TreeNode = { name: string; dirs: TreeNode[]; files: ChangedFile[] }
@@ -109,15 +109,15 @@ export function useDiscardChange(target: FileTarget, files: ChangedFile[], busy:
   }
 }
 
-export function ChangesPanel({ target, cwd, version = 0, busy = false, onReview, tasks, taskCount = 0 }: Props) {
+export function ChangesPanel({ target, cwd, version = 0, busy = false, onReview }: Props) {
   const changes = useQuery({ queryKey: ['changes', target], queryFn: () => api.listChanges(target) })
   const sessions = useSessions()
   const activeSessions = sessions.data?.filter((s) => s.status === 'running' || s.status === 'waiting_user' || (s.backgroundTasks ?? 0) > 0).map((s) => s.id).sort().join(',')
   const [discarding, setDiscarding] = useState(false)
   const tabKey = 'workspaceId' in target ? 'roomTab:' + target.workspaceId : null
-  const [tab, setTab] = useState(() => {
+  const [tab, setTab] = useState<string>(() => {
     const saved = tabKey && sessionStorage.getItem(tabKey)
-    return saved && ['files', 'services', 'tasks'].includes(saved) ? saved : 'changes'
+    return saved === 'files' || saved === 'services' ? saved : 'changes'
   })
   const selectTab = (next: string) => {
     if (tabKey) sessionStorage.setItem(tabKey, next)
@@ -143,11 +143,10 @@ export function ChangesPanel({ target, cwd, version = 0, busy = false, onReview,
     try { return await discardFile(path) } finally { setDiscarding(false) }
   }
   return (
-    <ProjectSidebar room={!!tasks} tabs={<>
+    <ProjectSidebar room={'workspaceId' in target} tabs={<>
         <button type="button" className={styles.tab} aria-pressed={tab === 'changes'} onClick={() => selectTab('changes')}><FileDiff size={14} />Changes{changes.data?.git && <code className={styles.count}>{files.length}</code>}</button>
         <button type="button" className={styles.tab} aria-pressed={tab === 'files'} onClick={() => selectTab('files')}><Folder size={14} />Files</button>
         <button type="button" className={styles.tab} aria-pressed={tab === 'services'} onClick={() => selectTab('services')}><Server size={14} />Services{services.data?.some((s) => s.running && workspaceId === s.workspaceId) && <span className={styles.runningDot} />}</button>
-        {tasks && <TasksTab count={taskCount} active={tab === 'tasks'} onClick={() => selectTab('tasks')} />}
       </>}>
       <section className={styles.filesPane} style={{ display: tab === 'changes' ? 'flex' : 'none' }}>
       <div className={styles.sectionHead}>
@@ -171,7 +170,6 @@ export function ChangesPanel({ target, cwd, version = 0, busy = false, onReview,
       </section>
       <FilesPanel target={target} active={tab === 'files'} version={version} busy={busy || discarding} activity={activeSessions} />
       <ServicesPanel key={cwd} cwd={cwd} active={tab === 'services'} />
-      {tab === 'tasks' && tasks}
     </ProjectSidebar>
   )
 }
