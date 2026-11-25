@@ -76,11 +76,12 @@ R1: [★ Codex · 24%]  [Claude · 78%]
 R2: [★ Codex · 24%]  [Claude · 78%]  [Gemini · 12%]  [DeepSeek]
 ```
 
+- **默认 Lead**：Global 和项目 Room 跟随 Settings → Features → Room 的 Default lead，初始为 Codex。在某个 Room 顶栏切换 Lead 后，该 Room 记住自己的选择。首选成员不可用时，按 Codex、Claude、Gemini、DeepSeek、AGY Claude 的顺序回退；首选恢复可用后自动切回。
 - **额度水位直显**：复用 `GET /api/usage` 缓存，展示各 Provider 当前主控窗口（优先周窗口或利用率更高者）的百分比；当周用量超过时间均匀参考线或利用率 ≥ 90% 时，百分比以 `--danger` 着色警示。DeepSeek 未配置 API Key 时芯片置灰禁用。
 - **确定本轮出场集合 `speakers`**：
   1. 识别消息开头或空白后的 `@codex`、`@claude`、`@gemini`、`@deepseek`、`@all`，忽略大小写。`@all` 展开为当前全部可用成员。
   2. 消息中有有效点名，或 API 请求传入非空 `speakers` 时，只有这两处指定的成员在本轮发言，重复点名只算一次。
-  3. 两处都没有指定成员时，使用当前点亮的芯片（默认仅点亮 Codex）。单轮点名保留常驻设置。Lead 入选时排在首位。
+  3. 两处都没有指定成员时，使用当前点亮的芯片（未保存过芯片选择时仅点亮当前可用的 Lead）。单轮点名保留常驻设置。Lead 入选时排在首位。
 - **附件兼容处理**：用户消息支持与普通会话一致的最多 5 个附件（图片与文件）。R2 接入 DeepSeek Pro 时，若消息含原生图片且本轮出场含 DeepSeek Pro，发送前提示移除图片或取消勾选 DeepSeek。
 
 ### 4.2 同轮并发与多轮交锋

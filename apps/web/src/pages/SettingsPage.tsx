@@ -15,7 +15,7 @@ import layout from './SettingsPage.module.css'
 // 应用级默认值：新建会话时用；已有会话不受影响。是否生效看会话头部的模型标签。
 
 type SettingsTab = 'providers' | 'features' | 'mac' | 'secrets'
-type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'reviewer' | 'titles' | 'steward'
+type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'reviewer' | 'titles' | 'steward' | 'room'
 
 const tabs: readonly { id: SettingsTab; label: string }[] = [
   { id: 'providers', label: 'Providers' },
@@ -674,6 +674,21 @@ export function SettingsPage() {
               </div>
               {sectionErrors.reviewer && <div className={styles.error}>{sectionErrors.reviewer}</div>}
             </section>
+            {settings.room && (
+              <section className={layout.section} aria-labelledby="room-heading">
+                <div className={layout.sectionHead}><h2 id="room-heading">Room</h2></div>
+                <div className={`${styles.field} ${layout.field}`}>
+                  <span>Default lead</span>
+                  <Select ariaLabel="Default lead" value={settings.room.defaultLead}
+                    placeholder={`${providerName[settings.room.defaultLead]} (unavailable)`}
+                    disabled={!availableProviders(settings).length}
+                    options={availableProviders(settings).map((value) => ({ value, label: providerName[value] }))}
+                    onChange={(value) => void commitServer('room', (base) => ({ ...base, room: { defaultLead: value as ProviderId } }))} />
+                </div>
+                <p className={layout.connectionInfo}>Rooms follow this default until you choose a lead in the Room.</p>
+                {sectionErrors.room && <div className={styles.error}>{sectionErrors.room}</div>}
+              </section>
+            )}
             {settings.titles && (
               <section className={layout.section} aria-labelledby="titles-heading">
                 <div className={layout.sectionHead}><h2 id="titles-heading">AI session titles</h2></div>

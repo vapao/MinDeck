@@ -53,18 +53,17 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     store.setState(receiptKey, Math.min(latestResult(), oldCursor));
   }
   const deliveredMemory = new Map<RoomProvider, string>();
-  function availableMembers() {
-    const settings = hub.settings();
-    return roomProviders.filter((p) => !getProviderUnavailableReason(settings, p));
-  }
   const requireAvailable = hub.requireAvailable;
-  function config(available = availableMembers()): RoomConfig {
-    const lead = store.getState<RoomProvider>(stateKey('lead')) ?? 'codex';
-    const enabled = store.getState<RoomProvider[]>(stateKey('enabled')) ?? [roomId === globalRoomId ? 'codex' : lead];
+  function roomOptions() {
+    const settings = hub.settings();
+    const available = roomProviders.filter((p) => !getProviderUnavailableReason(settings, p));
+    const lead = store.getState<RoomProvider>(stateKey('lead')) ?? settings.room.defaultLead;
+    const enabled = store.getState<RoomProvider[]>(stateKey('enabled')) ?? [lead];
     const current = available.includes(lead) ? lead : available[0] ?? null;
     const speakers = enabled.length === 1 && enabled[0] === lead && current ? [current] : enabled.filter((p) => available.includes(p));
-    return { lead: current, enabled: speakers };
+    return { available, config: { lead: current, enabled: speakers } };
   }
+  const config = (): RoomConfig => roomOptions().config;
   const broadcast = (msg: RoomServerMessage) => { for (const listener of listeners) listener(msg); };
   const publish = (entry: RoomEntry) => broadcast({ type: 'room.entry', entry });
   const boundWorkspace = () => roomId === globalRoomId ? null : store.getWorkspace(roomId) ?? null;
@@ -77,8 +76,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     }));
     const workers = [...tasks.keys()].map((id) => store.getSession(id)).filter((s): s is Session => !!s);
     const pendingRequests = [...cursors.map((m) => m.sessionId), ...tasks.keys()].flatMap(store.pendingBySession);
-    const available = availableMembers();
-    return { roomId, workspace: boundWorkspace(), hasConversation: store.roomHasConversation(roomId), available, config: config(available), members, tasks: workers, pendingRequests };
+    return { roomId, workspace: boundWorkspace(), hasConversation: store.roomHasConversation(roomId), ...roomOptions(), members, tasks: workers, pendingRequests };
   }
   const changed = () => { if (listeners.size) broadcast({ type: 'room.state', state: state() }); };
   const unwatch = (id: string) => { watched.get(id)?.(); watched.delete(id); };
@@ -370,8 +368,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
           remaining -= body.length;
         }
       }
-      const available = availableMembers();
-      const { lead, enabled } = config(available);
+      const { available, config: { lead, enabled } } = roomOptions();
       const selected = roomSpeakers(text.match(roomMention) ?? [], enabled, available, speakers);
       selected.forEach(requireAvailable);
       if (!lead) throw new HubError(400, 'No available Room providers. Enable a provider in Settings.');
@@ -392,8 +389,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       return { files: files.length, busy: !!hub.repositoryBusyReason(project.path) };
     },
     async review({ kind, provider: selected, focus }: RoomReviewBody) {
-      const available = availableMembers();
-      const provider = selected ?? defaultRoomReviewer(kind, config(available), available);
+      const { available, config: roomConfig } = roomOptions();
+      const provider = selected ?? defaultRoomReviewer(kind, roomConfig, available);
       if (!provider) throw new HubError(400, 'No available Room providers. Enable a provider in Settings.');
       requireAvailable(provider);
       const title = kind === 'plan' ? 'Plan review' : reviewTitles[kind];

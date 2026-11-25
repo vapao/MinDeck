@@ -839,6 +839,41 @@ test('project and global Rooms isolate prompts, members, configuration, streams,
   assert.ok(local.page().entries.every((e) => e.roomId === 'w'));
 });
 
+test('existing global and project Rooms follow the default until a lead is selected in that Room', (t) => {
+  const { room, rooms, hub, store } = fixture(t);
+  const project = rooms.get('w');
+  const { room: _room, ...legacy } = hub.settings();
+  store.setState('defaults', legacy);
+  assert.equal(hub.settings().room.defaultLead, 'codex');
+
+  hub.updateSettings({ ...legacy, room: { defaultLead: 'gemini' } });
+  hub.updateSettings(legacy);
+  for (const current of [room, project]) {
+    assert.deepEqual(current.config(), { lead: 'gemini', enabled: ['gemini'] });
+  }
+
+  project.configure({ lead: 'claude' });
+  room.configure({ enabled: ['gemini'] });
+  hub.updateSettings({ ...legacy, room: { defaultLead: 'agy-claude' } });
+  assert.deepEqual(room.config(), { lead: 'agy-claude', enabled: ['gemini'] });
+  assert.deepEqual(project.config(), { lead: 'claude', enabled: ['claude'] });
+});
+
+test('Rooms follow the available fallback and return to the preferred lead when it recovers', (t) => {
+  const { room, rooms, hub } = fixture(t);
+  const project = rooms.get('w');
+  const settings = hub.settings();
+  hub.updateSettings({ ...settings, room: { defaultLead: 'deepseek' } });
+  for (const current of [room, project]) {
+    assert.deepEqual(current.config(), { lead: 'codex', enabled: ['codex'] });
+  }
+
+  hub.updateSettings({ ...hub.settings(), deepseek: { ...settings.deepseek, apiKey: 'test' } });
+  for (const current of [room, project]) {
+    assert.deepEqual(current.config(), { lead: 'deepseek', enabled: ['deepseek'] });
+  }
+});
+
 test('a new project Room defaults to its available lead independently of global configuration', (t) => {
   const { rooms, room, hub } = fixture(t);
   room.configure({ lead: 'gemini', enabled: ['gemini', 'claude'] });

@@ -2,7 +2,7 @@ import { askSideModel, generateTitle } from './providers/title';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
-import { acpDefaults, globalRoomId, getProviderUnavailableReason, isAcpProvider, defaultReviewer, providerIds, isImageMime, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type Notice, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
+import { acpDefaults, globalRoomId, getProviderUnavailableReason, isAcpProvider, defaultReviewer, providerIds, roomProviders, isImageMime, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type Notice, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
 import type { Store } from './store/db';
 import type { AttachmentStore } from './store/attachments';
 import type { MindeckMcp, OutgoingMessage, ProviderSession, StartOptions } from './providers/types';
@@ -266,6 +266,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     codex: { model: '', effort: '', permissionMode: 'approval', customInstructions: '' },
     deepseek: { model: 'deepseek-flash', effort: '', permissionMode: 'approval', baseUrl: 'https://api.deepseek.com/anthropic', apiKeyConfigured: false },
     reviewer: { provider: 'codex' },
+    room: { defaultLead: 'codex' },
     titles: { enabled: false, provider: 'claude', model: 'claude-haiku-4-5' },
     steward: { provider: 'codex', model: '', effort: '', briefTime: '08:00' },
   };
@@ -275,6 +276,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     return {
       titles: { ...emptyDefaults.titles, ...stored?.titles },
       reviewer: stored?.reviewer ?? emptyDefaults.reviewer,
+      room: { ...emptyDefaults.room, ...stored?.room },
       steward: { ...emptyDefaults.steward, ...stored?.steward },
       'agy-claude': { enabled: true, ...emptyDefaults['agy-claude'], ...stored?.['agy-claude'] },
       gemini: { enabled: true, ...emptyDefaults.gemini, ...stored?.gemini },
@@ -703,6 +705,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         return { ...defaults[provider], enabled: defaults[provider].enabled ?? previous[provider].enabled ?? true };
       }
       const titles = next.titles ?? previous.titles;
+      const room = next.room ?? previous.room;
+      if (!roomProviders.includes(room.defaultLead)) throw new HubError(400, 'Invalid default Room lead');
       const reviewer = next.reviewer ?? previous.reviewer;
       if (!Object.hasOwn(modelOptions, reviewer.provider)) throw new HubError(400, 'Invalid review provider');
       if (isAcpProvider(titles.provider) || typeof titles.enabled !== 'boolean' || !Object.hasOwn(modelOptions, titles.provider) || !modelOptions[titles.provider].some((o) => o.value === titles.model)) throw new HubError(400, 'Invalid title provider or model');
@@ -718,7 +722,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       if (apiKey !== undefined) store.setDeepseekApiKey(apiKey.trim());
       const codex = { ...withEnabled('codex'), customInstructions: next.codex.customInstructions?.trim() ?? previous.codex.customInstructions };
       store.setSettings({
-        titles, reviewer, codex,
+        titles, reviewer, room, codex,
         steward: { provider: steward.provider, model: stewardConfig.model ?? '', effort: stewardConfig.effort ?? '', briefTime: steward.briefTime },
         claude: withEnabled('claude'), gemini: withEnabled('gemini'), 'agy-claude': withEnabled('agy-claude'),
         deepseek: { ...deepseek, baseUrl, model: deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() },

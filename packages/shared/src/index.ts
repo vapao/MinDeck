@@ -80,6 +80,7 @@ export type Settings = {
   titles: TitleSettings;
   steward: StewardSettings;
   reviewer: { provider: ProviderId };
+  room: { defaultLead: RoomProvider };
   deepseek: ProviderDefaults & { baseUrl: string; apiKeyConfigured: boolean };
 };
 
@@ -538,12 +539,13 @@ export type StewardMessageResponse = SendMessageResponse & { sessionId: string }
 
 /** GET / PUT /api/settings */
 export type SettingsResponse = Settings;
-export type UpdateSettingsBody = Omit<Settings, 'agy-claude' | 'gemini' | 'codex' | 'deepseek' | 'steward' | 'reviewer'> & {
+export type UpdateSettingsBody = Omit<Settings, 'agy-claude' | 'gemini' | 'codex' | 'deepseek' | 'steward' | 'reviewer' | 'room'> & {
   'agy-claude'?: ProviderDefaults;
   gemini?: ProviderDefaults;
   codex: ProviderDefaults & { customInstructions?: string };
   steward?: StewardSettings;
   reviewer?: Settings['reviewer'];
+  room?: Settings['room'];
   /** apiKey 省略保留原值；空字符串清除。普通设置响应不含密钥。 */
   deepseek: Omit<Settings['deepseek'], 'apiKeyConfigured'> & { apiKey?: string };
 };
