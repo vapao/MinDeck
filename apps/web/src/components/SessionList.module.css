@@ -64,6 +64,7 @@
 .groupAdd:focus-visible {
   opacity: 1;
 }
+.groupRoom:has(.draft) { display: flex; width: auto; align-items: center; gap: 4px; }
 .groupRoom:hover, .groupAdd:hover {
   background: var(--hover);
   color: var(--text);

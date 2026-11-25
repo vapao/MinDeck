@@ -17,12 +17,13 @@ const run = promisify(execFile);
 const gitTimeoutMs = 10_000;
 const maxFileBytes = 512 * 1024;
 
-async function git(cwd: string, args: string[], okExitCodes: number[] = [0]): Promise<string> {
+async function git(cwd: string, args: string[], okExitCodes: number[] = [0], excerptBytes?: number): Promise<string> {
   try {
-    const { stdout } = await run('git', args, { cwd, timeout: gitTimeoutMs, maxBuffer: 8 * 1024 * 1024 });
+    const { stdout } = await run('git', args, { cwd, timeout: gitTimeoutMs, maxBuffer: excerptBytes ?? 8 * 1024 * 1024 });
     return stdout;
   } catch (err) {
     const e = err as { code?: number | string; stdout?: string; stderr?: string; killed?: boolean };
+    if (excerptBytes && e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return (e.stdout ?? '') + '\n[… truncated]';
     if (typeof e.code === 'number' && okExitCodes.includes(e.code)) return e.stdout ?? '';
     if (e.killed) throw new HubError(504, 'git timed out');
     throw new HubError(500, `git failed: ${(e.stderr ?? '').trim() || String(e.code)}`);
@@ -38,12 +39,30 @@ async function isGitRepo(cwd: string): Promise<boolean> {
   }
 }
 
-export async function listChanges(cwd: string, busyReason: (root: string) => string | undefined = () => undefined): Promise<ListChangesResponse> {
+export async function listChanges(cwd: string, busyReason: (root: string) => string | undefined = () => undefined, roots?: Set<string>): Promise<ListChangesResponse> {
   cwd = await realpath(cwd);
   const repos = (await isGitRepo(cwd)) ? [''] : await findNestedRepos(cwd);
   if (repos.length === 0) return { git: false, files: [] };
-  const files = (await Promise.all(repos.map((rel) => repoChanges(join(cwd, rel), rel ? `${rel}/` : '', busyReason)))).flat();
+  const files = (await Promise.all(repos.map((rel) => repoChanges(join(cwd, rel), rel ? `${rel}/` : '', busyReason, roots)))).flat();
   return { git: true, files: files.sort((a, b) => a.path.localeCompare(b.path)) };
+}
+
+// 没有终端的 scout 只能读工作树，需由 Hub 补上 index 与工作树各自的差异。
+export async function scoutChangesContext(cwd: string) {
+  const roots = new Set<string>();
+  const { files } = await listChanges(cwd, undefined, roots);
+  const paths = files.map((f) => f.status + ' ' + JSON.stringify(f.path)).join('\n');
+  const sections = ['Git 变更路径：\n' + (paths.length > 8000 ? paths.slice(0, 8000) + '\n[… truncated]' : paths)];
+  let remaining = 20_000;
+  for (const root of roots) {
+    for (const staged of [true, false]) {
+      if (remaining <= 0) return [...sections, '[… remaining diffs omitted]'].join('\n');
+      const patch = await git(root, ['diff', '--no-ext-diff', '--no-textconv', '--relative', ...(staged ? ['--cached'] : []), '--', '.'], [0], Math.min(10_000, remaining));
+      if (patch) sections.push(root + (staged ? ' (staged)' : ' (unstaged)'), patch);
+      remaining -= Buffer.byteLength(patch);
+    }
+  }
+  return sections.join('\n');
 }
 
 /** cwd 的子目录和孙目录里含 `.git` 的（目录或 worktree 的 .git 文件都算），返回相对 cwd 的路径 */
@@ -82,7 +101,8 @@ async function baseRef(root: string): Promise<string> {
   return head.trim() || '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 }
 
-async function repoChanges(root: string, prefix: string, busyReason: (root: string) => string | undefined): Promise<ChangedFile[]> {
+async function repoChanges(root: string, prefix: string, busyReason: (root: string) => string | undefined, roots?: Set<string>): Promise<ChangedFile[]> {
+  roots?.add(root);
   const base = await baseRef(root);
   const top = (await git(root, ['rev-parse', '--show-toplevel'])).trim();
   // -z：路径不转义、NUL 分隔；重命名会跟一个额外的原路径条目
@@ -107,7 +127,7 @@ async function repoChanges(root: string, prefix: string, busyReason: (root: stri
     if (x === 'R' || x === 'C') i++; // 跳过原路径
     // Git 把未跟踪的嵌套仓库报成 `目录/`，改为展示该仓库自己的文件改动。
     if (path.endsWith('/')) {
-      if (await exists(join(root, path, '.git'))) files.push(...await repoChanges(join(root, path), prefix + path, busyReason));
+      if (await exists(join(root, path, '.git'))) files.push(...await repoChanges(join(root, path), prefix + path, busyReason, roots));
       continue;
     }
     // 合并 index / worktree 两列成一个字母：未跟踪 ?、删除 D、新增 A、其余按修改 M

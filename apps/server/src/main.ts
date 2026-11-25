@@ -10,7 +10,7 @@ import websocket from '@fastify/websocket';
 import { registerAttachmentRoutes } from './attachment-routes';
 import fastifyStatic from '@fastify/static';
 import { getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, providerIds, roomProviders, secretNamePattern } from '@mindeck/shared';
-import type { RoomMessageBody, RoomInterruptBody, UpdateRoomConfigBody, StewardMessageBody } from '@mindeck/shared';
+import type { RoomReviewBody, RoomMessageBody, RoomInterruptBody, UpdateRoomConfigBody, StewardMessageBody } from '@mindeck/shared';
 import type { StartReviewBody } from '@mindeck/shared';
 import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleConfig, UpdateSecretBody, SendMessageBody, ServerMessage, SkillsResponse, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
 import { openStore } from './store/db';
@@ -401,13 +401,19 @@ for (const base of ['/api/room', '/api/rooms/:roomId']) {
     schema: { body: { type: 'object', anyOf: [{ required: ['lead'] }, { required: ['enabled'] }], properties: { lead: { type: 'string', enum: roomProviders }, enabled: speakerList } } },
   }, (req) => rooms.get(req.params.roomId).configure(req.body));
   app.post<{ Params: RoomParams; Body: RoomMessageBody }>(`${base}/messages`, {
-    schema: { body: { type: 'object', required: ['text'], properties: { text: { type: 'string' }, speakers: speakerList,
+    schema: { body: { type: 'object', required: ['text'], properties: { text: { type: 'string' }, speakers: speakerList, workflow: { const: 'clarify' },
       attachmentIds: { type: 'array', maxItems: maxAttachmentsPerMessage, items: { type: 'string' } } } } },
   }, async (req, reply) => reply.code(202).send(await rooms.get(req.params.roomId).send(req.body)));
   app.post<{ Params: RoomParams; Body: RoomInterruptBody }>(`${base}/interrupt`, {
     schema: { body: { type: 'object', properties: { provider: { type: 'string', enum: roomProviders } } } },
   }, (req) => rooms.get(req.params.roomId).interrupt(req.body.provider));
 }
+app.get<{ Params: { roomId: string } }>('/api/rooms/:roomId/reviews/status', (req) => rooms.get(req.params.roomId).reviewStatus());
+app.post<{ Params: { roomId: string }; Body: RoomReviewBody }>('/api/rooms/:roomId/reviews', {
+  schema: { body: { type: 'object', additionalProperties: false, required: ['kind'], properties: {
+    kind: { enum: ['plan', 'code', 'simplify'] }, provider: { enum: roomProviders }, focus: { type: 'string', maxLength: 4000 },
+  } } },
+}, async (req, reply) => reply.code(202).send(await rooms.get(req.params.roomId).review(req.body)));
 app.post<{ Params: { roomId: string } }>('/api/rooms/:roomId/reset', (req) => rooms.get(req.params.roomId).reset());
 
 registerMcpRoute(app, hub, store, services, scheduler, steward, rooms);

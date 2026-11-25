@@ -1,3 +1,4 @@
+import { RoomDraftBadge } from './RoomDraftBadge'
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Eye, EyeOff, MessagesSquare, Plus, Trash2 } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -171,7 +172,7 @@ function SessionList({ all, sessions, activeId, onSelect, actions, empty }: Prop
               </button>
               {workspace && <>
                 <button type="button" className={styles.groupRoom} onClick={() => navigate(roomPath(workspace.id))}
-                  aria-label={`Open ${alias} Room`} title={`Open ${alias} Room`}><MessagesSquare size={14} /></button>
+                  aria-label={`Open ${alias} Room`} title={`Open ${alias} Room`}><MessagesSquare size={14} /><RoomDraftBadge roomId={workspace.id} /></button>
                 <button type="button" className={styles.groupAdd} onClick={() => openNewSession(cwd)} aria-label={`New session in ${alias}`} title="New session in this project">
                   <Plus size={14} />
                 </button>

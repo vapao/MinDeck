@@ -1,6 +1,6 @@
 import type { ProjectFilesResponse, CreateServiceBody, ListServicesResponse, Service, ServiceLogResponse, UpdateServiceBody, CreateSessionBody, CreateSessionResponse, CreateWorkspaceBody, DeleteSessionResponse, DiffResponse, EntriesResponse, ForkSessionBody, ForkSessionResponse, FileResponse, InterruptResponse, ListChangesResponse, ListDirsResponse, ListSessionsResponse, ListWorkspacesResponse, ResolvePendingBody, ResolvePendingResponse, SendMessageBody, SendMessageResponse, SettingsResponse, SkillsResponse, UpdateSessionBody, UpdateSessionResponse, UpdateSettingsBody, UpdateWorkspaceBody, UploadAttachmentResponse, UsageResponse, Workspace } from '@mindeck/shared'
 import type { CreateTodoBody, InboxResponse, ListTodosResponse, Todo, TodoDraftResponse, UpdateTodoBody, ListSchedulesResponse, ListWakeupsResponse, RunScheduleResponse, Schedule, ScheduleConfig, UpdateStatusResponse } from '@mindeck/shared'
-import type { RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomTaskRecord, RoomSummary } from '@mindeck/shared'
+import type { RoomReviewBody, RoomReviewStatus, RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomTaskRecord, RoomSummary } from '@mindeck/shared'
 import type { StewardMessageBody, StewardMessageResponse, StewardMemory, StewardResponse } from '@mindeck/shared'
 import type { StartReviewBody, StartReviewResponse } from '@mindeck/shared'
 import type { SaveSecretBody, Secret, SecretValueResponse, UpdateSecretBody } from '@mindeck/shared'
@@ -30,6 +30,8 @@ export const api = {
   roomTasks: (roomId: string) => request<RoomTaskRecord[]>(roomUrl(roomId) + '/tasks'),
   roomEntries: (roomId: string, before: number) => request<RoomPage>(`${roomUrl(roomId)}/entries?beforeSeq=${before}&limit=80`),
   configureRoom: (roomId: string, body: UpdateRoomConfigBody) => request<RoomConfig>(roomUrl(roomId) + '/config', { method: 'PATCH', body: JSON.stringify(body) }),
+  roomReviewStatus: (roomId: string) => request<RoomReviewStatus>(roomUrl(roomId) + '/reviews/status'),
+  startRoomReview: (roomId: string, body: RoomReviewBody) => request(roomUrl(roomId) + '/reviews', { method: 'POST', body: JSON.stringify(body) }),
   roomMessage: (roomId: string, body: RoomMessageBody) => request<RoomMessageResponse>(roomUrl(roomId) + '/messages', { method: 'POST', body: JSON.stringify(body) }),
   interruptRoom: (roomId: string, provider?: RoomProvider) => request<InterruptResponse>(roomUrl(roomId) + '/interrupt', { method: 'POST', body: JSON.stringify({ provider }) }),
   uploadRoomAttachment: (file: File) => {

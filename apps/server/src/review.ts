@@ -16,7 +16,7 @@ export const reviewTitles = {
   clarify: 'Clarify', plan: 'Review plan', code: 'Review changes', simplify: 'Simplify project',
 };
 
-const tasks = {
+export const reviewInstructions = {
   clarify: '先查项目已有资料和对话中已确认的信息。用 ask_user 每轮提一至三个会改变方向的取舍问题，给出选项和推荐理由，等待用户回答。目标清楚后，用几句话归纳目标、约束和下一步。',
   plan: '审核当前方案是否解决真实问题，有没有明显更简单的办法。指出最可能推翻方案的一至三个反例或未决假设，说明证据及影响。没有可靠反例就直说。',
   code: '检查 git status、暂存与未暂存的改动，以及未忽略的新文件。沿真实调用链核对需求、回归风险和数据或权限边界，留意重复路径与过度抽象。按影响给出文件位置、触发条件和最小建议。没有改动就说明。',
@@ -38,7 +38,7 @@ export function inlinePrompt(workflow: InlineWorkflow, text: string): string {
       constraints && `补充约束：${constraints}`,
     ].filter(Boolean).join('\n');
   }
-  return [tasks[workflow.kind], text].filter(Boolean).join('\n\n');
+  return [reviewInstructions[workflow.kind], text].filter(Boolean).join('\n\n');
 }
 
 export const reviewResponseInstructions = '简明核实子会话结论：列出认可项、不认可项及实证、待用户决定项。指出与后续决定的冲突或未验证之处。只讨论，不自动改代码或发起复审。';
@@ -87,7 +87,7 @@ export function reviewContext(sourceId: string, cutoff: number, newestFirst: Ite
 export function reviewPrompt({ kind, focus }: StartReviewBody, context: string): string {
   return [
     `你负责 MinDeck 的独立只读任务「${reviewTitles[kind]}」。只调查和讨论，不写文件、不提交、不派生任务或另行发送结果。需要用户决定时用 ask_user，等回答后再给结论。`,
-    tasks[kind],
+    reviewInstructions[kind],
     '形成最终结论后调用 submit_review_result。summary 用一句话概括，items 按影响列出发现，每条用唯一 id，details 给出证据与建议。没有发现时传空数组。提交后只需一句简短收尾。',
     focus?.trim() && `用户关注点：${focus.trim()}`,
     context,

@@ -1,3 +1,4 @@
+import { RoomDraftBadge } from '../components/RoomDraftBadge'
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight, CornerLeftUp, Folder, FolderOpen, FolderPlus, MessagesSquare, MessageSquarePlus, Pencil, SquareTerminal, Trash2, X } from 'lucide-react'
@@ -59,8 +60,8 @@ export function WorkspacesPage() {
                 <button type="button" className={styles.rowButton} onClick={() => openNewSession(w.path)} aria-label="New session" title="New session">
                   <MessageSquarePlus size={14} />
                 </button>
-                <button type="button" className={styles.rowButton} onClick={() => navigate(roomPath(w.id))} aria-label={`Open ${w.alias} Room`} title="Open project Room">
-                  <MessagesSquare size={14} />
+                <button type="button" className={`${styles.rowButton} ${layout.roomButton}`} onClick={() => navigate(roomPath(w.id))} aria-label={`Open ${w.alias} Room`} title="Open project Room">
+                  <MessagesSquare size={14} /><RoomDraftBadge roomId={w.id} />
                 </button>
                 {desktop && (
                   <>

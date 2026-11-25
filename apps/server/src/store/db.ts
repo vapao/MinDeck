@@ -448,6 +448,9 @@ export function openStore(path: string) {
     topicFloorSeq(roomId: string) {
       return Number(db.prepare("SELECT max(seq) AS seq FROM room_entries WHERE room_id=? AND kind='topic.reset'").get(roomId)!.seq);
     },
+    roomHasConversation(roomId: string) {
+      return !!db.prepare("SELECT 1 FROM room_entries WHERE room_id=? AND seq > ? AND kind IN ('user','assistant') LIMIT 1").get(roomId, this.topicFloorSeq(roomId));
+    },
     roomPage(roomId: string, before: number, limit: number) {
       const rows = db.prepare('SELECT * FROM room_entries WHERE room_id=? AND seq < ? ORDER BY seq DESC LIMIT ?').all(roomId, before, limit + 1);
       return { entries: rows.slice(0, limit).reverse().map(roomEntry), hasMore: rows.length > limit };

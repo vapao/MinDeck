@@ -19,6 +19,7 @@ import { RoomTasksPanel } from '../components/RoomTasksPanel'
 import panelStyles from '../components/ChangesPanel.module.css'
 import { RoomTaskCard } from '../components/RoomTaskCard'
 import { LiveElapsed } from '../components/TurnRow'
+import { roomDraftKey } from '../session/drafts'
 import { RoomComposer } from '../components/RoomComposer'
 import { Select } from '../components/Select'
 import { NavigationTitle } from '../components/MobileNavigation'
@@ -79,7 +80,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
     // 其他设备移除项目时，已打开的订阅可能仍然在线。以快照的 404 确认。
     if (listed === false && initialRoom && !notFound) void refetch()
   }, [listed, initialRoom, notFound, refetch])
-  const draftKey = roomId === globalRoomId ? 'room' : 'room:' + roomId
+  const draftKey = roomDraftKey(roomId)
   const { room, items } = state
   const connected = state.connection === 'open'
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces, enabled: !!room?.pendingRequests.length })
@@ -190,7 +191,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
             New topic <time dateTime={it.createdAt}>{formatTime(it.createdAt)}</time>
           </div>
           return <div key={it.seq} data-row={it.seq} className={styles.row}>{it.kind === 'user' ?
-            <UserMessage room {...it.payload} at={it.createdAt} source={{ kind: 'user' }} /> : <ErrorCard message={[it.provider, it.payload.message].filter(Boolean).join(' · ')} />}</div>
+            <UserMessage room {...it.payload} workflow={it.payload.workflow === 'clarify' ? { kind: 'clarify' } : undefined} at={it.createdAt} source={{ kind: 'user' }} /> : <ErrorCard message={[it.provider, it.payload.message].filter(Boolean).join(' · ')} />}</div>
         })}
       </div>
     </div>
@@ -204,7 +205,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
       {stop.error && <div className={styles.error}>{stop.error.message}</div>}
       {configure.error && <div role="alert" className={styles.error}>{configure.error.message}</div>}
       {settings.error && <div role="alert" className={styles.error}>{settings.error.message}</div>}
-      <RoomComposer roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} deepseek={settings.data?.deepseek} configuring={configure.isPending}
+      <RoomComposer workspace={room.workspace?.path} desktop={desktop} hasConversation={room.hasConversation} roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} deepseek={settings.data?.deepseek} configuring={configure.isPending}
         onToggle={(p) => configure.mutate({ enabled: room.config.enabled.includes(p) ? room.config.enabled.filter((m) => m !== p) : [...room.config.enabled, p] })}
         connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
         onNewTopic={() => reset.mutate()} resetting={reset.isPending}

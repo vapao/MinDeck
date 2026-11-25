@@ -1,10 +1,11 @@
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared';
+import { defaultRoomReviewer, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import { sharedMemoryList } from './steward';
 import type { Store } from './store/db';
-import { boundedContext } from './review';
+import { listChanges, listEntries, scoutChangesContext } from './changes';
+import { boundedContext, reviewInstructions, reviewTitles } from './review';
 import { inspectFile } from './output-files';
 import type { AttachmentStore } from './store/attachments';
 
@@ -77,7 +78,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const workers = [...tasks.keys()].map((id) => store.getSession(id)).filter((s): s is Session => !!s);
     const pendingRequests = [...cursors.map((m) => m.sessionId), ...tasks.keys()].flatMap(store.pendingBySession);
     const available = availableMembers();
-    return { roomId, workspace: boundWorkspace(), available, config: config(available), members, tasks: workers, pendingRequests };
+    return { roomId, workspace: boundWorkspace(), hasConversation: store.roomHasConversation(roomId), available, config: config(available), members, tasks: workers, pendingRequests };
   }
   const changed = () => { if (listeners.size) broadcast({ type: 'room.state', state: state() }); };
   const unwatch = (id: string) => { watched.get(id)?.(); watched.delete(id); };
@@ -164,6 +165,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       '以下按序号区分用户发言、模型建议与后台任务结果。', history,
       ...[...tasks.values()].filter((t) => t.seq > topicFloorSeq && t.seq <= through).map((t) => `[任务 #${t.seq} 进行中] ${t.payload.alias} · ${t.payload.title}`),
       speakers.length > 1 && `本轮同时发言的成员有 ${speakers.join('、')}。每位成员都会收到这条用户消息并独立回复。`,
+      user?.payload.workflow === 'clarify' && '本轮先在群聊中直接提出最关键的澄清问题和待确认边界，等待用户回答。不要立即派工（room_dispatch）或修改代码。',
+      user?.payload.workflow === 'plan' && '本轮作为独立审查者，直接在群聊中审视当前话题的方案。' + reviewInstructions.plan + '说明边界与风险；缺少源码证据时可建议 Lead 派 scout 核实。',
       request, fileText,
     ].filter(Boolean).join('\n\n');
     try {
@@ -268,6 +271,42 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     watched.set(s.id, stop);
   }
 
+  function startTask(project: Workspace, { mode, goal, title, provider = 'codex' }: RoomDispatchBody,
+    { caller, intent, evidence }: { caller?: string; intent?: string; evidence?: string }) {
+    const { start, user } = store.transaction(() => {
+      const user = intent ? store.appendRoomEntry(roomId, 'user', { text: intent, attachments: [] }) : undefined;
+      const session = hub.createSession(provider, project.path, { roomId, parentId: caller, roomKind: mode, ...(mode === 'scout' && { permissionMode: 'approval' }) });
+      const label = title?.trim() || goal.slice(0, 80);
+      const entry = store.appendRoomEntry(roomId, 'task.started', { mode, workspace: project.path, alias: project.alias, title: label, goal }, session);
+      store.linkRoomTask(session.id, entry.seq);
+      store.setSessionTitle(session.id, label);
+      return { start: entry, user };
+    });
+    const session = hub.getSession(start.sessionId!);
+    tasks.set(session.id, start);
+    watch(session);
+    if (user) publish(user);
+    publish(start);
+    try {
+      hub.sendMessage(session.id, goal, [], caller ? { sessionId: caller } : 'user', [goal, evidence,
+        mode === 'scout' && '只读调查。用不超过 1500 字总结发现，保留文件路径、行号与依据。',
+        mode === 'scout' && provider !== 'codex' && '你没有终端命令执行权限。严禁调用 run_command、Bash 等命令执行工具。',
+        mode === 'scout' && isAcpProvider(provider) && '仅可用 read_file 读取已知路径的文件。',
+        '最终回复自动回到 Room。说明实际结果、验证与未完成项。',
+      ].filter(Boolean).join('\n\n'));
+    } catch (error) {
+      hub.failRoomStart(session.id, error);
+      throw error;
+    }
+    return { sessionId: session.id, startedSeq: start.seq };
+  }
+
+  function reviewWorkspace() {
+    const project = boundWorkspace();
+    if (!project) throw new HubError(400, 'Select a project Room for this workflow');
+    return project;
+  }
+
   for (const m of store.roomMembers(roomId)) watch(hub.getSession(m.sessionId));
   return {
     recover() {
@@ -312,7 +351,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       changed();
       return config();
     },
-    async send({ text, attachmentIds = [], speakers }: RoomMessageBody): Promise<RoomMessageResponse> {
+    async send({ text, attachmentIds = [], speakers, workflow }: RoomMessageBody): Promise<RoomMessageResponse> {
+      if (workflow === 'clarify' && !text.trim() && !attachmentIds.length && store.roomHasConversation(roomId)) text = 'Clarify the current discussion.';
       if (!text.trim() && !attachmentIds.length) throw new HubError(400, 'Message or attachments required');
       if (attachmentIds.length > maxAttachmentsPerMessage) throw new HubError(400, 'Too many attachments');
       let files;
@@ -340,11 +380,45 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       if (selected.has('deepseek') && hub.settings().deepseek.model === 'deepseek-v4-pro' && files.some((f) => f.mimeType.startsWith('image/'))) {
         throw new HubError(400, 'DeepSeek Pro does not accept images. Remove the image or deselect DeepSeek.');
       }
-      const user = store.appendRoomEntry(roomId, 'user', { text, attachments: files });
+      const user = store.appendRoomEntry(roomId, 'user', { text, attachments: files, ...(workflow && { workflow }) });
       publish(user);
       for (const p of ordered) speak(p, user.seq, user, excerpts.join('\n\n'), ordered);
       changed();
       return { seq: user.seq, speakers: ordered };
+    },
+    async reviewStatus() {
+      const project = reviewWorkspace();
+      const { files } = await listChanges(project.path);
+      return { files: files.length, busy: !!hub.repositoryBusyReason(project.path) };
+    },
+    async review({ kind, provider: selected, focus }: RoomReviewBody) {
+      const available = availableMembers();
+      const provider = selected ?? defaultRoomReviewer(kind, config(available), available);
+      if (!provider) throw new HubError(400, 'No available Room providers. Enable a provider in Settings.');
+      requireAvailable(provider);
+      const title = kind === 'plan' ? 'Plan review' : reviewTitles[kind];
+      const text = [title + ' · ' + providerName[provider], focus?.trim()].filter(Boolean).join('\n\n');
+      if (kind === 'plan') {
+        if (!store.roomHasConversation(roomId)) throw new HubError(400, 'Start a discussion in this topic first');
+        const user = store.appendRoomEntry(roomId, 'user', { text, attachments: [], workflow: 'plan' });
+        publish(user);
+        speak(provider, user.seq, user);
+        changed();
+        return { seq: user.seq };
+      }
+      const project = reviewWorkspace();
+      const goal = [reviewInstructions[kind], focus?.trim()].filter(Boolean).join('\n\n');
+      let evidence: string | undefined;
+      if (kind === 'code' && provider !== 'codex') evidence = await scoutChangesContext(project.path);
+      if (kind === 'simplify' && isAcpProvider(provider)) {
+        const { entries } = await listEntries(project.path, '');
+        evidence = '项目入口路径：\n' + entries.map((e) => e.path).join('\n');
+      }
+      // 准备只读资料期间项目可能被移除，或另一个任务已先启动。
+      if (reviewWorkspace().path !== project.path) throw new HubError(409, 'The project workspace changed');
+      if (hub.repositoryBusyReason(project.path)) throw new HubError(409, 'Wait for workspace tasks to finish before reviewing code');
+      requireAvailable(provider);
+      return startTask(project, { mode: 'scout', title, goal, provider }, { intent: text, evidence });
     },
     async interrupt(provider?: RoomProvider) {
       if (provider) deferred.delete(provider);
@@ -360,31 +434,9 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       if (!project) throw new HubError(400, 'Select a registered workspace');
       requireAvailable(provider);
       const turnSeq = store.latestEvent(caller, 'turn.started')?.seq;
-      const start = store.transaction(() => {
-        const session = hub.createSession(provider, project.path, { roomId, parentId: caller, roomKind: mode, ...(mode === 'scout' && { permissionMode: 'approval' }) });
-        const label = title?.trim() || goal.slice(0, 80);
-        const entry = store.appendRoomEntry(roomId, 'task.started', { mode, workspace: project.path, alias: project.alias, title: label, goal }, session);
-        store.linkRoomTask(session.id, entry.seq);
-        store.setSessionTitle(session.id, label);
-        return entry;
-      });
-      const session = hub.getSession(start.sessionId!);
-      tasks.set(session.id, start);
-      watch(session);
-      publish(start);
-      try {
-        hub.sendMessage(session.id, goal, [], { sessionId: caller }, [goal,
-          mode === 'scout' && '只读调查。用不超过 1500 字总结发现，保留文件路径、行号与依据。',
-          mode === 'scout' && provider !== 'codex' && '你没有终端命令执行权限。严禁调用 run_command、Bash 等命令执行工具。',
-          mode === 'scout' && isAcpProvider(provider) && '仅可用 read_file 读取已知路径的文件。',
-          '最终回复自动回到 Room。说明实际结果、验证与未完成项。',
-        ].filter(Boolean).join('\n\n'));
-      } catch (error) {
-        hub.failRoomStart(session.id, error);
-        throw error;
-      }
+      const result = startTask(project, { mode, goal, title, provider }, { caller });
       if (turnSeq !== undefined) store.setState(stateKey(`lastDispatch.${lead.provider}`), { sessionId: caller, turnSeq });
-      return { sessionId: session.id, startedSeq: start.seq };
+      return result;
     },
     subscribe(afterSeq: number, send: (msg: RoomServerMessage) => void) {
       for (const entry of store.roomAfter(roomId, afterSeq)) send({ type: 'room.entry', entry });

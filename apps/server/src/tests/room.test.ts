@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -938,4 +939,86 @@ test('recovery delivers each Room’s outstanding task only to its own lead and 
       assert.doesNotMatch(sent[1].text, excluded);
     }
   } finally { recovered.close(); }
+});
+
+test('Room Clarify accepts attachments or current-topic context and Plan review addresses only the selected advisor', async (t) => {
+  const { room, live, reply, attachments } = fixture(t);
+  const clarify = () => room.send({ text: '', workflow: 'clarify' });
+  const plan = () => room.review({ kind: 'plan', provider: 'claude', focus: 'Check @all assumptions' });
+  await assert.rejects(clarify, /Message or attachments required/);
+  const file = attachments.save('room', 'idea.txt', 'text/plain', Buffer.from('first idea'));
+  await room.send({ text: '', workflow: 'clarify', attachmentIds: [file.id] });
+  const lead = room.state().members.codex!;
+  const prompt = live.get(lead.id)!.sent[0].text;
+  assert.match(prompt, /不要立即派工（room_dispatch）或修改代码/);
+  assert.match(prompt, /first idea/);
+  assert.doesNotMatch(prompt, /ask_user/);
+  reply(lead.id, 'Which boundary matters?');
+  await clarify();
+  reply(lead.id, 'Goal confirmed');
+  await plan();
+  const advisor = room.state().members.claude!;
+  assert.equal(live.get(lead.id)!.sent.length, 2);
+  assert.deepEqual(Object.keys(room.state().members).sort(), ['claude', 'codex']);
+  assert.match(live.get(advisor.id)!.sent[0].text, /Goal confirmed/);
+  assert.match(live.get(advisor.id)!.sent[0].text, /反例/);
+  assert.match(live.get(advisor.id)!.sent[0].text, /Check @all assumptions/);
+  reply(advisor.id, 'Consider this edge case');
+  room.reset();
+  assert.equal(room.state().hasConversation, false);
+  await assert.rejects(clarify, /Message or attachments required/);
+  await assert.rejects(plan, /Start a discussion/);
+});
+
+test('project reviews dispatch the selected read-only scout, record intent, and wake their own Lead on completion', async (t) => {
+  const { rooms, room: global, hub, project, live, reply, store } = fixture(t);
+  mkdirSync(project);
+  const git = (...args: string[]) => execFileSync('git', ['-C', project, ...args]);
+  git('init', '-q');
+  writeFileSync(join(project, 'tracked'), 'initial\n');
+  git('add', '.');
+  writeFileSync(join(project, 'tracked'), 'worktree\n');
+  writeFileSync(join(project, '.gitignore'), 'ignored\n');
+  writeFileSync(join(project, 'ignored'), 'private\n');
+  const room = rooms.get('w');
+  assert.deepEqual(await room.reviewStatus(), { files: 2, busy: false });
+  for (const kind of ['code', 'simplify'] as const) {
+    const provider = kind === 'code' ? 'claude' : 'gemini';
+    const body = { kind, provider, focus: 'Check data flow' } as const;
+    await assert.rejects(global.review(body), /project Room/);
+    const turnsBeforeCompletion = () => {
+      const lead = room.state().members.codex;
+      return lead ? live.get(lead.id)!.sent.length : 0;
+    };
+    const previousTurns = turnsBeforeCompletion();
+    await room.review(body);
+    const worker = room.state().tasks[0];
+    assert.equal(worker.roomKind, 'scout');
+    assert.equal(worker.cwd, project);
+    assert.equal(worker.provider, provider);
+    assert.equal(worker.roomId, 'w');
+    assert.equal(turnsBeforeCompletion(), previousTurns);
+    const [intent, start] = room.page().entries.slice(-2);
+    assert.ok(intent.kind === 'user' && intent.payload.text.includes('Check data flow'));
+    assert.ok(start.kind === 'task.started' && start.sessionId === worker.id);
+    const prompt = live.get(worker.id)!.sent[0].text;
+    assert.match(prompt, /Check data flow/);
+    if (kind === 'code') {
+      assert.match(prompt, /\+initial/);
+      assert.match(prompt, /\+worktree/);
+    }
+    assert.equal((await room.reviewStatus()).busy, true);
+    await assert.rejects(room.review(body), /Wait for workspace tasks/);
+    assert.equal(room.page().entries.at(-1)?.seq, start.seq);
+    reply(worker.id, 'verified ' + kind);
+    const end = room.page().entries.at(-1)!;
+    assert.ok(end.kind === 'task.completed' && end.payload.startedSeq === start.seq && end.payload.outcome === 'completed');
+    const lead = room.state().members.codex!;
+    assert.ok(live.get(lead.id)!.sent.at(-1)!.text.includes('verified ' + kind));
+    reply(lead.id, 'Summary');
+    assert.equal(hub.repositoryBusyReason(project), undefined);
+  }
+  store.deleteWorkspace('w');
+  await assert.rejects(room.review({ kind: 'simplify', provider: 'codex' }), /project Room/);
+  assert.equal(global.page().entries.length, 0);
 });

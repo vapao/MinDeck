@@ -1,4 +1,7 @@
+import { globalRoomId, type Attachment } from '@mindeck/shared'
 import { useSyncExternalStore } from 'react'
+
+export const roomDraftKey = (roomId: string) => roomId === globalRoomId ? 'room' : 'room:' + roomId
 
 export const readDraft = (sessionId: string) => localStorage.getItem(`draft:${sessionId}`) ?? ''
 
@@ -7,6 +10,17 @@ export function saveDraft(sessionId: string, text: string) {
   else localStorage.removeItem(`draft:${sessionId}`)
   // storage 事件只发给其它标签页，当前页面的列表需要单独通知。
   window.dispatchEvent(new Event('mindeck:draft-changed'))
+}
+
+export function saveDraftAttachments(key: string, attachments: Attachment[]) {
+  if (attachments.length) localStorage.setItem(key, JSON.stringify(attachments))
+  else localStorage.removeItem(key)
+  window.dispatchEvent(new Event('mindeck:draft-changed'))
+}
+
+export function useRoomDraft(roomId: string) {
+  const key = roomDraftKey(roomId)
+  return useSyncExternalStore(subscribe, () => !!readDraft(key).trim() || JSON.parse(readDraft(key + ':attachments') || '[]').length > 0)
 }
 
 /** 从消息里把一段文字放进某会话的输入框（Codex 后续建议），由 Composer 接收 */

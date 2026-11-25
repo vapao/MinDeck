@@ -579,7 +579,7 @@ export type RoomConfig = { lead: RoomProvider | null; enabled: RoomProvider[] };
 export type RoomTask = { mode: RoomTaskMode; workspace: string; alias: string };
 export type RoomPayloads = {
   'topic.reset': Record<string, never>;
-  user: { text: string; attachments: Attachment[] };
+  user: { text: string; attachments: Attachment[]; workflow?: 'clarify' | 'plan' };
   assistant: { messageId: string; text: string; durationMs: number | null; costUsd: number | null };
   'task.started': RoomTask & { goal: string; title: string };
   'task.completed': RoomTask & { startedSeq: number; outcome: TurnEndReason | 'failed'; summary: string };
@@ -593,6 +593,7 @@ export type RoomSummary = { roomId: string; workspace: Workspace | null; running
 export type RoomState = {
   roomId: string;
   workspace: Workspace | null;
+  hasConversation: boolean;
   available: RoomProvider[];
   config: RoomConfig;
   members: Partial<Record<RoomProvider, Session & { turnStartedAt?: string }>>;
@@ -604,7 +605,13 @@ export type RoomResponse = RoomState & RoomPage;
 export type UpdateRoomConfigBody = { lead?: RoomProvider; enabled?: RoomProvider[] };
 export type RoomInterruptBody = { provider?: RoomProvider };
 /** 本轮取 @ 点名与 speakers 的并集，两者均为空时使用常驻开关。 */
-export type RoomMessageBody = { text: string; attachmentIds?: string[]; speakers?: RoomProvider[] };
+export type RoomMessageBody = { text: string; workflow?: 'clarify'; attachmentIds?: string[]; speakers?: RoomProvider[] };
+export type RoomReviewBody = { kind: 'plan' | 'code' | 'simplify'; provider?: RoomProvider; focus?: string };
+export function defaultRoomReviewer(kind: RoomReviewBody['kind'], config: RoomConfig, available: RoomProvider[]) {
+  if (kind === 'plan') return config.enabled.find((p) => p !== config.lead && available.includes(p)) ?? available.find((p) => p !== config.lead) ?? available[0];
+  return available.includes('codex') ? 'codex' : available[0];
+}
+export type RoomReviewStatus = { files: number; busy: boolean };
 export type RoomMessageResponse = { seq: number; speakers: RoomProvider[] };
 export type RoomDispatchBody = { mode: RoomTaskMode; workspace?: string; goal: string; title?: string; provider?: ProviderId };
 export type RoomServerMessage =

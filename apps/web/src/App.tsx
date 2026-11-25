@@ -1,3 +1,4 @@
+import { RoomDraftBadge } from './components/RoomDraftBadge'
 import { useRef, type ReactNode } from 'react'
 import { globalRoomId, type RoomSummary } from '@mindeck/shared'
 import { useQuery } from '@tanstack/react-query'
@@ -136,6 +137,7 @@ function PrimaryNavigation({ pathname, mobile, pending, rooms }: {
       }}>
       {id === globalRoomId && <MessagesSquare size={mobile ? 18 : 14} />}
       <span className={styles.primaryLabel} title={label}>{label}</span>
+      <RoomDraftBadge roomId={id} />
       {summary && (summary.pendingCount > 0 ? <span className={styles.badge}>{summary.pendingCount}</span> :
         summary.running && <span className={styles.roomRunning} title="Room active" />)}
     </a>

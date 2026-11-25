@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, File, LoaderCircle, MessageSquarePlus, Paperclip, Square, Star, X } from 'lucide-react'
+import { ArrowUp, File, FolderOpen, SquareTerminal, LoaderCircle, MessageSquarePlus, Paperclip, Square, Star, X } from 'lucide-react'
 import { maxAttachmentBytes, maxAttachmentsPerMessage, roomMention, isAcpProvider, roomSpeakers, type Attachment, type RoomConfig, type RoomProvider, type RoomState, type Settings } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
-import { readDraft, saveDraft } from '../session/drafts'
+import { readDraft, saveDraft, saveDraftAttachments } from '../session/drafts'
 import { shownTypes, weekPace } from './RateMeter'
-import { showAttachment } from './FilePreview'
+import { RoomWorkflows } from './RoomWorkflows'
+import { openProjectFinder, openProjectTerminal, showAttachment } from './FilePreview'
 import composer from './Composer.module.css'
 import styles from '../pages/RoomPage.module.css'
 
@@ -16,7 +17,8 @@ function savedFiles(filesKey: string): DraftFile[] {
   return files.map((a) => ({ key: a.id, name: a.name, mimeType: a.mimeType, attachment: a }))
 }
 
-export function RoomComposer({ roomId, roomName, draftKey, config, available, members, deepseek, configuring, onToggle, connected, running, onStop, stopping, onNewTopic, resetting, onSent }: {
+export function RoomComposer({ roomId, workspace, desktop, hasConversation, roomName, draftKey, config, available, members, deepseek, configuring, onToggle, connected, running, onStop, stopping, onNewTopic, resetting, onSent }: {
+  workspace?: string; desktop: boolean; hasConversation: boolean
   roomId: string; roomName: string; draftKey: string; config: RoomConfig; available: RoomProvider[]; members: RoomState['members']; deepseek?: Settings['deepseek']; configuring: boolean; onToggle: (p: RoomProvider) => void
   connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onNewTopic: () => void; resetting: boolean; onSent: () => void
 }) {
@@ -24,6 +26,7 @@ export function RoomComposer({ roomId, roomName, draftKey, config, available, me
   const [text, setText] = useState(() => readDraft(draftKey))
   const [files, setFiles] = useState(() => savedFiles(filesKey))
   const [error, setError] = useState('')
+  const [clarifying, setClarifying] = useState(false)
   const [sending, setSending] = useState(false)
   const locked = useRef(false)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -37,8 +40,7 @@ export function RoomComposer({ roomId, roomName, draftKey, config, available, me
   useEffect(() => { saveDraft(draftKey, text) }, [draftKey, text])
   useEffect(() => {
     const uploaded = files.flatMap((f) => f.attachment ? [f.attachment] : [])
-    if (uploaded.length) localStorage.setItem(filesKey, JSON.stringify(uploaded))
-    else localStorage.removeItem(filesKey)
+    saveDraftAttachments(filesKey, uploaded)
   }, [files, filesKey])
   useEffect(() => {
     const fill = (e: Event) => {
@@ -75,7 +77,7 @@ export function RoomComposer({ roomId, roomName, draftKey, config, available, me
   const waitingForSettings = !deepseek && (speakers.has('deepseek') || mentions.some((m) => m.toLowerCase() === '@all'))
   const hasDraft = text.trim() !== '' || files.length > 0
   const eligible = !!config.lead && connected && !sending && !configuring && !preflight && !waitingForSettings && speakers.size > 0 &&
-    files.every((f) => f.attachment) && hasDraft
+    files.every((f) => f.attachment) && (hasDraft || (clarifying && hasConversation))
   async function send() {
     if (!eligible || locked.current) return
     locked.current = true
@@ -83,12 +85,13 @@ export function RoomComposer({ roomId, roomName, draftKey, config, available, me
     setError('')
     setMention(null)
     try {
-      await api.roomMessage(roomId, { text: text.trim(), attachmentIds: files.map((f) => f.attachment!.id) })
+      await api.roomMessage(roomId, { text: text.trim(), ...(clarifying && { workflow: 'clarify' }), attachmentIds: files.map((f) => f.attachment!.id) })
       // 离开页面期间也可能收到回执。只清除仍属于这次提交的草稿。
       if (readDraft(draftKey) === text) saveDraft(draftKey, '')
-      if (localStorage.getItem(filesKey) === JSON.stringify(files.map((f) => f.attachment))) localStorage.removeItem(filesKey)
-      setText('')
-      setFiles([])
+      if (localStorage.getItem(filesKey) === JSON.stringify(files.map((f) => f.attachment))) saveDraftAttachments(filesKey, [])
+      setText(readDraft(draftKey))
+      setFiles(savedFiles(filesKey))
+      setClarifying(false)
       onSent()
     } catch (err) { setError((err as Error).message) }
     finally { locked.current = false; setSending(false) }
@@ -132,6 +135,8 @@ export function RoomComposer({ roomId, roomName, draftKey, config, available, me
         {meter && <code data-danger={danger || undefined}>{Math.round(meter.utilization * 100)}%</code>}
       </button>
     })}</div>
+    {clarifying && <button type="button" className={composer.mode} disabled={sending} aria-label="Cancel Clarify mode"
+      onClick={() => { setClarifying(false); input.current?.focus() }}>Mode: Clarify <X size={12} /></button>}
     {files.length > 0 && <div className={composer.chips}>{files.map((f) => <div key={f.key} className={composer.chip} data-status={f.error ? 'error' : undefined}>
       <button className={composer.chipOpen} disabled={!f.attachment} onClick={() => f.attachment && showAttachment(f.attachment.id, f.name)}>
         {f.attachment || f.error ? <File size={14} /> : <LoaderCircle size={14} className={composer.spinner} />}<code className={composer.chipName}>{f.name}</code>
@@ -151,10 +156,17 @@ export function RoomComposer({ roomId, roomName, draftKey, config, available, me
         <div className={`${composer.bar} ${styles.composeBar}`}>
           <input ref={picker} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
           <button className={composer.attach} title="Attach files" aria-label="Attach files" disabled={sending || files.length >= maxAttachmentsPerMessage} onClick={() => picker.current?.click()}><Paperclip size={15} /></button>
+          <RoomWorkflows roomId={roomId} project={!!workspace} available={available} config={config} hasConversation={hasConversation}
+            disabled={!connected || !config.lead || sending || configuring || resetting}
+            onClarify={() => { setClarifying(true); input.current?.focus() }} onStarted={() => { setClarifying(false); onSent() }} />
+          {desktop && workspace && <>
+            <button type="button" className={composer.fresh} onClick={() => openProjectFinder(workspace)} aria-label="Open in Finder" title="Open this project folder in Finder"><FolderOpen size={16} /></button>
+            <button type="button" className={composer.fresh} onClick={() => openProjectTerminal(workspace)} aria-label="Open in Terminal" title="Open a terminal in this project"><SquareTerminal size={16} /></button>
+          </>}
           <button type="button" className={composer.fresh} aria-label="New topic"
             title={running ? 'Wait for Room members to finish' : 'Start a new topic in this Room'} disabled={!connected || running || resetting}
             onClick={onNewTopic}><MessageSquarePlus size={16} /></button>
-          {running && !hasDraft ? (
+          {running && !hasDraft && !clarifying ? (
             <button className={composer.stop} aria-label="Stop all replies" title="Stop all replies" disabled={!connected || stopping} onClick={onStop}><Square size={12} /></button>
           ) : (
             <button className={composer.send} aria-label="Send" title="Send" disabled={!eligible} onClick={() => void send()}>{sending ? <LoaderCircle size={16} className={composer.spinner} /> : <ArrowUp size={16} />}</button>
