@@ -1,5 +1,6 @@
-import { useEffect, useReducer, useRef } from 'react'
+import { useEffect, useReducer } from 'react'
 import type { AgentEvent, ApprovalDecision, Attachment, EventPayloads, InlineWorkflow, MessageSource, PendingRequest, QuestionAnswers, ServerMessage, Session, SessionStatus, TurnEndReason } from '@mindeck/shared'
+import { openStream } from './streamConnection'
 
 // 会话页的实时状态 = 对事件流做 reduce（方案 §13.1）。一个 seq 只处理一次，重放与 live 共用同一条路径。
 
@@ -178,85 +179,29 @@ function applyEvent(state: StreamState, e: AgentEvent): StreamState {
   }
 }
 
-// 心跳：iOS 切后台 / 网络切换时 socket 常常"假活"，收不到 close；ping 后超时没回应就主动关掉触发重连
-const pingInterval = 25_000
-const pongTimeout = 10_000
-const maxBackoff = 15_000
-
 export function useSessionStream(sessionId: string): StreamState {
   const [state, dispatch] = useReducer(reduce, initial)
-  // 重连时带上已有 seq，只补缺的事件；放 ref 是为了不让连接 effect 依赖 state
-  const lastSeq = useRef(0)
-  useEffect(() => {
-    lastSeq.current = state.lastSeq
-  }, [state.lastSeq])
 
   useEffect(() => {
     dispatch({ type: 'reset' })
-    // reset 要到下次渲染才反映到 ref，切换会话时不能带着上一个会话的 seq 去订阅
-    lastSeq.current = 0
-    let ws: WebSocket | null = null
-    let stopped = false
-    let attempts = 0
-    let retryTimer: ReturnType<typeof setTimeout> | undefined
-    let pingTimer: ReturnType<typeof setInterval> | undefined
-    let pongTimer: ReturnType<typeof setTimeout> | undefined
-    let dismissTimer: ReturnType<typeof setTimeout> | undefined
-
-    const clearHeartbeat = () => {
-      clearInterval(pingTimer)
-      clearTimeout(pongTimer)
-    }
-    const connect = () => {
-      clearTimeout(retryTimer)
-      if (stopped || (ws && ws.readyState <= WebSocket.OPEN)) return
-      const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`)
-      ws = socket
-      socket.onopen = () => {
-        attempts = 0
-        socket.send(JSON.stringify({ type: 'subscribe', sessionId, afterSeq: lastSeq.current }))
-        pingTimer = setInterval(() => {
-          socket.send(JSON.stringify({ type: 'ping' }))
-          pongTimer = setTimeout(() => socket.close(), pongTimeout)
-        }, pingInterval)
-      }
-      socket.onmessage = (ev) => {
-        const message = JSON.parse(ev.data as string) as ServerMessage
-        if (message.type === 'pong') return clearTimeout(pongTimer)
+    let lastSeq = 0
+    let dismissTimer: ReturnType<typeof setTimeout>
+    const stream = openStream({
+      onOpen: (ws) => ws.send(JSON.stringify({ type: 'subscribe', sessionId, afterSeq: lastSeq })),
+      onDisconnect: () => dispatch({ type: 'connection', value: 'reconnecting' }),
+      onMessage(message) {
+        if (message.type === 'event') lastSeq = Math.max(lastSeq, message.event.seq)
         dispatch({ type: 'server', message })
-        // 会话没了就别再重连
-        if (message.type === 'session.deleted' || (message.type === 'error' && message.code === 'not_found')) {
-          stopped = true
-          socket.close()
-        }
+        if (message.type === 'session.deleted' || (message.type === 'error' && message.code === 'not_found')) stream.stop()
         if (message.type === 'replay.completed') {
           clearTimeout(dismissTimer)
           dismissTimer = setTimeout(() => dispatch({ type: 'replay.dismiss' }), 5000)
         }
-      }
-      socket.onclose = () => {
-        clearHeartbeat()
-        if (stopped) return
-        dispatch({ type: 'connection', value: 'reconnecting' })
-        retryTimer = setTimeout(connect, Math.min(maxBackoff, 1000 * 2 ** attempts++))
-      }
-    }
-    // 回到前台 / 网络恢复时不等退避，立刻重试
-    const wake = () => {
-      if (document.visibilityState === 'visible') connect()
-    }
-    document.addEventListener('visibilitychange', wake)
-    window.addEventListener('online', wake)
-    connect()
-
+      },
+    })
     return () => {
-      stopped = true
-      document.removeEventListener('visibilitychange', wake)
-      window.removeEventListener('online', wake)
-      clearTimeout(retryTimer)
       clearTimeout(dismissTimer)
-      clearHeartbeat()
-      ws?.close()
+      stream.stop()
     }
   }, [sessionId])
 

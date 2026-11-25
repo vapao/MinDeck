@@ -18,3 +18,26 @@
   font-size: 11px;
   color: var(--text-3);
 }
+.retry {
+  flex: none;
+  margin-left: auto;
+  min-height: 30px;
+  padding: 2px 10px;
+  color: var(--accent);
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-control);
+  font: inherit;
+  cursor: pointer;
+}
+.retry:hover {
+  background: var(--accent-bg-2);
+}
+@media (max-width: 1023px) {
+  .banner[data-offline] {
+    padding-block: 2px;
+  }
+  .retry {
+    min-height: 44px;
+  }
+}

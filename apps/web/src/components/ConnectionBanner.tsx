@@ -1,4 +1,5 @@
 import { RefreshCw, WifiOff } from 'lucide-react'
+import { retryStreams } from '../session/streamConnection'
 import type { StreamState } from '../session/useSessionStream'
 import styles from './ConnectionBanner.module.css'
 
@@ -8,7 +9,8 @@ export function ConnectionBanner({ connection, replay }: { connection: StreamSta
     return (
       <div className={styles.banner} data-offline>
         <WifiOff size={14} />
-        Connection lost, reconnecting…
+        <span>Connection lost, reconnecting…</span>
+        <button type="button" className={styles.retry} onClick={retryStreams}>Retry</button>
       </div>
     )
   }

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import type { Notice, ServerMessage } from '@mindeck/shared'
+import type { Notice } from '@mindeck/shared'
 import { navigate, roomIdFromPath } from '../router'
+import { openStream } from './streamConnection'
 
 export const notificationsSupported = 'Notification' in window
 
@@ -82,30 +83,18 @@ export function useNotifications(locked: boolean) {
   const shown = useRef(new Set<Notification>())
 
   useEffect(() => {
-    let ws: WebSocket | null = null
-    let stopped = false
-    let attempts = 0
-    let retryTimer: ReturnType<typeof setTimeout> | undefined
-    report.current = () => {
-      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'presence', device, foreground: isForeground(), locked: lockedRef.current }))
-    }
-    const connect = () => {
-      clearTimeout(retryTimer)
-      if (stopped || (ws && ws.readyState <= WebSocket.OPEN)) return
-      const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`)
-      ws = socket
-      socket.onopen = () => {
-        attempts = 0
+    const stream = openStream({
+      onOpen(ws) {
+        report.current = () => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'presence', device, foreground: isForeground(), locked: lockedRef.current }))
+        }
         report.current()
-      }
-      socket.onmessage = (ev) => {
-        const msg = JSON.parse(ev.data as string) as ServerMessage
+      },
+      onMessage(msg) {
         if (msg.type === 'notice') receive(msg)
-      }
-      socket.onclose = () => {
-        if (!stopped) retryTimer = setTimeout(connect, Math.min(30_000, 1000 * 2 ** attempts++))
-      }
-    }
+      },
+      onDisconnect() { report.current = () => {} },
+    })
     const dismissActive = () => {
       if (!isForeground()) return
       const pathname = location.pathname
@@ -115,7 +104,6 @@ export function useNotifications(locked: boolean) {
       })
     }
     const changed = () => {
-      connect()
       report.current()
       dismissActive()
       if (isForeground()) for (const n of shown.current) n.close()
@@ -125,16 +113,14 @@ export function useNotifications(locked: boolean) {
     window.addEventListener('blur', changed)
     window.addEventListener('online', changed)
     document.addEventListener('visibilitychange', changed)
-    connect()
     return () => {
-      stopped = true
+      report.current = () => {}
       window.removeEventListener('popstate', dismissActive)
       window.removeEventListener('focus', changed)
       window.removeEventListener('blur', changed)
       window.removeEventListener('online', changed)
       document.removeEventListener('visibilitychange', changed)
-      clearTimeout(retryTimer)
-      ws?.close()
+      stream.stop()
     }
   }, [])
 

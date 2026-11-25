@@ -7,15 +7,35 @@ import type { StartReviewBody, StartReviewResponse } from '@mindeck/shared'
 import type { SaveSecretBody, Secret, SecretValueResponse, UpdateSecretBody } from '@mindeck/shared'
 import type { CreateProjectEntryBody, DeleteProjectEntryBody, DiscardChangeBody, SaveProjectFileBody } from '@mindeck/shared'
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+type ReadOptions = { signal?: AbortSignal; timeoutMs?: number }
+
+export const readRetry = {
+  retry: (count: number, error: Error) => count < 2 && !('status' in error && Number(error.status) < 500),
+  retryDelay: (count: number) => count === 0 ? 500 : 1500,
+}
+
+async function request<T>(path: string, { timeoutMs = 8000, ...init }: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
   // 只有 JSON body 才声明 content-type：FormData 由浏览器自己设 multipart boundary；无 body 的 DELETE 带上会被 Fastify 按空 JSON 拒绝
-  const headers = typeof init?.body === 'string' ? { 'content-type': 'application/json', ...init.headers } : init?.headers
-  const res = await fetch(path, { ...init, headers })
-  if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as { message?: string } | null
-    throw Object.assign(new Error(body?.message ?? `${res.status} ${res.statusText}`), { status: res.status })
+  const headers = typeof init.body === 'string' ? { 'content-type': 'application/json', ...init.headers } : init.headers
+  const controller = (init.method ?? 'GET').toUpperCase() === 'GET' ? new AbortController() : undefined
+  const abort = () => controller?.abort(init.signal?.reason)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  if (controller) {
+    if (init.signal?.aborted) abort()
+    else init.signal?.addEventListener('abort', abort, { once: true })
+    timer = setTimeout(() => controller.abort(new DOMException('Request timed out', 'TimeoutError')), timeoutMs)
   }
-  return res.json() as Promise<T>
+  try {
+    const res = await fetch(path, { ...init, headers, signal: controller?.signal ?? init.signal })
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as { message?: string } | null
+      throw Object.assign(new Error(body?.message ?? `${res.status} ${res.statusText}`), { status: res.status })
+    }
+    return await res.json() as T
+  } finally {
+    clearTimeout(timer)
+    if (controller) init.signal?.removeEventListener('abort', abort)
+  }
 }
 
 export type OutputFile = { path: string; name: string; size: number; mime: string; kind: string; content: string | null; truncated: boolean; editable?: boolean }
@@ -25,9 +45,9 @@ export const fileTargetUrl = (target: FileTarget) => 'sessionId' in target
   : '/api/workspaces/' + encodeURIComponent(target.workspaceId)
 const roomUrl = (roomId: string) => '/api/rooms/' + encodeURIComponent(roomId)
 export const api = {
-  listRooms: () => request<RoomSummary[]>('/api/rooms'),
+  listRooms: ({ signal, timeoutMs }: ReadOptions = {}) => request<RoomSummary[]>('/api/rooms', { signal, timeoutMs }),
   resetRoom: (roomId: string) => request<{ seq: number }>(roomUrl(roomId) + '/reset', { method: 'POST' }),
-  room: (roomId: string) => request<RoomResponse>(roomUrl(roomId)),
+  room: (roomId: string, options?: ReadOptions) => request<RoomResponse>(roomUrl(roomId), options),
   roomTasks: (roomId: string) => request<RoomTaskRecord[]>(roomUrl(roomId) + '/tasks'),
   roomEntries: (roomId: string, before: number) => request<RoomPage>(`${roomUrl(roomId)}/entries?beforeSeq=${before}&limit=80`),
   configureRoom: (roomId: string, body: UpdateRoomConfigBody) => request<RoomConfig>(roomUrl(roomId) + '/config', { method: 'PATCH', body: JSON.stringify(body) }),
@@ -40,11 +60,11 @@ export const api = {
     form.append('file', file)
     return request<UploadAttachmentResponse>('/api/room/attachments', { method: 'POST', body: form })
   },
-  updateStatus: () => request<UpdateStatusResponse>('/api/update-status'),
+  updateStatus: ({ signal, timeoutMs }: ReadOptions = {}) => request<UpdateStatusResponse>('/api/update-status', { signal, timeoutMs }),
   outputFile: (target: FileTarget, path: string) => request<OutputFile>(`${fileTargetUrl(target)}/output?path=${encodeURIComponent(path)}`),
   outputUrl: (target: FileTarget, path: string, download = false) => `${fileTargetUrl(target)}/output/content?path=${encodeURIComponent(path)}${download ? '&download=1' : ''}`,
   previewUrl: (target: FileTarget, path: string) => `${fileTargetUrl(target)}/preview${path.split('/').map(encodeURIComponent).join('/')}`,
-  listWorkspaces: () => request<ListWorkspacesResponse>('/api/workspaces'),
+  listWorkspaces: ({ signal, timeoutMs }: ReadOptions = {}) => request<ListWorkspacesResponse>('/api/workspaces', { signal, timeoutMs }),
   createWorkspace: (body: CreateWorkspaceBody) => request<Workspace>('/api/workspaces', { method: 'POST', body: JSON.stringify(body) }),
   updateWorkspace: (id: string, body: UpdateWorkspaceBody) => request<Workspace>(`/api/workspaces/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteWorkspace: (id: string) => request<{ ok: true }>(`/api/workspaces/${id}`, { method: 'DELETE' }),
@@ -54,13 +74,13 @@ export const api = {
   deleteService: (id: string) => request<{ ok: true }>(`/api/services/${id}`, { method: 'DELETE' }),
   serviceAction: (id: string, action: 'start' | 'stop' | 'restart') => request<{ ok: true }>(`/api/services/${id}/${action}`, { method: 'POST' }),
   serviceLog: (id: string, cursor: string) => request<ServiceLogResponse>(`/api/services/${id}/log?cursor=${encodeURIComponent(cursor)}`),
-  listSchedules: () => request<ListSchedulesResponse>('/api/schedules'),
+  listSchedules: ({ signal, timeoutMs }: ReadOptions = {}) => request<ListSchedulesResponse>('/api/schedules', { signal, timeoutMs }),
   createSchedule: (body: ScheduleConfig) => request<Schedule>('/api/schedules', { method: 'POST', body: JSON.stringify(body) }),
   updateSchedule: (id: string, body: ScheduleConfig) => request<Schedule>(`/api/schedules/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteSchedule: (id: string) => request<{ ok: true }>(`/api/schedules/${id}`, { method: 'DELETE' }),
   runSchedule: (id: string) => request<RunScheduleResponse>(`/api/schedules/${id}/run`, { method: 'POST' }),
   listDirs: (path?: string) => request<ListDirsResponse>(`/api/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
-  getSettings: () => request<SettingsResponse>('/api/settings'),
+  getSettings: ({ signal, timeoutMs }: ReadOptions = {}) => request<SettingsResponse>('/api/settings', { signal, timeoutMs }),
   updateSettings: (body: UpdateSettingsBody) => request<SettingsResponse>('/api/settings', { method: 'PUT', body: JSON.stringify(body) }),
   testDeepseek: () => request<{ baseUrl: string; model: string }>('/api/settings/deepseek/test', { method: 'POST' }),
   revealDeepseekKey: () => request<{ apiKey: string }>('/api/settings/deepseek/reveal-key', { method: 'POST', cache: 'no-store' }),
@@ -70,10 +90,10 @@ export const api = {
   saveSecret: (body: SaveSecretBody) => request<Secret>('/api/secrets', { method: 'POST', body: JSON.stringify(body) }),
   updateSecret: (id: string, body: UpdateSecretBody) => request<Secret>(`/api/secrets/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteSecret: (id: string) => request<{ ok: true }>(`/api/secrets/${id}`, { method: 'DELETE' }),
-  getUsage: () => request<UsageResponse>('/api/usage'),
-  listSessions: () => request<ListSessionsResponse>('/api/sessions'),
+  getUsage: ({ signal, timeoutMs }: ReadOptions = {}) => request<UsageResponse>('/api/usage', { signal, timeoutMs }),
+  listSessions: ({ signal, timeoutMs }: ReadOptions = {}) => request<ListSessionsResponse>('/api/sessions', { signal, timeoutMs }),
   listEntries: (sessionId: string, q: string) => request<EntriesResponse>(`/api/sessions/${sessionId}/entries?q=${encodeURIComponent(q)}`),
-  skills: () => request<SkillsResponse>('/api/skills'),
+  skills: ({ signal, timeoutMs }: ReadOptions = {}) => request<SkillsResponse>('/api/skills', { signal, timeoutMs }),
   skill: (name: string) => request<SkillDetail>('/api/skills/' + encodeURIComponent(name)),
   saveSkill: (input: SkillInput, existing?: string) => request<SkillDetail>(existing ? '/api/skills/' + encodeURIComponent(existing) : '/api/skills', {
     method: existing ? 'PUT' : 'POST', body: JSON.stringify(input),
@@ -104,7 +124,7 @@ export const api = {
   dismissPending: (requestId: string) => request<{ ok: true }>(`/api/pending/${requestId}/dismiss`, { method: 'POST' }),
   listWakeups: () => request<ListWakeupsResponse>('/api/wakeups'),
   cancelWakeup: (id: string) => request<{ ok: true }>(`/api/wakeups/${id}`, { method: 'DELETE' }),
-  inbox: (done: boolean) => request<InboxResponse>(`/api/inbox${done ? '?done=true' : ''}`),
+  inbox: (done: boolean, options?: ReadOptions) => request<InboxResponse>(`/api/inbox${done ? '?done=true' : ''}`, options),
   dismissReview: (sessionId: string) => request<{ ok: true }>(`/api/sessions/${sessionId}/review/dismiss`, { method: 'POST' }),
   todoDraft: (sessionId: string) => request<TodoDraftResponse>(`/api/sessions/${sessionId}/todo-draft`, { method: 'POST' }),
   listTodos: (done: boolean) => request<ListTodosResponse>(`/api/todos?done=${done}`),
@@ -119,7 +139,7 @@ export const api = {
   },
   attachmentPreview: (id: string) => request<OutputFile>(`/api/attachments/${id}/preview`),
   attachmentUrl: (id: string, download = false) => `/api/attachments/${id}${download ? '?download=1' : ''}`,
-  steward: () => request<StewardResponse>('/api/steward'),
+  steward: ({ signal, timeoutMs }: ReadOptions = {}) => request<StewardResponse>('/api/steward', { signal, timeoutMs }),
   stewardMessage: (body: StewardMessageBody) => request<StewardMessageResponse>('/api/steward/messages', { method: 'POST', body: JSON.stringify(body) }),
   stewardBrief: () => request<StewardMessageResponse>('/api/steward/brief', { method: 'POST' }),
   createMemory: (text: string) => request<StewardMemory>('/api/steward/memories', { method: 'POST', body: JSON.stringify({ text }) }),

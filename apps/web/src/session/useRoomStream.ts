@@ -1,8 +1,9 @@
 import { useEffect, useReducer } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { roomProviders, type RoomEntry, type RoomPage, type RoomResponse, type RoomServerMessage, type RoomState, type RoomSummary, type ServerMessage, type Session } from '@mindeck/shared'
-import { api, fileTargetUrl } from '../api'
+import { roomProviders, type RoomEntry, type RoomPage, type RoomResponse, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared'
+import { api, fileTargetUrl, readRetry } from '../api'
 import type { StreamState } from './useSessionStream'
+import { onStreamResume, openStream } from './streamConnection'
 
 export const roomBusy = (s?: Session) => s?.status === 'running' || s?.status === 'waiting_user'
 export type RoomReply = {
@@ -74,35 +75,44 @@ const isNotFound = (e: Error | null) => !!e && 'status' in e && e.status === 404
 export function useRoomStream(roomId: string) {
   const client = useQueryClient()
   const [state, dispatch] = useReducer(reduce, initial)
-  const snapshot = useQuery({ queryKey: ['room', 'initial', roomId], queryFn: () => api.room(roomId), gcTime: 0,
-    retry: (count, err) => !isNotFound(err) && count < 3, refetchOnReconnect: false, refetchOnWindowFocus: false })
+  const snapshot = useQuery({ queryKey: ['room', 'initial', roomId], queryFn: ({ signal }) => api.room(roomId, { signal }), gcTime: 0,
+    ...readRetry, refetchOnReconnect: false, refetchOnWindowFocus: false })
   const missing = isNotFound(snapshot.error)
+  const needsSnapshot = !missing && !snapshot.isSuccess
+  useEffect(() => {
+    if (!needsSnapshot) return
+    const query = { queryKey: ['room', 'initial', roomId], exact: true }
+    return onStreamResume(() => {
+      // 首次请求尚无缓存时，refetch 会复用挂起的请求，先取消才能在新网络上重发。
+      const latest = client.getQueryState(query.queryKey)
+      if (latest?.status === 'success' || isNotFound(latest?.error ?? null)) return
+      void client.cancelQueries(query).then(() => client.refetchQueries({ ...query, type: 'active' }))
+    })
+  }, [needsSnapshot, roomId, client])
+
   useEffect(() => {
     if (missing) { dispatch({ type: 'missing' }); return }
     const data = snapshot.data
     if (!data) return
     dispatch({ type: 'initial', data })
     let latest = data.entries.at(-1)?.seq ?? 0
-    let stopped = false
-    let socket: WebSocket | undefined
-    let timer: ReturnType<typeof setTimeout>
     let dismiss: ReturnType<typeof setTimeout>
-    let attempts = 0
     let disconnected = false
-    function connect() {
-      if (stopped || (socket && socket.readyState <= WebSocket.OPEN)) return
-      clearTimeout(timer)
-      const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`)
-      socket = ws
-      const after = latest
-      let replayed = 0
-      ws.onopen = () => { if (!stopped) ws.send(JSON.stringify({ type: 'room.subscribe', roomId, afterSeq: after })) }
-      ws.onmessage = (e) => {
-        if (stopped || ws !== socket) return
-        const msg = JSON.parse(e.data) as ServerMessage
+    let after = latest
+    let replayed = 0
+    const stream = openStream({
+      onOpen(ws) {
+        after = latest
+        replayed = 0
+        ws.send(JSON.stringify({ type: 'room.subscribe', roomId, afterSeq: after }))
+      },
+      onDisconnect() {
+        disconnected = true
+        dispatch({ type: 'offline' })
+      },
+      onMessage(msg) {
         if (msg.type === 'error' && msg.code === 'not_found') {
-          stopped = true
-          ws.close()
+          stream.stop()
           dispatch({ type: 'missing' })
           void client.invalidateQueries({ queryKey: ['rooms'] })
           return
@@ -130,7 +140,6 @@ export function useRoomStream(roomId: string) {
           const running = [...Object.values(msg.state.members), ...msg.state.tasks].some(roomBusy)
           client.setQueryData<RoomSummary[]>(['rooms'], (rooms) => rooms?.map((r) =>
             r.roomId === roomId ? { ...r, running, pendingCount } : r))
-          attempts = 0
           if (disconnected) {
             disconnected = false
             dispatch({ type: 'replayed', from: after, to: latest, count: replayed })
@@ -138,25 +147,11 @@ export function useRoomStream(roomId: string) {
             dismiss = setTimeout(() => dispatch({ type: 'dismiss' }), 5000)
           }
         }
-      }
-      ws.onclose = () => {
-        if (stopped || ws !== socket) return
-        disconnected = true
-        dispatch({ type: 'offline' })
-        timer = setTimeout(connect, Math.min(30_000, 1000 * 2 ** attempts++))
-      }
-    }
-    connect()
-    window.addEventListener('online', connect)
-    document.addEventListener('visibilitychange', connect)
+      },
+    })
     return () => {
-      stopped = true
-      clearTimeout(timer)
       clearTimeout(dismiss)
-      window.removeEventListener('online', connect)
-      document.removeEventListener('visibilitychange', connect)
-      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'room.unsubscribe' }))
-      socket?.close()
+      stream.stop()
     }
   }, [snapshot.data, roomId, client, missing])
   return { state, snapshot, notFound: state.notFound || missing, prepend: (page: RoomPage) => dispatch({ type: 'older', page }) }

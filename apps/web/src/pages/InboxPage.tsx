@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlarmClock, ArrowUpRight, ChevronLeft, CircleHelp, FileText, Folder, Hourglass, Inbox, Plus, ShieldAlert } from 'lucide-react'
 import type { InboxResponse, PendingRequest, Report, Resolution, Session, Todo, UnfinishedSession } from '@mindeck/shared'
-import { api } from '../api'
+import { api, readRetry } from '../api'
 import { formatModel } from '../format'
 import { navigate, usePathname } from '../router'
 import { confirmDeleteSession, useSessions } from '../session/useSessions'
@@ -81,7 +81,7 @@ export function InboxPage() {
   const [filter, setFilter] = useState<Filter>('all')
   const [previousPath, setPreviousPath] = useState(pathname)
   const inbox = useInbox()
-  const done = useQuery({ queryKey: ['inbox', true], queryFn: () => api.inbox(true), enabled: filter === 'done' })
+  const done = useQuery({ queryKey: ['inbox', true], queryFn: ({ signal }) => api.inbox(true, { signal }), ...readRetry, enabled: filter === 'done' })
   const sessions = useSessions()
   const list = useRef<HTMLDivElement>(null)
   useAutoHideScrollbar(list)
