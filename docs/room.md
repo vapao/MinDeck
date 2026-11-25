@@ -27,7 +27,7 @@
 | 多模型同轮节奏 | **首轮并发盲评 → 次轮增量交锋** | 同轮多模型并发独立输出（防跟风与复读）；下一轮通过 `seq` 增量自动看到彼此上一轮观点 |
 | 只追加时间线 | **任务生命周期双事件落库，UI 单卡片合并** | `room_entries` 严格 append-only：派工记 `task.started`，结束追加带新 `seq` 的 `task.completed`（关联原卡序号），确保参谋按 `seq` 补课与客户端重连均不漏结果 |
 | 无限对话防撑爆 | **UI 永久时间线与底层原生上下文解耦** | 首片复用有界背景摘取（参考 `review.ts:47`）+ `lastSyncedSeq` 增量同步与超限静默换新线程；后续切片按需引入 FTS5 历史检索 |
-| 后台子会话可见性 | **默认隐藏于侧栏列表** | 探路与执行子会话不在左侧 `Active / Inactive` 刷屏，仅在 Room 任务卡展示；点卡片仍可进 `/s/:id` 看完整工具流与 Diff |
+| 后台子会话可见性 | **仅在 Room 展示** | 探路与执行子会话不进入 `/sessions` 的 Active / Inactive 列表，仅在 Room 任务卡展示；点卡片仍可进 `/s/:id` 看完整工具流与 Diff |
 | 权限与审批 | **派生免审；探路只读免审；执行沿用默认权限并透传审批** | Room 主力自带派生授权；`scout` 强制只读不弹卡；`execute` 沿用 Settings 权限，审批/提问直接浮现在 Room 处理 |
 
 ---
@@ -198,10 +198,10 @@ sequenceDiagram
   - 用户点击「允许 / 拒绝」或提交问题答案时，直接调用现有的 `POST /api/pending/:id/resolve` 结算给该后台 Worker 会话，**不会变成一条普通群聊消息污染当前正在聊的其他话题**。
 - **回到 Room 验收**：
   - 本话题的任务结束后，通知所属 Room 的 Lead 核对交付条件并收尾；
-  - `RoomTaskCard` 直接提供改动文件数与入口——点 `Changes (N)` 直接查看该工作区改动并复用现有 `FilePreview` Diff 弹窗验收（或 Discard），点 `Open session` 进入 `/s/:id` 查看完整工具步骤或手动接管。
+  - `RoomTaskCard` 在时间线仅当已取得的改动文件数大于零时显示入口。点 `Changes (N)` 直接查看该工作区改动并复用现有 `FilePreview` Diff 弹窗验收（或 Discard），点 `Open session` 进入 `/s/:id` 查看完整工具步骤或手动接管。
 
 ### 6.2 与现有基础设施的无损兼容
-- **侧栏零残留**：前端 `SessionTabs`、普通会话调用的 MCP `list_sessions` 及后台 24 小时「没收尾判断」过滤掉 `roomKind != null` 的会话，保持侧栏清爽。
+- **普通会话列表过滤**：前端 `SessionTabs`、普通会话调用的 MCP `list_sessions` 及后台 24 小时「没收尾判断」过滤掉 `roomKind != null` 的会话。
 - **安全锁与空闲更新不漏检**：
   - `/api/sessions` 仍包含带 `roomKind` 标记的活跃会话，因此 `scripts/launchd.sh update-when-idle` 在 Room 有模型正在回复或有后台任务运行时**会自动等待，绝不中途杀进程重启**。
   - `repositoryBusyReason` 照常扫描运行中的 Room 后台子会话，防止后台改代码期间误执行 Discard changes 或文件删除。
@@ -239,16 +239,17 @@ WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, afterSeq }`。省�
 
 1. **导航栏**：
    - 桌面主导航与移动抽屉在 Automations 下方列出 `Room`（Global），其下固定展开所有项目别名。仅当前 Room 高亮。每行优先显示该 Room 的待处理数，其次显示运行点。
+   - 左侧栏优先展示 Room。两端的单行 Sessions 入口打开 `/sessions` 二级页，集中提供新建普通会话和 Active / Inactive 分组列表。
    - 已注册项目在会话列表分组头和 Projects 页都有进入项目 Room 的快捷按钮。移动端从详情返回最近停留的 Room。
 2. **顶栏**：
    - 标题显示 `Global` 或当前项目别名，手机上点击标题打开导航抽屉。
    - `Lead` 和运行摘要属于当前 Room。
    - 桌面右上角可展开或收起侧栏。项目 Room 默认打开 Changes，另有 Files、Services 和 Tasks。前三项使用绑定项目，Tasks 按派工来源列出跨项目任务。Global 只显示 Tasks。返回项目 Room 时恢复该项目在当前浏览器标签页选中的页签。
-   - Tasks 将活跃派工置顶，显示等待或运行状态，历史派工按结束时间倒序。任务卡显示项目别名、模式、Provider、标题、时间与结果，可展开目标或报告、查看工作区当前改动及进入子会话。
+   - Tasks 将活跃派工置顶，显示等待或运行状态，历史派工按结束时间倒序。任务卡显示项目别名、模式、Provider、标题、时间与结果，可展开目标或报告、进入子会话；Tasks 卡片始终保留 Changes 入口，子会话已删除时禁用。
 3. **消息流（居中 880px 列）**：
    - 用户消息沿用靠右 `UserMessage` 气泡，`@claude` 等模型点名芯片使用高亮标签样式；
    - 助手回复采用无边框纯聊天流（不套卡片外框），与 `UserMessage` 对称在正文上方展示轻量单行署名栏（Provider 名 · 模型简称 · 时间 / 耗时 + `Copy`，流式回复中显示蓝点 `Replying…` 与无边框 `Stop`），正文复用 `AssistantMessage`；
-   - 任务卡片 `RoomTaskCard`：`--surface` 底、`--border-2` 边（待审批 `--accent`、出错 `--danger-border`），展示 `Scout` / `Execute`、项目别名、`ProviderChip`、状态点、目标与完成摘要，以及 `Changes (N)` / `Open session` 操作；
+   - 任务卡片 `RoomTaskCard`：`--surface` 底、`--border-2` 边（待审批 `--accent`、出错 `--danger-border`），展示 `Scout` / `Execute`、项目别名、`ProviderChip`、状态点、目标与完成摘要，并提供 `Open session`。仅当工作区改动数已知且大于零时显示 `Changes (N)`；
    - 话题边界显示为带时间的 `New topic` 水平分隔线。
    - 同一轮多模型并发回复按顺序纵向排列（各自流式增长，已完成的先落款，不跳位）。
 4. **底部输入区**：
@@ -293,7 +294,7 @@ WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, afterSeq }`。省�
    - 独立 `/room` 入口、只追加 `room_entries`（含 `task.started` / `task.completed` 双事件单卡合并）与 `room_members` 游标表；
    - 固定 `Codex` 为常驻主力、`Claude` 为纯聊参谋（关闭全部本地工具），支持芯片点亮、`@claude` 单轮临时点名、实时额度水位展示与单卡独立中断；
    - 复用有界背景摘取（参考 `apps/server/src/review.ts:47`）+ `lastSyncedSeq` 增量补课 + 超限或闲置超过 6 小时静默换新底层会话；
-   - 实现 `room_dispatch(mode: 'scout' | 'execute')`：Codex `read-only` 沙箱免审探路 + `execute` 默认权限执行，后台子会话隐藏于侧栏但接入 `update-when-idle` 与仓库写锁，审批/提问卡透传至 Room 底部原地结算，完成后追加新 `seq` 结果记录、回调唤醒 Lead 收尾，并在任务卡直接查看工作区 Diff 或跳入 `/s/:id` 验收。
+   - 实现 `room_dispatch(mode: 'scout' | 'execute')`：Codex `read-only` 沙箱免审探路 + `execute` 默认权限执行，后台子会话隐藏于普通会话列表但接入 `update-when-idle` 与仓库写锁，审批/提问卡透传至 Room 底部原地结算，完成后追加新 `seq` 结果记录、回调唤醒 Lead 收尾，并在任务卡直接查看工作区 Diff 或跳入 `/s/:id` 验收。
    - **试用记录要求**：用 R1 跑 1–2 周真实需求（查仓库 → 点名讨论 → 派工 → 回 Room 验收），重点记录哪一步仍不得不手动去找项目或单会话，据此校准后续切片优先级。
 2. **切片 R2：全员参谋接入、主力切换与长周期检索**
    - 扩齐 `Gemini`、`DeepSeek` 参谋与 `@all`；开放 `Lead` Provider 切换（Codex 任参谋时复用 `apps/server/src/providers/codex/index.ts:301` 配置覆盖关闭 `shell_tool`、`unified_exec` 等全部本地能力与外部 MCP）；

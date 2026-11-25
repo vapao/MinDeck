@@ -71,7 +71,7 @@
 - 无描边的图标按钮 / 列表项：悬停 `--hover`；当前项 `--selected` + 1px 内描边。
 - 主按钮悬停 `--accent-hover`；危险按钮是红色描边 + 红色 12% 底，不用实心红。
 - 禁用态 `opacity: 0.42`。菜单弹出 110ms 淡入，`prefers-reduced-motion` 下关闭。
-- 全局 `:focus-visible` 为 1px `--accent-ring` 描边，滚动条 9px 半透明白。会话列表（桌面侧栏 / 手机列表）与聊天消息区仅在滚动时显示滑块，停止 800ms 后隐藏；这些区域的滚动条宽度 4px（仅支持标准属性的浏览器用 thin），保留滚动条占位，避免内容宽度跳变。
+- 全局 `:focus-visible` 为 1px `--accent-ring` 描边，滚动条 9px 半透明白。会话列表（/sessions）与聊天消息区仅在滚动时显示滑块，停止 800ms 后隐藏；这些区域的滚动条宽度 4px（仅支持标准属性的浏览器用 thin），保留滚动条占位，避免内容宽度跳变。
 
 ### 图标
 
@@ -107,11 +107,13 @@ Files 工具栏提供 `FilePlus` / `FolderPlus` 图标，在项目根新建文�
 
 ### 桌面（≥ 1024）
 
-安装的桌面 PWA 启用 Window Controls Overlay 时，品牌栏和会话顶栏合并进系统标题栏，高度取 44px 与系统标题栏高度的较大值。按浏览器提供的标题栏安全区域避开窗口控制按钮与 Chrome 菜单；标题和空白区域可拖动窗口，按钮保持可点击。品牌栏省略 logo、通知入口仅显示铃铛。非会话页保留同高拖动区域；窗口窄于 1024px 时单独预留系统标题栏。普通浏览器、手机与未启用覆盖模式的 PWA 保持原布局。
+安装的桌面 PWA 启用 Window Controls Overlay 时，品牌栏、Room 和会话详情顶栏合并进系统标题栏，高度取 44px 与系统标题栏高度的较大值。按浏览器提供的标题栏安全区域避开窗口控制按钮与 Chrome 菜单；标题和空白区域可拖动窗口，按钮保持可点击。品牌栏省略 logo、通知入口仅显示铃铛。Sessions 列表等非聊天页保留同高拖动区域；窗口窄于 1024px 时单独预留系统标题栏。普通浏览器、手机与未启用覆盖模式的 PWA 保持原布局。
 
 三栏：侧栏 280（`--panel`，右边线）· 主区（顶栏 60 + 消息流 + 输入区）。消息流居中 880 列（与输入框同宽），上内边距 28。输入区：附件芯片行 + 提示文字，下方输入框（`--surface`、`--border-2`、12px 圆角），右侧附件按钮与发送按钮各 36px。有一轮在运行时提示"当前有一轮在运行，发送将作为追加指令排队"，顶栏显示"中断"按钮（danger 描边）。
 
-侧栏结构：品牌行（Logo + 名称 + 连接状态）→ 主导航（Inbox：未处理数量用琥珀实心角标；Todos：右侧等宽小字显示未完成数；Automations：右侧等宽小字显示下次运行时间，今天显示时刻、其他日子显示日期；当前项 `--selected` + 1px 内描边）→ 「Active / Inactive」分段页签（`--surface-2` 底，选中项 `--surface` + 1px 边）→ 按工作区分组的会话列表（两个页签同一结构；分组按组内最近活动排；组头：折叠箭头 + 名称（11px 600、保留原始大小写便于识别、`--text-2`，是侧栏的导航层级，不用 `--text-4`）+ 等宽计数，点击折叠，组间距 20，组内会话项左缩进 18 表示从属；折叠后仍露出 running / waiting_user / 未读完成 / 有草稿的项；项：标题 +`Draft` 标记（当前浏览器保存的非空白输入；清空或发送后消失，琥珀色描边芯片、600 字重）+ 时间 / Provider 名（等宽、`--text-4`、无底色，不与组头抢权重）+ 状态文字（Running 蓝 / Waiting for you 琥珀 / Error 红 / Done 绿 = 跑完后还没看过，按浏览器记在 localStorage，看过即消失；idle 已读不显示），hover 右上角出行操作：Active 是"移到 Inactive / 永久删除"，Inactive 是"移回 / 永久删除"；移动端无 hover，行操作常显）→ 底部"新建会话" → 额度区（`RateMeter`）→ "项目 / 设置"。
+左侧栏优先展示 Room。品牌行下方依次为 Steward、Inbox、Todos、Sessions、Automations 和 Room，Room 下常驻所有项目入口。Inbox 用琥珀角标显示待处理数，Todos 用等宽文字显示未完成数，Automations 显示下次运行时间（当天显示时刻，其他日期显示日期）。当前项使用 `--selected` 和 1px 内描边。Sessions 为单行入口，在 `/sessions` 与 `/s/:id` 高亮。导航可独立滚动，额度区和 Projects / Settings 固定在底部。
+
+桌面与手机共用 `/sessions` 二级页管理普通会话。桌面顶栏右侧提供 New session，列表列宽最多 760px、居中。Active / Inactive 分段页签使用 `--surface-2` 底，选中项用 `--surface` 和 1px 边。按工作区分组的会话列表（两个页签同一结构；分组按组内最近活动排；组头：折叠箭头 + 名称（11px 600、保留原始大小写便于识别、`--text-2`，不用 `--text-4`）+ 等宽计数，点击折叠，组间距 20，组内会话项左缩进 18 表示从属；折叠后仍露出 running / waiting_user / 未读完成 / 有草稿的项；项：标题 +`Draft` 标记（当前浏览器保存的非空白输入；清空或发送后消失，琥珀色描边芯片、600 字重）+ 时间 / Provider 名（等宽、`--text-4`、无底色，不与组头抢权重）+ 状态文字（Running 蓝 / Waiting for you 琥珀 / Error 红 / Done 绿 = 跑完后还没看过，按浏览器记在 localStorage，看过即消失；idle 已读不显示），hover 右上角出行操作：Active 是"移到 Inactive / 永久删除"，Inactive 是"移回 / 永久删除"；手机仅在 Inactive 页签常显行操作）。
 
 首页 `/` 是 Inbox：顶栏标题 + 右侧筛选芯片（All / Blocking / Decide / Reports / Follow-up / Done，选中项琥珀描边与底，数字等宽）；主区左列表 380px、右详情（内容列最大 760、居中）。列表按 Blocking → Decide → Reports → Reminders（到期待办）→ Unfinished work（没收尾的会话）分段（All / Follow-up 时显示段标题），行：26px 图标块（审批 / 提问 / 提醒琥珀，汇报 / 没收尾灰）+ 类型 · 来源会话标题 + 等宽相对时间，下一行标题（未处理前加 6px 琥珀圆点），再一行摘要。详情：来源会话标题 + Provider 芯片 + Open session，下接标题、Markdown 正文与原审批卡 / 提问卡（Decide 的提问卡不重复显示问题）；处理后自动选中下一条。没收尾的详情：会话标题作标题，琥珀描边框里是「Left off at」+ 下一步，下接项目与空闲起始时间、操作（Continue 主按钮 / Later… / Done, delete session / Dismiss）。到期待办的详情：标题、备注纯文本、项目与提醒日期、操作（Done 主按钮 / Tomorrow / Next week / Edit…）。
 
@@ -168,7 +170,7 @@ Room 桌面右栏沿用会话侧栏的拖拽把手，默认 380px，范围 280�
 
 ## AI 会话标题（2026-09-22）
 
-设置页在 Features 下提供 `AI session titles`，沿用现有 section / 两列字段布局，提供 `Automatic titles`（Off / On）、`Provider`、`Model`。切换标题 Provider 时模型重置为该 Provider 的首个选项；初始为关闭、Claude / Haiku。修改后自动保存。说明首条文字会额外发送到所选 Provider、消耗额度，标题最多 15 字符、只生成一次、失败保留原文预览。会话页和侧栏沿用原有标题位置，不增加加载状态。
+设置页在 Features 下提供 `AI session titles`，沿用现有 section / 两列字段布局，提供 `Automatic titles`（Off / On）、`Provider`、`Model`。切换标题 Provider 时模型重置为该 Provider 的首个选项；初始为关闭、Claude / Haiku。修改后自动保存。说明首条文字会额外发送到所选 Provider、消耗额度，标题最多 15 字符、只生成一次、失败保留原文预览。会话详情和 Sessions 列表沿用原有标题位置，不增加加载状态。
 
 ## Codex 模型与思考等级（2026-09-23）
 

@@ -1,25 +1,22 @@
 import { RoomDraftBadge } from './components/RoomDraftBadge'
-import { useRef, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { globalRoomId, type RoomSummary } from '@mindeck/shared'
 import { useQuery } from '@tanstack/react-query'
-import { Bell, CalendarClock, LockKeyhole, ConciergeBell, FolderOpen, Inbox, ListTodo, MessageSquare, MessagesSquare, Plus, Settings } from 'lucide-react'
+import { Bell, CalendarClock, LockKeyhole, ConciergeBell, FolderOpen, Inbox, ListTodo, MessageSquare, MessagesSquare, Settings } from 'lucide-react'
 import { api, readRetry } from './api'
 import { formatTime } from './format'
-import { useAutoHideScrollbar } from './session/useAutoHideScrollbar'
 import { isTabPath, navigate, roomIdFromPath, roomPath, usePathname } from './router'
 import { useMediaQuery } from './session/useMediaQuery'
 import { useSessions } from './session/useSessions'
 import { inboxCount, useInbox } from './session/useInbox'
 import { notificationsSupported, useNotificationPermission, useNotifications, useScreenLock } from './session/useNotifications'
-import { SessionTabs } from './components/SessionList'
 import { SessionNotifications } from './components/SessionNotifications'
 import { UpdateNotice } from './components/UpdateNotice'
-import { Loading } from './components/Loading'
 import { useMarkSeen } from './session/seen'
 import { MobileNavigation } from './components/MobileNavigation'
 import { RateMeter } from './components/RateMeter'
 import { useResizable } from './components/Resizer'
-import { NewSessionHost, openNewSession } from './components/NewSessionDialog'
+import { NewSessionHost } from './components/NewSessionDialog'
 import { SessionListPage } from './pages/SessionListPage'
 import { RoomPage } from './pages/RoomPage'
 import { SessionPage } from './pages/SessionPage'
@@ -32,7 +29,7 @@ import { TodosPage, useTodos } from './pages/TodosPage'
 import { TodoHost } from './components/TodoDialog'
 import styles from './App.module.css'
 
-// 新建会话是全局弹窗，不占路由。路由：/steward 管家、/ 与 /inbox/:kind/:id Inbox、/sessions 会话列表（手机；桌面在侧栏）、/todos 待办、/s/:id 会话页、/workspaces 项目、/schedules 定时任务、/settings 设置
+// 新建会话是全局弹窗，不占路由。路由：/steward 管家、/ 与 /inbox/:kind/:id Inbox、/sessions 会话列表、/todos 待办、/s/:id 会话页、/workspaces 项目、/schedules 定时任务、/settings 设置
 export default function App() {
   const pathname = usePathname()
   const desktop = useMediaQuery('(min-width: 1024px)')
@@ -48,13 +45,13 @@ export default function App() {
   const rooms = useQuery({ queryKey: ['rooms'], queryFn: api.listRooms, ...readRetry, refetchInterval: 10_000 })
   const pending = inboxCount(inbox.data)
   const primary = <PrimaryNavigation pathname={pathname} mobile={!desktop} pending={pending} rooms={rooms.data} />
-  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/steward' ? <StewardPage /> : pathname === '/sessions' && !desktop ? <SessionListPage /> : <InboxPage />
+  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/steward' ? <StewardPage /> : pathname === '/sessions' ? <SessionListPage /> : <InboxPage />
 
   return (
     <>
       {desktop ? (
         <div className={styles.shell}>
-          <Sidebar primary={primary} activeId={sessionId} screenLock={screenLock} />
+          <Sidebar primary={primary} screenLock={screenLock} />
           <main className={styles.main} data-chat={sessionId || roomId ? '' : undefined}>{page}</main>
         </div>
       ) : (
@@ -70,10 +67,7 @@ export default function App() {
   )
 }
 
-function Sidebar({ activeId, screenLock, primary }: { activeId?: string; screenLock: ReturnType<typeof useScreenLock>; primary: ReactNode }) {
-  const list = useRef<HTMLDivElement>(null)
-  useAutoHideScrollbar(list)
-  const sessions = useSessions()
+function Sidebar({ screenLock, primary }: { screenLock: ReturnType<typeof useScreenLock>; primary: ReactNode }) {
   const notify = useNotificationPermission()
   const { width, handle } = useResizable('sidebar', 280, 220, 480, 'left')
   return (
@@ -99,14 +93,6 @@ function Sidebar({ activeId, screenLock, primary }: { activeId?: string; screenL
         )}
       </div>
       {primary}
-      <div ref={list} className={styles.sidebarList}>
-        {sessions.isPending ? <Loading label="Loading sessions…" /> : <SessionTabs sessions={sessions.data ?? []} activeId={activeId} />}
-      </div>
-      {/* 正在看某个会话时，新建默认落在同一项目 */}
-      <button type="button" className={styles.newButton} onClick={() => openNewSession(sessions.data?.find((s) => s.id === activeId)?.cwd)}>
-        <Plus size={16} />
-        New session
-      </button>
       <NavigationFooter />
     </aside>
   )
@@ -123,7 +109,7 @@ function PrimaryNavigation({ pathname, mobile, pending, rooms }: {
     { path: '/steward', label: 'Steward', Icon: ConciergeBell, status: unseenBrief && pathname !== '/steward' && <span className={styles.dot} title="New brief" /> },
     { path: '/', label: 'Inbox', Icon: Inbox, status: pending > 0 && <span className={styles.badge}>{pending}</span> },
     { path: '/todos', label: 'Todos', Icon: ListTodo, status: todos > 0 && <span className={styles.hint}>{todos} open</span> },
-    ...(mobile ? [{ path: '/sessions', label: 'Sessions', Icon: MessageSquare, status: null }] : []),
+    { path: '/sessions', label: 'Sessions', Icon: MessageSquare, status: null },
     { path: '/schedules', label: 'Automations', Icon: CalendarClock, status: nextRun && <span className={styles.hint} title={new Date(nextRun).toLocaleString('en-GB')}>next {new Date(nextRun).toDateString() === new Date().toDateString() ? formatTime(nextRun) : new Date(nextRun).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit' })}</span> },
   ]
   function roomLink(id: string, label: string, summary?: RoomSummary) {
@@ -145,7 +131,7 @@ function PrimaryNavigation({ pathname, mobile, pending, rooms }: {
   return (
     <nav className={styles.primary} aria-label="Main navigation">
       {items.map(({ path, label, Icon, status }) => {
-        const current = pathname === path || (path === '/' && pathname.startsWith('/inbox/'))
+        const current = pathname === path || (path === '/' && pathname.startsWith('/inbox/')) || (path === '/sessions' && pathname.startsWith('/s/'))
         return <button key={path} type="button" className={styles.primaryItem} data-on={current || undefined} aria-current={current ? 'page' : undefined}
           onClick={() => navigate(path, { replace: mobile })}>
           <Icon size={mobile ? 18 : 14} /><span className={styles.primaryLabel}>{label}</span>{status}

@@ -110,7 +110,7 @@
 .error { color: var(--danger); font-size: 12px; }
 @media (display-mode: window-controls-overlay) and (min-width: 1024px) {
   .lead, .topbar button { -webkit-app-region: no-drag; }
-  .topbar { height: max(60px, env(titlebar-area-height, 0px)); -webkit-app-region: drag; padding-right: max(20px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px)); }
+  .topbar { -webkit-app-region: drag; padding-right: max(20px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px)); }
 }
 @media (max-width: 1023px) {
   .page { position: fixed; inset-inline: 0; top: var(--viewport-top, 0px); height: var(--viewport-height, 100dvh); }

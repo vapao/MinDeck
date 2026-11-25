@@ -60,7 +60,7 @@ export function RoomTaskCard({ draftKey, start, end, worker, pending, sidebar = 
       {(summary || detailGoal) && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {summary ? (expanded ? 'Hide report' : 'Report') : (expanded ? 'Hide details' : 'Details')}
       </button>}
-      <button disabled={!sessionAvailable} onClick={() => setOpen(true)}><FileDiff size={14} />Changes{!sidebar && ` (${changes.data ? files.length : '…'})`}</button>
+      {(sidebar || files.length > 0) && <button disabled={!sessionAvailable} onClick={() => setOpen(true)}><FileDiff size={14} />Changes{!sidebar && ` (${files.length})`}</button>}
       <button disabled={!sessionAvailable} title={sessionAvailable ? undefined : 'Session deleted'} onClick={() => navigate('/s/' + id)}>Open session <ArrowUpRight size={14} /></button>
     </div>
     {open && <ContentDialog title={`Changes · ${entry.payload.alias}`} onClose={() => setOpen(false)}>

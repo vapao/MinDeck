@@ -1,7 +1,5 @@
 .page {
-  position: fixed;
-  inset: 0;
-  height: 100dvh;
+  height: 100%;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -14,10 +12,13 @@
   height: calc(var(--topbar-h) + env(safe-area-inset-top));
   padding: 0 6px 0 16px;
   padding-top: env(safe-area-inset-top);
-  font-size: 18px;
-  font-weight: 600;
   color: var(--text-strong);
   background: var(--panel);
+}
+.title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
 }
 .navButton {
   width: 44px;
@@ -30,6 +31,8 @@
   color: var(--text-2);
   cursor: pointer;
 }
+.navButton span { display: none; }
+.navButton:hover { background: var(--hover); }
 .list {
   flex: 1;
   min-height: 0;
@@ -41,7 +44,33 @@
   padding: 16px;
   color: var(--danger);
 }
-@media (display-mode: window-controls-overlay) {
+@media (min-width: 1024px) {
+  .brand {
+    padding-inline: 24px;
+    border-bottom: 1px solid var(--border);
+  }
+  .navButton {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+    height: 30px;
+    padding: 0 12px;
+    border: 1px solid var(--border-2);
+  }
+  .navButton svg { width: 14px; height: 14px; }
+  .navButton span { display: inline; }
+  .list {
+    width: 100%;
+    max-width: 760px;
+    margin-inline: auto;
+    padding: 16px 24px;
+  }
+}
+@media (max-width: 1023px) {
+  .page { position: fixed; inset: 0; height: 100dvh; }
+}
+@media (display-mode: window-controls-overlay) and (max-width: 1023px) {
   .page {
     top: env(titlebar-area-height, 0px);
     height: calc(100dvh - env(titlebar-area-height, 0px));
