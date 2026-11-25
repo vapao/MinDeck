@@ -1,4 +1,5 @@
 import type { ClientMessage, Notice, ServerMessage } from '@mindeck/shared';
+import { markdownPreview } from './markdown-preview';
 import type { Store } from './store/db';
 
 // 推送到手机（Spug 推送，国行安卓收不到 Web Push）：没有页面在前台、电脑也不在用（锁屏、合盖、没开页面）时才推。
@@ -29,7 +30,7 @@ export function createPush(store: Store) {
     },
 
     send({ body, ...target }: Notice) {
-      const notice: ServerMessage = { type: 'notice', ...target, body: plainText(body) };
+      const notice: ServerMessage = { type: 'notice', ...target, body: markdownPreview(body) };
       for (const socket of clients.keys()) socket.send(JSON.stringify(notice));
       if ([...clients.values()].some((c) => c.foreground || (c.device === 'desktop' && !c.locked))) return;
       const secret = store.listSecrets().find((s) => s.workspaceId === null && s.name === 'SPUG_PUSH_URL');
@@ -45,9 +46,4 @@ export function createPush(store: Store) {
         .catch((err: Error) => console.warn(`Push failed: ${err.message}`));
     },
   };
-}
-
-// 系统通知正文不渲染 Markdown，去掉常见标记；macOS 只显示两三行，截短即可
-function plainText(markdown: string) {
-  return markdown.replace(/\*\*|`/g, '').replace(/^(#+|-{3,})\s*/gm, '').replace(/\s+/g, ' ').trim().slice(0, 300);
 }

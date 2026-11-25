@@ -218,8 +218,8 @@ sequenceDiagram
 | 接口 | 行为 |
 |---|---|
 | `GET /api/rooms` | 返回 `RoomSummary[]`，包含标识和工作区、最近落库时间与序号（`lastEntryAt`、`lastSeq`）、最近非用户且非话题分隔线的序号（`lastNonUserSeq`），以及当前话题的单行纯文本 `lastPreview`。无记录时序号为 0，时间和预览为空。活动摘要包含审批与提问数、首个待处理请求关联的任务标题、活跃派工数与首个派工的模式、标题和状态，以及当前 Lead 和回复状态。 |
-| `GET /api/rooms/:roomId` | 返回 `RoomResponse`，含 `roomId`、绑定工作区、配置、可用成员、成员与后台任务状态、待处理请求，以及最近一页条目（默认 80 条）和 `hasMore`。无效或已移除的项目返回 404。 |
-| `GET /api/rooms/:roomId/entries?beforeSeq=&limit=` | 返回该 Room 的 `{ entries, hasMore }`。客户端按 `startedSeq` 合并已经加载的任务开始与结束条目。 |
+| `GET /api/rooms/:roomId` | 返回 `RoomResponse`，含 `roomId`、绑定工作区、配置、可用成员、成员与后台任务状态、待处理请求，以及最近 30 条时间线条目和 `hasMore`。无效或已移除的项目返回 404。 |
+| `GET /api/rooms/:roomId/entries?beforeSeq=&limit=` | 返回该 Room 的 `{ entries, hasMore }`，默认每页 40 条，上限 200 条。客户端按 `startedSeq` 合并已经加载的任务开始与结束条目。 |
 | `GET /api/rooms/:roomId/tasks` | 按派工发起 Room 返回全部未结算任务和最近 20 个已结算任务。每项包含开始记录、可选的结束记录及子会话是否仍可打开。聊天分页和话题重置均不影响任务列表。 |
 | `PATCH /api/rooms/:roomId/config` | 更新本 Room 的 `lead` 或 `enabled`，返回 `RoomConfig`。 |
 | `POST /api/rooms/:roomId/messages` | 接受 `{ text, attachmentIds?, speakers? }`，以 202 返回 `{ seq, speakers }`。 |

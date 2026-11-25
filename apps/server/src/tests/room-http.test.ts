@@ -105,6 +105,19 @@ test('Room HTTP and WS preserve running sessions and replay task completion by i
   } finally { socket.close(); }
 });
 
+test('Room opens with 30 entries and pages backward by 40 without gaps or duplicates', async (t) => {
+  const { url, store } = await fixture(t);
+  const entries = Array.from({ length: 75 }, (_, i) => store.appendRoomEntry('global', 'user', { text: String(i), attachments: [] }));
+  const base = url + '/api/rooms/global';
+  const snapshot = await (await fetch(base)).json();
+  assert.deepEqual(snapshot.entries, entries.slice(45));
+  assert.equal(snapshot.hasMore, true);
+  const older = async (before: number) => (await fetch(base + '/entries?beforeSeq=' + before)).json();
+  const page = await older(snapshot.entries[0].seq);
+  assert.deepEqual(page, { entries: entries.slice(5, 45), hasMore: true });
+  assert.deepEqual(await older(page.entries[0].seq), { entries: entries.slice(0, 5), hasMore: false });
+});
+
 test('Room HTTP summaries, reset conflicts and WS replay and live events stay scoped when switching projects', { timeout: 15_000 }, async (t) => {
   const { url, root, store } = await fixture(t);
   const now = new Date().toISOString();

@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { markdownPreview } from '../markdown-preview';
 import { baseMimeType, globalRoomId } from '@mindeck/shared';
 import type { AgentEvent, Attachment, EventType, PendingRequest, PendingRequestBody, PermissionMode, ProviderEvent, Report, Resolution, RoomEntry, RoomPayloads, RoomProvider, Schedule, ScheduleConfig, Secret, ServiceConfig, Session, SessionStatus, Settings, StewardBrief, StewardMemory, Todo, UnfinishedSession, Wakeup, Workspace } from '@mindeck/shared';
 
 export type Store = ReturnType<typeof openStore>;
 /** pid 是服务进程组的组长；startedAt 是它在 ps 里的启动时间，用来识别 pid 是否已被别的进程复用 */
 export type ServiceRow = ServiceConfig & { id: string; workspaceId: string; pid: number | null; startedAt: string | null; createdAt: string };
+
+const nonUserRoomKinds = "('assistant'),('task.started'),('task.completed'),('error')";
 
 function roomPreview(entry: RoomEntry): string | null {
   let text: string;
@@ -17,13 +20,7 @@ function roomPreview(entry: RoomEntry): string | null {
     case 'task.completed': text = entry.payload.summary || entry.payload.outcome; break;
     case 'error': text = entry.payload.message; break;
   }
-  const plain = text.trimStart().slice(0, 2048).replace(/^[ \t]*(?:`{3,}|~{3,}).*$/gm, '')
-    .replace(/^[ \t]*(?:#{1,6}|>|[-*+]|\d+[.)])\s+/gm, '')
-    .replace(/!?\[([^\]]*)\]\([^)]+\)/g, '$1')
-    .replace(/(\*{1,3}|~~|`+)(.+?)\1/g, '$2')
-    .replace(/(?<!\w)(_{1,3})(.+?)\1(?!\w)/g, '$2')
-    .replace(/\s+/g, ' ').trim();
-  return plain.length > 120 ? plain.slice(0, 119) + '…' : plain || null;
+  return markdownPreview(text.trimStart().slice(0, 2048)) || null;
 }
 
 export function openStore(path: string) {
@@ -212,6 +209,7 @@ export function openStore(path: string) {
     `);
     db.exec(`
       CREATE INDEX IF NOT EXISTS room_timeline ON room_entries(room_id,seq);
+      CREATE INDEX IF NOT EXISTS idx_room_timeline_room_kind_seq ON room_entries(room_id,kind,seq);
       CREATE TRIGGER IF NOT EXISTS room_entries_no_update BEFORE UPDATE ON room_entries
         BEGIN SELECT RAISE(ABORT, 'room_entries is append-only'); END;
       CREATE TRIGGER IF NOT EXISTS room_entries_no_delete BEFORE DELETE ON room_entries
@@ -466,16 +464,20 @@ export function openStore(path: string) {
       const row = db.prepare('SELECT * FROM room_entries WHERE room_id=? ORDER BY seq DESC LIMIT 1').get(roomId);
       if (!row) return { lastSeq: 0, lastEntryAt: null, lastNonUserSeq: 0, lastPreview: null };
       const last = roomEntry(row);
+      // 各 kind 只取索引末尾的一条，避免沿时间线倒扫连续的用户消息和话题分隔线。
       const nonUser = last.kind === 'user' || last.kind === 'topic.reset'
-        ? db.prepare("SELECT seq FROM room_entries WHERE room_id=? AND kind NOT IN ('user','topic.reset') ORDER BY seq DESC LIMIT 1").get(roomId)?.seq
+        ? db.prepare(`WITH kinds(kind) AS (VALUES ${nonUserRoomKinds})
+            SELECT max((SELECT max(seq) FROM room_entries e WHERE e.room_id=? AND e.kind=kinds.kind)) AS seq FROM kinds`).get(roomId)!.seq
         : last.seq;
       let preview: RoomEntry | undefined = last;
       if (last.kind === 'task.completed') {
         const floor = this.topicFloorSeq(roomId);
         // 旧话题的任务仍会结算到原卡，摘要保留新话题最近的动态。
         if (last.payload.startedSeq <= floor) {
-          const current = db.prepare(`SELECT * FROM room_entries WHERE room_id=? AND seq>?
-            AND (kind!='task.completed' OR json_extract(payload,'$.startedSeq')>?) ORDER BY seq DESC LIMIT 1`).get(roomId, floor, floor);
+          const current = db.prepare(`WITH kinds(kind) AS (VALUES ('user'),${nonUserRoomKinds})
+            SELECT * FROM room_entries WHERE seq=(SELECT max((SELECT max(seq) FROM room_entries e
+              WHERE e.room_id=? AND e.kind=kinds.kind AND e.seq>?
+              AND (kinds.kind!='task.completed' OR json_extract(e.payload,'$.startedSeq')>?))) FROM kinds)`).get(roomId, floor, floor);
           preview = current && roomEntry(current);
         }
       }
@@ -511,8 +513,14 @@ export function openStore(path: string) {
       for (const row of db.prepare('SELECT * FROM room_entries WHERE room_id=? AND seq > ? ORDER BY seq').iterate(roomId, seq)) yield roomEntry(row);
     },
     *roomContext(roomId: string, topicFloorSeq: number, after: number, through: number) {
-      const rows = db.prepare(`SELECT * FROM room_entries WHERE room_id=? AND seq > ? AND seq <= ?
-        AND (kind IN ('user','assistant') OR (kind='task.completed' AND json_extract(payload,'$.startedSeq') > ?)) ORDER BY seq DESC`);
+      // 按 seq 归并三段索引，调用方取够上下文后即可停止，不必排序整个话题。
+      const rows = db.prepare(`WITH entries AS (
+          SELECT * FROM room_entries INDEXED BY idx_room_timeline_room_kind_seq WHERE room_id=? AND seq > ? AND seq <= ?
+        )
+        SELECT * FROM entries WHERE kind='user'
+        UNION ALL SELECT * FROM entries WHERE kind='assistant'
+        UNION ALL SELECT * FROM entries WHERE kind='task.completed' AND json_extract(payload,'$.startedSeq') > ?
+        ORDER BY seq DESC`);
       for (const row of rows.iterate(roomId, Math.max(after, topicFloorSeq), through, topicFloorSeq)) yield roomEntry(row);
     },
     roomMembers(roomId?: string) {
@@ -526,8 +534,9 @@ export function openStore(path: string) {
         .run(roomId, provider, id, seq, new Date().toISOString());
     },
     openRoomTasks(roomId: string) {
+      // startedSeq 写入 JSON 时是整数。+ 保留 seq 的整数值，去掉列亲和性，让 SQLite 能按 room_task_end 点查。
       return db.prepare(`SELECT s.* FROM room_entries s WHERE s.room_id=? AND s.kind='task.started' AND NOT EXISTS
-        (SELECT 1 FROM room_entries e WHERE e.kind='task.completed' AND json_extract(e.payload,'$.startedSeq')=s.seq) ORDER BY s.seq`)
+        (SELECT 1 FROM room_entries e WHERE e.kind='task.completed' AND json_extract(e.payload,'$.startedSeq') = +s.seq) ORDER BY s.seq`)
         .all(roomId).map((r) => roomEntry(r) as RoomEntry<'task.started'>);
     },
     recentRoomTasks(roomId: string) {

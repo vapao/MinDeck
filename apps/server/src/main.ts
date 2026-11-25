@@ -400,7 +400,7 @@ const speakerList = { type: 'array', items: { type: 'string', enum: roomProvider
 for (const base of ['/api/room', '/api/rooms/:roomId']) {
   app.get<{ Params: RoomParams }>(base, (req, reply) => {
     const room = rooms.get(req.params.roomId);
-    return reply.header('cache-control', 'no-store').send({ ...room.state(), ...room.page() });
+    return reply.header('cache-control', 'no-store').send({ ...room.state(), ...room.page(undefined, 30) });
   });
   app.get<{ Params: RoomParams }>(`${base}/tasks`, (req, reply) =>
     reply.header('cache-control', 'no-store').send(rooms.get(req.params.roomId).taskList()));

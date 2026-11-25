@@ -49,7 +49,7 @@ export const api = {
   resetRoom: (roomId: string) => request<{ seq: number }>(roomUrl(roomId) + '/reset', { method: 'POST' }),
   room: (roomId: string, options?: ReadOptions) => request<RoomResponse>(roomUrl(roomId), options),
   roomTasks: (roomId: string) => request<RoomTaskRecord[]>(roomUrl(roomId) + '/tasks'),
-  roomEntries: (roomId: string, before: number) => request<RoomPage>(`${roomUrl(roomId)}/entries?beforeSeq=${before}&limit=80`),
+  roomEntries: (roomId: string, before: number) => request<RoomPage>(`${roomUrl(roomId)}/entries?beforeSeq=${before}`),
   configureRoom: (roomId: string, body: UpdateRoomConfigBody) => request<RoomConfig>(roomUrl(roomId) + '/config', { method: 'PATCH', body: JSON.stringify(body) }),
   roomReviewStatus: (roomId: string) => request<RoomReviewStatus>(roomUrl(roomId) + '/reviews/status'),
   startRoomReview: (roomId: string, body: RoomReviewBody) => request(roomUrl(roomId) + '/reviews', { method: 'POST', body: JSON.stringify(body) }),

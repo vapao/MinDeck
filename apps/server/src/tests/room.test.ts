@@ -9,7 +9,7 @@ import { setImmediate } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { providerIds, type UsageInfo, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
+import { providerIds, type UsageInfo, type RoomPayloads, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
 import { quotaWindows } from '../providers/gemini/quota';
 import { createSkillLibrary } from '../skills';
 import { createHub } from '../hub';
@@ -137,6 +137,26 @@ test('Room list pins Global, orders active projects, and tracks replies separate
   const error = store.appendRoomEntry('w', 'error', { message: 'a'.repeat(300) });
   assert.equal(summary().lastNonUserSeq, error.seq);
   assert.equal(summary().lastPreview, 'a'.repeat(119) + '…');
+});
+
+test('Room summaries find every non-user, non-reset kind across trailing user entries and topic resets', (t) => {
+  const { store, project } = fixture(t);
+  const task = { mode: 'execute', workspace: project, alias: 'Project', title: 'task.started', goal: 'Check' } as const;
+  const start = store.appendRoomEntry('w', 'task.started', task);
+  const payloads = {
+    assistant: { text: 'assistant', messageId: 'reply', durationMs: null, costUsd: null },
+    'task.started': task,
+    'task.completed': { ...task, startedSeq: start.seq, outcome: 'completed', summary: 'task.completed' },
+    error: { message: 'error' },
+  } satisfies Omit<RoomPayloads, 'user' | 'topic.reset'>;
+  for (const kind of Object.keys(payloads) as (keyof typeof payloads)[]) {
+    const entry = store.appendRoomEntry('w', kind, payloads[kind]);
+    store.appendRoomEntry('w', 'user', { text: 'next', attachments: [] });
+    store.appendRoomEntry('global', 'error', { message: 'another room' });
+    assert.equal(store.roomHistorySummary('w').lastNonUserSeq, entry.seq, kind);
+    store.appendRoomEntry('w', 'topic.reset', {});
+    assert.equal(store.roomHistorySummary('w').lastNonUserSeq, entry.seq, kind);
+  }
 });
 
 test('Room list reports the current Lead, workers and requests on their dispatching Room', async (t) => {
@@ -845,6 +865,7 @@ test('multi-Room migration preserves exact timeline seqs, native sessions, curso
   assert.equal(reopened.topicFloorSeq('global'), 43);
   const db = new DatabaseSync(path);
   try {
+    assert.deepEqual(db.prepare("PRAGMA index_info('idx_room_timeline_room_kind_seq')").all().map((r) => r.name), ['room_id', 'kind', 'seq']);
     assert.throws(() => db.exec('DELETE FROM room_entries WHERE seq=7'), /append-only/);
     assert.throws(() => db.exec("UPDATE room_entries SET room_id='w' WHERE seq=7"), /append-only/);
   } finally { db.close(); }

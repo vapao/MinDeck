@@ -13,16 +13,15 @@ export function SessionNotifications({ notices, dismiss }: { notices: SessionNot
 
 function Notice({ notice, dismiss }: { notice: SessionNotice; dismiss: (id: string) => void }) {
   const Icon = { waiting: Hourglass, completed: CheckCircle2, error: CircleAlert, report: ClipboardList }[notice.kind]
+  const title = notice.title.replace(/^(?:✅|⏳|❓|❌|📋|⚠️?)\s+/u, '')
   return (
     <div className={styles.notice}>
-      <button type="button" className={styles.open} onClick={() => { dismiss(notice.key); navigate(notice.path) }}>
+      <button type="button" className={styles.open} aria-label={notice.title} onClick={() => { dismiss(notice.key); navigate(notice.path) }}>
         <Icon size={16} aria-hidden="true" />
-        <span className={styles.content}>
-          <span className={styles.title}>{notice.title}</span>
-          <span className={styles.detail}>{notice.body}</span>
-        </span>
+        <span className={styles.title}>{title}</span>
       </button>
-      <button type="button" className={styles.close} aria-label={`Dismiss notification for ${notice.title}`} onClick={() => dismiss(notice.key)}><X size={14} /></button>
+      <button type="button" className={styles.close} aria-label={`Dismiss notification for ${title}`} onClick={(e) => { e.stopPropagation(); dismiss(notice.key) }}><X size={14} /></button>
+      <span className={styles.detail}>{notice.body}</span>
     </div>
   )
 }

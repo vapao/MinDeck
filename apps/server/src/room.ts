@@ -381,7 +381,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       changed();
       if (wasPaused) wakeLead(latestResult());
     },
-    page: (before = Number.MAX_SAFE_INTEGER, limit = 80) => store.roomPage(roomId, before, limit),
+    page: (before = Number.MAX_SAFE_INTEGER, limit = 40) => store.roomPage(roomId, before, limit),
     configure({ lead, enabled }: UpdateRoomConfigBody) {
       if (lead && lead !== config().lead) awaitChallenge();
       if (lead) requireAvailable(lead);
