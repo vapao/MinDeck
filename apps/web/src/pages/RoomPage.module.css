@@ -12,7 +12,6 @@
 .empty .control { margin-top: 12px; }
 .activity { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-3); }
 .lead { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; white-space: nowrap; color: var(--text-2); font: 11px var(--font-mono); }
-.lead > div { width: 112px; }
 .viewport { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; }
 .stream {
   width: min(calc(100% - 32px), var(--stream-w)); min-width: 0; min-height: 100%; margin-inline: auto;
@@ -116,7 +115,6 @@
   .page { position: fixed; inset-inline: 0; top: var(--viewport-top, 0px); height: var(--viewport-height, 100dvh); }
   .topbar { padding-inline: 16px; gap: 8px; border-bottom: 0; }
   .topbar h1 button { max-width: 100%; margin-left: 0; padding-inline: 0; }
-  .lead > div { width: 100px; }
   .lead button { min-height: 44px; }
   .stream { gap: 16px; padding-block: 12px; }
   .replyCopy { width: 28px; height: 28px; margin-left: 4px; justify-content: center; opacity: 1; }

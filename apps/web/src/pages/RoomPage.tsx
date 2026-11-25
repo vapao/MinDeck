@@ -154,7 +154,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
       {desktop && <MessagesSquare size={18} />}<h1><NavigationTitle>{roomName ?? 'Room'}</NavigationTitle></h1>
       <span className={styles.activity}>{status || (room ? 'Idle' : '')}</span>
       {room && <div className={styles.lead}>Lead
-        <Select ariaLabel="Room lead" value={room.config.lead ?? ''} placeholder="No available lead"
+        <Select variant="ghost" ariaLabel="Room lead" value={room.config.lead ?? ''} placeholder="No available lead"
           options={available.map((p) => ({ value: p, label: providerName[p] }))}
           disabled={!available.length || !connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
       </div>}

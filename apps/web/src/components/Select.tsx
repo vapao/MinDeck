@@ -10,6 +10,7 @@ type Props = {
   onChange: (value: string) => void
   disabled?: boolean
   ariaLabel?: string
+  variant?: 'default' | 'ghost'
   /** 当前值不在 options 里时显示 */
   placeholder?: string
   /** 弹层顶部加输入框，按 label / hint 过滤 */
@@ -17,7 +18,7 @@ type Props = {
 }
 
 // 原生 <select> 的弹层不跟随主题，这里用按钮 + 自绘列表替代；键盘：上下 / Enter / Escape，与 Composer 的 @ 弹层一致
-export function Select({ value, options, onChange, disabled, ariaLabel, placeholder = 'Select', searchable }: Props) {
+export function Select({ value, options, onChange, disabled, ariaLabel, variant = 'default', placeholder = 'Select', searchable }: Props) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
   const [query, setQuery] = useState('')
@@ -84,7 +85,7 @@ export function Select({ value, options, onChange, disabled, ariaLabel, placehol
   }
 
   return (
-    <div ref={root} className={styles.root}>
+    <div ref={root} className={styles.root} data-variant={variant}>
       <button
         ref={trigger}
         type="button"

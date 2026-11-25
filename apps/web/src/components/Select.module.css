@@ -34,6 +34,17 @@
   opacity: 0.58;
   cursor: default;
 }
+.root[data-variant='ghost'] .trigger {
+  width: auto;
+  gap: 4px;
+  padding-inline: 6px;
+  border: 0;
+  background: transparent;
+}
+.root[data-variant='ghost'] .trigger:is(:hover:not(:disabled), :focus-visible, [data-open]) {
+  background: var(--hover);
+  box-shadow: none;
+}
 .value {
   flex: 1;
   min-width: 0;
@@ -69,6 +80,12 @@
   box-shadow: var(--shadow-menu);
   z-index: 5;
   animation: menuIn 110ms ease-out;
+}
+.root[data-variant='ghost'] .list {
+  left: auto;
+  width: max-content;
+  min-width: 100%;
+  max-width: calc(100vw - 32px);
 }
 @keyframes menuIn {
   from {
@@ -146,7 +163,7 @@
     height: 40px;
   }
   .option {
-    min-height: 36px;
+    min-height: 44px;
   }
   .search {
     height: 36px;
