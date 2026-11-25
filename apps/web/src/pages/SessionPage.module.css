@@ -97,6 +97,7 @@
   flex-direction: column;
   gap: 16px;
 }
+.footer .column:has(> [aria-label='Read aloud player']) { gap: 6px; }
 .footer {
   flex: none;
   padding: 8px 16px 14px;

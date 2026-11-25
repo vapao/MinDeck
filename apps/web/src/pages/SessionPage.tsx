@@ -17,6 +17,7 @@ import { useSidebarToggle } from '../components/ProjectSidebar'
 import { ChangesPanel } from '../components/ChangesPanel'
 import { WorkflowCard } from '../components/WorkflowCard'
 import { UserMessage } from '../components/UserMessage'
+import { AutoReadAloudButton, ReadAloudBar } from '../components/ReadAloud'
 import { AssistantMessage } from '../components/AssistantMessage'
 import { ToolGroup } from '../components/ToolCard'
 import { ProcessBlock } from '../components/ProcessBlock'
@@ -238,17 +239,6 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
   // 状态区 Provider 名字后面：模型 · 思考等级 · 上下文用量；init 前模型取创建时指定的；没指定 effort（用 Provider 默认）就不显示
   const meta = [formatModel(provider, model ?? info?.model), formatEffort(provider, info?.effort), context !== null ? formatTokens(context) : ''].filter(Boolean)
 
-  // 每轮落款上的复制取这轮最后一段回复，方便转贴给别的会话
-  const replies = new Map<string, string>()
-  let reply = ''
-  for (const it of items) {
-    if (it.kind === 'assistant') reply = it.text
-    else if (it.kind === 'user') reply = ''
-    else if (it.kind === 'turn') {
-      if (reply) replies.set(it.key, reply)
-      reply = ''
-    }
-  }
   // 分叉点挂在它之前最后一个落款 / 报错下面：本会话的来源，以及从这里分出去的分支
   const forkLinks = new Map<string, { from?: Session; to: Session[] }>()
   const linkAt = (seq: number) => {
@@ -317,7 +307,7 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
         return withForkLinks(it.key, <Fragment key={it.key}><ErrorCard message={it.message} />{onHistory && <div><TurnHistoryButton onClick={onHistory} /></div>}</Fragment>)
       }
       case 'turn':
-        return withForkLinks(it.key, <TurnRow key={it.key} reason={it.reason} durationMs={it.durationMs} at={it.at} reply={replies.get(it.key)} onHistory={historyAction(it)} />)
+        return withForkLinks(it.key, <TurnRow key={it.key} reason={it.reason} durationMs={it.durationMs} at={it.at} sessionId={sessionId} reply={it.reply} onHistory={historyAction(it)} />)
       case 'approval':
         return (
           <ApprovalCard
@@ -380,6 +370,7 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
           <ChevronLeft size={20} />
         </button>
         <span className={styles.title} title={session?.cwd}>{title}</span>
+        <AutoReadAloudButton />
         {parent && (
           <button type="button" className={styles.iconButton} onClick={() => navigate(`/s/${parent.id}`)} aria-label="Open parent session" title={`Started by ${parent.title ?? 'New session'}`}>
             <CornerLeftUp size={16} />
@@ -420,6 +411,7 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
           <footer className={styles.footer}>
             <div className={styles.column}>
               {send.error && <ErrorCard message={`Send failed. Your message is still in the input box. You can try again.\n${send.error.message}`} />}
+              <ReadAloudBar />
               <Composer
                 key={sessionId}
                 draftKey={sessionId}

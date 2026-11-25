@@ -2,7 +2,7 @@ import type { SkillLibrary } from './skills';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
-import { acpDefaults, globalRoomId, getProviderUnavailableReason, isAcpProvider, defaultReviewer, providerIds, roomProviders, isImageMime, skillToken, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type Notice, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
+import { defaultTts, acpDefaults, globalRoomId, getProviderUnavailableReason, isAcpProvider, defaultReviewer, providerIds, roomProviders, isImageMime, skillToken, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type Notice, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
 import { isIndependentChallenger } from './room-workflows';
 import type { Store } from './store/db';
 import type { AttachmentStore } from './store/attachments';
@@ -251,6 +251,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   }
 
   const emptyDefaults: Settings = {
+    tts: { ...defaultTts, apiKeyConfigured: false },
     'agy-claude': { ...acpDefaults['agy-claude'], permissionMode: 'approval' },
     gemini: { ...acpDefaults.gemini, permissionMode: 'approval' },
     claude: { model: '', effort: '', permissionMode: 'approval' },
@@ -263,6 +264,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     const stored = store.getSettings();
     // 补 permissionMode 这种后加的字段：旧库存的 JSON 里没有，兜底成安全默认值，不然老装置升级后直接 undefined
     return {
+      tts: { ...defaultTts, ...stored?.tts, apiKeyConfigured: !!store.getTtsKey() },
       reviewer: stored?.reviewer ?? emptyDefaults.reviewer,
       room: { ...emptyDefaults.room, ...stored?.room },
       'agy-claude': { enabled: true, ...emptyDefaults['agy-claude'], ...stored?.['agy-claude'] },
@@ -675,13 +677,18 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       let url: URL;
       try { url = new URL(baseUrl); } catch { throw new HubError(400, 'DeepSeek API 地址不是有效 URL'); }
       if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new HubError(400, 'DeepSeek API 地址必须是无凭据、查询参数或片段的 HTTP(S) URL');
+      const { provider, region, model, voiceId } = next.tts ?? previous.tts;
+      if (!voiceId.trim()) throw new HubError(400, 'Enter a voice ID');
       const { apiKey, ...deepseek } = withEnabled('deepseek');
-      if (apiKey !== undefined) store.setDeepseekApiKey(apiKey.trim());
       const codex = { ...withEnabled('codex'), customInstructions: next.codex.customInstructions?.trim() ?? previous.codex.customInstructions };
-      store.setSettings({
-        reviewer, room, codex,
-        claude: withEnabled('claude'), gemini: withEnabled('gemini'), 'agy-claude': withEnabled('agy-claude'),
-        deepseek: { ...deepseek, baseUrl, model: deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() },
+      store.transaction(() => {
+        if (next.tts?.apiKey !== undefined) store.setTtsKey(next.tts.apiKey.trim());
+        if (apiKey !== undefined) store.setDeepseekApiKey(apiKey.trim());
+        store.setSettings({
+          reviewer, room, codex, tts: { provider, region, model, voiceId: voiceId.trim(), mode: next.tts?.mode ?? previous.tts.mode },
+          claude: withEnabled('claude'), gemini: withEnabled('gemini'), 'agy-claude': withEnabled('agy-claude'),
+          deepseek: { ...deepseek, baseUrl, model: deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() },
+        });
       });
     },
 

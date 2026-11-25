@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { markdownPreview } from '../markdown-preview';
 import { baseMimeType, globalRoomId } from '@mindeck/shared';
-import type { AgentEvent, Attachment, EventType, PendingRequest, PendingRequestBody, PermissionMode, ProviderEvent, Report, Resolution, RoomEntry, RoomPayloads, RoomProvider, Schedule, ScheduleConfig, Secret, ServiceConfig, Session, SessionStatus, Settings, RoomMemory, Todo, Wakeup, Workspace } from '@mindeck/shared';
+import type { AgentEvent, Attachment, EventType, PendingRequest, PendingRequestBody, PermissionMode, ProviderEvent, Report, Resolution, RoomEntry, RoomPayloads, RoomProvider, Schedule, ScheduleConfig, Secret, ServiceConfig, Session, SessionStatus, Settings, TtsMode, TtsPreferences, TtsReference, RoomMemory, Todo, Wakeup, Workspace } from '@mindeck/shared';
 
+type StoredSettings = Omit<Settings, 'tts'> & { tts?: Omit<TtsPreferences, 'mode'> & { mode?: TtsMode } };
 export type Store = ReturnType<typeof openStore>;
 /** pid 是服务进程组的组长；startedAt 是它在 ps 里的启动时间，用来识别 pid 是否已被别的进程复用 */
 export type ServiceRow = ServiceConfig & { id: string; workspaceId: string; pid: number | null; startedAt: string | null; createdAt: string };
@@ -811,9 +812,21 @@ export function openStore(path: string) {
       upsertSetting.run(key, JSON.stringify(value));
     },
     /** 应用级默认值整份存一行 JSON；没存过时返回 null */
-    getSettings(): Settings | null {
+    getSettings(): StoredSettings | null {
       const row = selectSetting.get('defaults');
-      return row ? (JSON.parse(row.value as string) as Settings) : null;
+      return row ? (JSON.parse(row.value as string) as StoredSettings) : null;
+    },
+    getTtsKey(): string {
+      return (selectSetting.get('tts_minimax_api_key')?.value as string | undefined) ?? '';
+    },
+    setTtsKey(value: string) {
+      upsertSetting.run('tts_minimax_api_key', value);
+    },
+    getTtsText(ref: TtsReference): string | undefined {
+      const row = ref.source === 'session'
+        ? db.prepare("SELECT json_extract(payload,'$.text') AS text FROM events WHERE session_id=? AND seq=? AND type='message.completed'").get(ref.sessionId, ref.eventSeq)
+        : db.prepare("SELECT json_extract(payload,'$.text') AS text FROM room_entries WHERE room_id=? AND seq=? AND kind='assistant'").get(ref.roomId, ref.entrySeq);
+      return row?.text as string | undefined;
     },
     getDeepseekApiKey(): string {
       return (selectSetting.get('deepseek_api_key')?.value as string | undefined) ?? '';
@@ -821,7 +834,7 @@ export function openStore(path: string) {
     setDeepseekApiKey(apiKey: string) {
       upsertSetting.run('deepseek_api_key', apiKey);
     },
-    setSettings(settings: Settings) {
+    setSettings(settings: StoredSettings) {
       upsertSetting.run('defaults', JSON.stringify(settings));
     },
     listSecrets(): Secret[] {

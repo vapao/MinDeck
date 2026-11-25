@@ -1,4 +1,5 @@
-import { useEffect, useReducer } from 'react'
+import { useReadAloud } from '../components/ReadAloud'
+import { useMemo, useSyncExternalStore } from 'react'
 import type { AgentEvent, ApprovalDecision, Attachment, EventPayloads, InlineWorkflow, MessageSource, PendingRequest, QuestionAnswers, ServerMessage, Session, SessionStatus, TurnEndReason } from '@mindeck/shared'
 import { openStream } from './streamConnection'
 
@@ -9,12 +10,12 @@ export type StreamItem =
   | { kind: 'workflow'; key: string; at: string; started: EventPayloads['workflow.started']; completed?: EventPayloads['workflow.completed'] }
   | { kind: 'user'; key: string; seq: number; text: string; attachments: Attachment[]; source?: MessageSource; workflow?: InlineWorkflow; at: string; forkable: boolean }
   /** endsReply：一轮中途答完一段的最后一条回复，折叠时和整轮的最后一条一样保持可见 */
-  | { kind: 'assistant'; key: string; messageId: string; text: string; streaming: boolean; endsReply?: boolean }
+  | { kind: 'assistant'; key: string; messageId: string; text: string; streaming: boolean; seq?: number; endsReply?: boolean }
   /** done 为 false 表示还在跑；服务端不保存工具输出，卡片只显示做了什么 */
   | { kind: 'tool'; key: string; toolUseId: string; name: string; summary: string; done: boolean; isError: boolean; at: string }
   | { kind: 'error'; key: string; seq: number; message: string; at: string; forkable: boolean }
   /** 一轮结束的落款：完成 / 中断 及用时；forkable：留有分叉锚点，可从这轮之后分叉 */
-  | { kind: 'turn'; key: string; seq: number; reason: TurnEndReason; durationMs: number; at: string; forkable: boolean }
+  | { kind: 'turn'; key: string; seq: number; reply?: { seq?: number; text: string }; reason: TurnEndReason; durationMs: number; at: string; forkable: boolean }
   | { kind: 'approval'; key: string; request: Extract<PendingRequest, { kind: 'approval' }>; state: PendingState; decision: ApprovalDecision | null; resolvedAt: string | null }
   | { kind: 'question'; key: string; request: Extract<PendingRequest, { kind: 'question' }>; state: PendingState; answers: QuestionAnswers | null; response: string | null; resolvedAt: string | null }
 
@@ -49,12 +50,10 @@ type Action =
   | { type: 'server'; message: ServerMessage }
   | { type: 'connection'; value: StreamState['connection'] }
   | { type: 'replay.dismiss' }
-  | { type: 'reset' }
 
 const initial: StreamState = { session: null, status: 'idle', model: null, items: [], lastSeq: 0, connection: 'connecting', replay: null, livePendingIds: [], context: null, turnStartedAt: null, gone: false, changesVersion: 0, nextForkable: true }
 
 function reduce(state: StreamState, action: Action): StreamState {
-  if (action.type === 'reset') return initial
   if (action.type === 'connection') return { ...state, connection: action.value }
   if (action.type === 'replay.dismiss') return { ...state, replay: null }
   const m = action.message
@@ -73,7 +72,7 @@ function reduce(state: StreamState, action: Action): StreamState {
       return applyEvent({ ...state, lastSeq: m.event.seq }, m.event)
     // 流式片段不占 seq：追加到对应消息上，没见过这条消息就新开一条
     case 'message.delta':
-      return { ...state, items: mergeAssistantText(state.items, m.messageId, m.text, false) }
+      return { ...state, items: mergeAssistantText(state.items, m.messageId, m.text) }
     case 'session.deleted':
       return { ...state, gone: true }
     case 'error':
@@ -95,11 +94,12 @@ function reduce(state: StreamState, action: Action): StreamState {
 }
 
 // completed 携带完整文本，覆盖 delta 拼接结果（掉线期间丢掉的片段由此补齐）
-function mergeAssistantText(items: StreamItem[], messageId: string, text: string, done: boolean): StreamItem[] {
+function mergeAssistantText(items: StreamItem[], messageId: string, text: string, seq?: number): StreamItem[] {
+  const done = seq !== undefined
   const i = items.findIndex((it) => it.kind === 'assistant' && it.messageId === messageId)
-  if (i === -1) return [...items, { kind: 'assistant', key: messageId, messageId, text, streaming: !done }]
+  if (i === -1) return [...items, { kind: 'assistant', key: messageId, messageId, text, seq, streaming: !done }]
   const cur = items[i] as Extract<StreamItem, { kind: 'assistant' }>
-  return items.toSpliced(i, 1, { ...cur, text: done ? text : cur.text + text, streaming: !done })
+  return items.toSpliced(i, 1, { ...cur, text: done ? text : cur.text + text, seq, streaming: !done })
 }
 
 function applyEvent(state: StreamState, e: AgentEvent): StreamState {
@@ -115,7 +115,7 @@ function applyEvent(state: StreamState, e: AgentEvent): StreamState {
     case 'message.user':
       return { ...state, items: [...items, { kind: 'user', key: `u${e.seq}`, seq: e.seq, text: e.payload.text, attachments: e.payload.attachments ?? [], source: e.payload.source, workflow: e.payload.workflow, at: e.createdAt, forkable: false }] }
     case 'message.completed':
-      return { ...state, items: mergeAssistantText(items, e.payload.messageId, e.payload.text, true) }
+      return { ...state, items: mergeAssistantText(items, e.payload.messageId, e.payload.text, e.seq) }
     case 'tool.started':
       return {
         ...state,
@@ -159,14 +159,18 @@ function applyEvent(state: StreamState, e: AgentEvent): StreamState {
       return { ...state, turnStartedAt: null, nextForkable: !!e.payload.anchor, items: [...items, { kind: 'error', key: `e${e.seq}`, seq: e.seq, message: e.payload.message, at: e.createdAt, forkable: !!e.payload.anchor }] }
     case 'error':
       return { ...state, items: [...items, { kind: 'error', key: `e${e.seq}`, seq: e.seq, message: e.payload.message, at: e.createdAt, forkable: false }] }
-    case 'turn.completed':
+    case 'turn.completed': {
+      // 落款复制、手动朗读与自动朗读都取最近一条用户消息或落款之后的最后一段回复。
+      const last = items.findLast(it => it.kind === 'assistant' || it.kind === 'user' || it.kind === 'turn')
+      const reply = last?.kind === 'assistant' ? last : undefined
       return {
         ...state,
         turnStartedAt: null,
         nextForkable: !!e.payload.anchor,
         changesVersion: state.changesVersion + 1,
-        items: [...items, { kind: 'turn', key: `t${e.seq}`, seq: e.seq, reason: e.payload.reason, durationMs: e.payload.durationMs, at: e.createdAt, forkable: !!e.payload.anchor }],
+        items: [...items, { kind: 'turn', key: `t${e.seq}`, seq: e.seq, reply, reason: e.payload.reason, durationMs: e.payload.durationMs, at: e.createdAt, forkable: !!e.payload.anchor }],
       }
+    }
     case 'context.updated':
       return { ...state, context: e.payload.tokens }
     case 'session.status':
@@ -179,19 +183,27 @@ function applyEvent(state: StreamState, e: AgentEvent): StreamState {
   }
 }
 
-export function useSessionStream(sessionId: string): StreamState {
-  const [state, dispatch] = useReducer(reduce, initial)
-
-  useEffect(() => {
-    dispatch({ type: 'reset' })
-    let lastSeq = 0
+function sessionStream(sessionId: string, enqueue: ReturnType<typeof useReadAloud>['enqueue']) {
+  let current = initial
+  function subscribe(notify: () => void) {
+    const dispatch = (action: Action) => {
+      current = reduce(current, action)
+      notify()
+    }
     let dismissTimer: ReturnType<typeof setTimeout>
     const stream = openStream({
-      onOpen: (ws) => ws.send(JSON.stringify({ type: 'subscribe', sessionId, afterSeq: lastSeq })),
+      onOpen: (ws) => ws.send(JSON.stringify({ type: 'subscribe', sessionId, afterSeq: current.lastSeq })),
       onDisconnect: () => dispatch({ type: 'connection', value: 'reconnecting' }),
       onMessage(message) {
-        if (message.type === 'event') lastSeq = Math.max(lastSeq, message.event.seq)
+        const previous = current
         dispatch({ type: 'server', message })
+        if (previous.connection === 'open' && message.type === 'event' && message.event.seq > previous.lastSeq &&
+            message.event.type === 'turn.completed' && message.event.payload.reason === 'completed') {
+          const turn = current.items.at(-1)
+          if (turn?.kind === 'turn' && turn.reply?.seq) {
+            enqueue({ source: 'session', sessionId, eventSeq: turn.reply.seq }, turn.reply.text)
+          }
+        }
         if (message.type === 'session.deleted' || (message.type === 'error' && message.code === 'not_found')) stream.stop()
         if (message.type === 'replay.completed') {
           clearTimeout(dismissTimer)
@@ -202,8 +214,14 @@ export function useSessionStream(sessionId: string): StreamState {
     return () => {
       clearTimeout(dismissTimer)
       stream.stop()
+      current = initial
     }
-  }, [sessionId])
+  }
+  return { subscribe, snapshot: () => current }
+}
 
-  return state
+export function useSessionStream(sessionId: string): StreamState {
+  const { enqueue } = useReadAloud()
+  const stream = useMemo(() => sessionStream(sessionId, enqueue), [sessionId, enqueue])
+  return useSyncExternalStore(stream.subscribe, stream.snapshot)
 }

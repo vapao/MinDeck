@@ -20,6 +20,7 @@ import panelStyles from '../components/ChangesPanel.module.css'
 import { RoomTaskCard } from '../components/RoomTaskCard'
 import { LiveElapsed } from '../components/TurnRow'
 import { roomDraftKey } from '../session/drafts'
+import { AutoReadAloudButton, ReadAloudButton, ReadAloudBar } from '../components/ReadAloud'
 import { RoomComposer } from '../components/RoomComposer'
 import { Select } from '../components/Select'
 import { NavigationTitle } from '../components/MobileNavigation'
@@ -36,7 +37,7 @@ function replyModelLabel(provider: RoomReply['provider'], model: string | null) 
   return label.startsWith(prefix) ? label.slice(prefix.length) : label
 }
 
-function RoomReplyRow({ reply, draftKey, member, onStop, disabled }: { reply: RoomReply; draftKey: string; member: RoomState['members'][RoomProvider]; onStop: () => void; disabled: boolean }) {
+function RoomReplyRow({ reply, roomId, draftKey, member, onStop, disabled }: { reply: RoomReply; roomId: string; draftKey: string; member: RoomState['members'][RoomProvider]; onStop: () => void; disabled: boolean }) {
   const model = replyModelLabel(reply.provider, reply.model)
   const running = member?.status === 'running'
   return <article className={styles.reply}>
@@ -47,6 +48,7 @@ function RoomReplyRow({ reply, draftKey, member, onStop, disabled }: { reply: Ro
         {reply.createdAt && <span className={styles.replyTime}><span className={styles.separator} aria-hidden="true">·</span>{formatTime(reply.createdAt)}</span>}
         {reply.durationMs != null && reply.durationMs > 0 && <span className={styles.replyDuration}><span className={styles.separator} aria-hidden="true">·</span>{formatElapsed(Math.round(reply.durationMs / 1000))}</span>}
         {reply.text && <CopyMessage text={reply.text} className={styles.replyCopy} />}
+        {reply.text && reply.seq && <ReadAloudButton reference={{ source: 'room', roomId, entrySeq: reply.seq }} text={reply.text} className={styles.replyCopy} />}
       </> : <>
         <span className={styles.separator} aria-hidden="true">·</span>
         <span className={styles.replyStatus} data-running={running || undefined}>
@@ -171,6 +173,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
           options={available.map((p) => ({ value: p, label: providerName[p] }))}
           disabled={!available.length || !connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
       </div>}
+      <AutoReadAloudButton />
       {room && <button type="button" className={panelStyles.iconButton} aria-label="Room memory" title="Room memory" onClick={() => setMemoryOpen(true)}><BookOpen size={16} /></button>}
       {desktop && room?.workspace && <button type="button" className={panelStyles.iconButton} data-active={showPanel || undefined} aria-label="Room panel" aria-expanded={showPanel} onClick={togglePanel} title="Show / hide Room panel"><PanelRight size={16} /></button>}
     </header>
@@ -193,7 +196,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
         {room && !items.length && <div className={styles.empty}><MessagesSquare size={28} /><h2>Start a conversation in {roomName} Room</h2>
           <p>{room.config.lead ? <>{providerName[room.config.lead]} is the lead. Mention <code>@all</code> to ask everyone.</> : 'Enable a provider in Settings to send a message.'}</p></div>}
         {items.map((it) => {
-          if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow reply={it} draftKey={draftKey} member={room?.members[it.provider]}
+          if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow reply={it} roomId={roomId} draftKey={draftKey} member={room?.members[it.provider]}
             onStop={() => stop.mutate(it.provider as RoomProvider)} disabled={!connected || stop.isPending} /></div>
           if (it.kind === 'task.started' || it.kind === 'task.completed') {
             const seq = it.kind === 'task.started' ? it.seq : it.payload.startedSeq
@@ -223,6 +226,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
       {stop.error && <div className={styles.error}>{stop.error.message}</div>}
       {configure.error && <div role="alert" className={styles.error}>{configure.error.message}</div>}
       {settings.error && <div role="alert" className={styles.error}>{settings.error.message}</div>}
+      <ReadAloudBar />
       <RoomComposer skills={skills.data?.skills ?? []} workspace={room.workspace} desktop={desktop} hasConversation={room.hasConversation} roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} deepseek={settings.data?.deepseek} configuring={configure.isPending}
         onToggle={(p) => configure.mutate({ enabled: room.config.enabled.includes(p) ? room.config.enabled.filter((m) => m !== p) : [...room.config.enabled, p] })}
         connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}

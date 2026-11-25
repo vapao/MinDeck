@@ -6,6 +6,8 @@ import App from './App.tsx'
 import { FilePreviewHost } from './components/FilePreview'
 import { DialogHost } from './components/Dialog'
 
+import { ReadAloudProvider } from './components/ReadAloud'
+
 const queryClient = new QueryClient()
 
 // 刷新时旧 SW 先用缓存的旧壳打开页面，新 SW 随后才接管（skipWaiting + clientsClaim）；接管时重载一次，刷新一次就是新版。
@@ -15,7 +17,7 @@ if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListene
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <App />
+      <ReadAloudProvider><App /></ReadAloudProvider>
       <DialogHost />
       <FilePreviewHost />
     </QueryClientProvider>

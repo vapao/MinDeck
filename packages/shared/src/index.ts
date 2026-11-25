@@ -66,7 +66,17 @@ export const permissionModeOptions: readonly SelectOption[] = [
 
 /** 应用级默认值：新建会话时未覆盖就用它；model / effort 空字符串 = 交给 Provider 默认 */
 export type ProviderDefaults = { enabled?: boolean; model: string; effort: string; permissionMode: PermissionMode };
+export const ttsModels = ['speech-2.8-turbo', 'speech-2.8-hd', 'speech-2.6-turbo', 'speech-02-turbo'] as const;
+export type TtsMode = 'summary' | 'full';
+export type TtsPreferences = { mode: TtsMode; provider: 'minimax'; region: 'cn' | 'global'; model: typeof ttsModels[number]; voiceId: string };
+export const defaultTts: TtsPreferences = {
+  mode: 'summary', provider: 'minimax', region: 'cn', model: 'speech-2.8-turbo', voiceId: 'Chinese (Mandarin)_Warm_Bestie',
+};
+export type TtsReference = { source: 'session'; sessionId: string; eventSeq: number } | { source: 'room'; roomId: string; entrySeq: number };
+export type TtsRequest = TtsReference & { mode?: TtsMode };
+export type TtsResponse = { id: string; mode: TtsMode; canSummarize: boolean; summarized: boolean; fallback: boolean };
 export type Settings = {
+  tts: TtsPreferences & { apiKeyConfigured: boolean };
   'agy-claude': ProviderDefaults;
   gemini: ProviderDefaults;
   claude: ProviderDefaults;
@@ -511,7 +521,8 @@ export type RoomMemory = { id: string; scope: MemoryScope; text: string; created
 
 /** GET / PUT /api/settings */
 export type SettingsResponse = Settings;
-export type UpdateSettingsBody = Omit<Settings, 'agy-claude' | 'gemini' | 'codex' | 'deepseek' | 'reviewer' | 'room'> & {
+export type UpdateSettingsBody = Omit<Settings, 'agy-claude' | 'gemini' | 'codex' | 'deepseek' | 'reviewer' | 'room' | 'tts'> & {
+  tts?: Omit<TtsPreferences, 'mode'> & { mode?: TtsMode; apiKey?: string };
   'agy-claude'?: ProviderDefaults;
   gemini?: ProviderDefaults;
   codex: ProviderDefaults & { customInstructions?: string };

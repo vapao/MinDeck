@@ -1,6 +1,7 @@
 import { useEffect, useReducer } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { roomActivity, roomProviders, type RoomEntry, type RoomPage, type RoomResponse, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared'
+import { useReadAloud } from '../components/ReadAloud'
 import { markRoomSeen } from './roomSeen'
 import { api, fileTargetUrl, readRetry } from '../api'
 import type { StreamState } from './useSessionStream'
@@ -9,7 +10,7 @@ import { onStreamResume, openStream } from './streamConnection'
 export const roomBusy = (s?: Session) => s?.status === 'running' || s?.status === 'waiting_user'
 export type RoomReply = {
   kind: 'reply'; key: string; provider: Session['provider']; model: string | null; sessionId: string
-  messageId?: string; text: string; done: boolean; durationMs?: number | null; createdAt?: string
+  seq?: number; messageId?: string; text: string; done: boolean; durationMs?: number | null; createdAt?: string
 }
 type Item = RoomReply | Exclude<RoomEntry, { kind: 'assistant' }>
 type State = {
@@ -22,7 +23,7 @@ const initial: State = { items: [], first: 0, last: 0, hasMore: false, connectio
 
 function item(entry: RoomEntry): Item {
   if (entry.kind !== 'assistant') return entry
-  return { kind: 'reply', key: 'entry-' + entry.seq, provider: entry.provider!, sessionId: entry.sessionId!,
+  return { kind: 'reply', key: 'entry-' + entry.seq, seq: entry.seq, provider: entry.provider!, sessionId: entry.sessionId!,
     model: entry.model, createdAt: entry.createdAt, ...entry.payload, done: true }
 }
 
@@ -75,6 +76,7 @@ const isRoomProgress = (entry: RoomEntry) => entry.kind !== 'user' && entry.kind
 const isNotFound = (e: Error | null) => !!e && 'status' in e && e.status === 404
 
 export function useRoomStream(roomId: string) {
+  const { enqueue } = useReadAloud()
   const client = useQueryClient()
   const [state, dispatch] = useReducer(reduce, initial)
   const snapshot = useQuery({ queryKey: ['room', 'initial', roomId], queryFn: ({ signal }) => api.room(roomId, { signal }), gcTime: 0,
@@ -131,6 +133,9 @@ export function useRoomStream(roomId: string) {
             void client.invalidateQueries({ queryKey: ['projectFiles', fileTargetUrl(target)] })
           }
           latest = msg.entry.seq
+          if (!subscribing && msg.entry.kind === 'assistant') {
+            enqueue({ source: 'room', roomId, entrySeq: latest }, msg.entry.payload.text)
+          }
           if (document.visibilityState === 'visible' && isRoomProgress(msg.entry)) {
             markRoomSeen(roomId, latest)
           }
@@ -162,6 +167,6 @@ export function useRoomStream(roomId: string) {
       clearTimeout(dismiss)
       stream.stop()
     }
-  }, [snapshot.data, roomId, client, missing])
+  }, [snapshot.data, roomId, client, missing, enqueue])
   return { state, snapshot, notFound: state.notFound || missing, prepend: (page: RoomPage) => dispatch({ type: 'older', page }) }
 }

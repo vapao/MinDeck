@@ -156,6 +156,16 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 - 独立成员 `@agy-claude` 显示为 Claude (AGY)，通过相同 ACP 适配器使用 Opus 5.5 或 Sonnet 5.5，默认 Opus 5.5 / Medium。可与 `@gemini` 并发。两者新建及恢复时均显式应用模型和思考等级，核对两项回包后才发送提示；均支持裸 `/compact`、技能和会话恢复，不支持预约压缩、原生分叉。
 - 两个 ACP Provider 任一启用时，两者任一轮末都会在后台刷新同一份账号快照。`gemini-*` 属于 Gemini，`3p-5h` 和 `3p-weekly` 属于 Claude (AGY)，两套周窗口均显示周进度；原生 Claude 订阅独立。额度条只显示已启用成员，读取失败保留上次缓存。
 
+## 消息朗读
+
+- 在普通会话每轮最后一段助手回复、项目 Room 或 Global Room 已完成的助手回复旁点击 **Read aloud**。首次合成会将该条回复清洗后的正文发送到所选 MiniMax 站点。标题、段落、列表、链接文字和短行内代码保留，代码块、图片和裸 URL 跳过。
+- **Settings → Features → Read aloud** 配置 MiniMax 的站点、密钥、模型和音色。默认中国站、`speech-2.8-turbo`、`Chinese (Mandarin)_Warm_Bestie`，也可输入自定义音色 ID。偏好保存在 `defaults.tts`，独立密钥保存在 `settings.tts_minimax_api_key`。普通设置响应只报告是否已配置。
+- **Default mode** 自动保存，默认 **Summary**。清洗后不足 250 个 Unicode 字符的消息直接朗读；长消息用同一把 Key 调用所选站点的 `MiniMax-M3.1-Flash`（低思考档），先说结论，保留失败、风险和待确认事项，通过的检查一句带过。摘要超过 12 秒、失败或没有可播正文时自动读原文，下次选择 Summary 可重试。选择 **Full text** 始终读原文。
+- Hub 按消息引用读取已持久化正文，每段最多 3,000 字符，按顺序合成为一条 MP3。摘要与原文分别缓存。相同正文、模式、摘要版本及语音参数共用合成任务与文件，命中时直接取音频，缓存位于数据库同级的 `tts/`，按最近访问保留最多 128 条、256 MiB。音频支持 HTTP Range。
+- 播放条支持暂停、拖动和四档倍速，浏览器记住上次速度。每次合成使用 Settings 的 Default mode。点另一条消息会切换音轨。支持 Media Session 的浏览器可用系统媒体控件播放、暂停和跳转；浏览器要求播放手势时，合成完成后轻点播放键。
+- **Auto read aloud** 在项目 Room、Global Room 和普通会话顶栏共享，刷新后默认关闭。配置密钥并开启后，当前打开的 Room 收到已完成助手回复即朗读；普通会话只在一轮成功完成时朗读落款 Copy 选中的最后一段。首次历史与断线补发均跳过。
+- 自动队列按消息引用去重，按到达顺序逐条合成，最多等待 10 条，满时忽略新到项。无可读正文或合成失败时跳到下一条。关开关会清空等待项，当前音轨可继续听；手动选择消息或关闭播放条也会清空等待项。
+
 ## DeepSeek 接入
 
 - `provider` 为 `claude | codex | deepseek`，平级；DeepSeek 复用 Claude Provider / SDK。

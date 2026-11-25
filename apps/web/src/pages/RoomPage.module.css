@@ -124,10 +124,12 @@
 @media (max-width: 1023px) {
   .page { position: fixed; inset-inline: 0; top: var(--viewport-top, 0px); height: var(--viewport-height, 100dvh); }
   .topbar { padding-inline: 16px; gap: 8px; border-bottom: 0; }
+  .activity { min-width: 3ch; }
   .topbar h1 button { max-width: 100%; margin-left: 0; padding-inline: 0; }
   .lead button, .activeTask { min-height: 44px; }
   .stream { gap: 16px; padding-block: 12px; }
   .replyCopy { width: 28px; height: 28px; margin-left: 4px; justify-content: center; opacity: 1; }
+  .replyCopy + .replyCopy { margin-left: 0; }
   .replyCopy > span { display: none; }
   .replyStop { min-height: 28px; padding: 2px 8px; }
   .task { padding-inline: 12px; }

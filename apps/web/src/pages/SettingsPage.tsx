@@ -7,6 +7,7 @@ import { providerName } from '../format'
 import { backToTab } from '../router'
 import { isLocalConnection, openProjectFinder, openProjectTerminal, readLocalSettings, saveLocalSettings, type LocalSettings } from '../components/FilePreview'
 import { Select } from '../components/Select'
+import { TtsSettings } from '../components/TtsSettings'
 import { SkillsSection } from '../components/SkillsSection'
 import { SecretsSection } from '../components/SecretsSection'
 import { dialog } from '../components/Dialog'
@@ -16,7 +17,7 @@ import layout from './SettingsPage.module.css'
 // 应用级默认值：新建会话时用；已有会话不受影响。是否生效看会话头部的模型标签。
 
 type SettingsTab = 'providers' | 'features' | 'mac' | 'secrets' | 'skills'
-type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'reviewer' | 'room'
+type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'reviewer' | 'room' | 'tts'
 
 const tabs: readonly { id: SettingsTab; label: string }[] = [
   { id: 'providers', label: 'Providers' },
@@ -27,6 +28,7 @@ const tabs: readonly { id: SettingsTab; label: string }[] = [
 ]
 
 function initialTab(): SettingsTab {
+  if (location.hash === '#read-aloud') return 'features'
   return location.hash === '#desktop-helper' ? 'mac' : 'providers'
 }
 
@@ -107,6 +109,7 @@ export function SettingsPage() {
   useEffect(() => {
     const onLocation = () => {
       if (location.hash === '#desktop-helper') setTab('mac')
+      if (location.hash === '#read-aloud') setTab('features')
     }
     window.addEventListener('hashchange', onLocation)
     window.addEventListener('popstate', onLocation)
@@ -116,11 +119,13 @@ export function SettingsPage() {
     }
   }, [])
 
+  const settingsLoaded = settings !== null
   useEffect(() => {
     if (tab === 'mac' && location.hash === '#desktop-helper') {
       document.getElementById('desktop-helper')?.scrollIntoView({ block: 'start' })
     }
-  }, [tab])
+    if (tab === 'features' && location.hash === '#read-aloud') document.getElementById('read-aloud')?.scrollIntoView({ block: 'start' })
+  }, [tab, settingsLoaded])
 
   // 串行提交服务端修改：始终基于最新已确认配置合并，避免快速连点竞态或非法草稿跨分组阻塞
   const commitServer = (
@@ -138,6 +143,7 @@ export function SettingsPage() {
         return {
           ...prev,
           ...next,
+          tts: prev.tts,
           codex: { ...prev.codex, ...next.codex, customInstructions: next.codex.customInstructions ?? prev.codex.customInstructions },
           deepseek: { ...prev.deepseek, ...deepseek },
         }
@@ -624,6 +630,7 @@ export function SettingsPage() {
             ))}
 
           {tab === 'features' && settings && <>
+            <TtsSettings settings={settings.tts} error={sectionErrors.tts} save={patch => commitServer('tts', base => ({ ...base, tts: { ...base.tts, ...patch } }), { optimistic: false })} />
             <section className={layout.section} aria-labelledby="reviewer-heading">
               <div className={layout.sectionHead}><h2 id="reviewer-heading">Reviews</h2></div>
               <div className={`${styles.field} ${layout.field}`}>

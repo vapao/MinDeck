@@ -1,3 +1,4 @@
+import { registerTtsRoutes } from './tts';
 import { outputFile } from './output-files';
 import { registerProjectRoutes, workspaceOutputFile } from './project-routes';
 import { randomUUID } from 'node:crypto';
@@ -9,7 +10,7 @@ import { z } from 'zod';
 import websocket from '@fastify/websocket';
 import { registerAttachmentRoutes } from './attachment-routes';
 import fastifyStatic from '@fastify/static';
-import { maxAttachmentsPerMessage, providerIds, roomProviders, secretNamePattern } from '@mindeck/shared';
+import { ttsModels, maxAttachmentsPerMessage, providerIds, roomProviders, secretNamePattern } from '@mindeck/shared';
 import type { RoomReviewBody, RoomMessageBody, RoomInterruptBody, UpdateRoomConfigBody, MemoryScope } from '@mindeck/shared';
 import type { StartReviewBody } from '@mindeck/shared';
 import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleConfig, UpdateSecretBody, SendMessageBody, ServerMessage, SkillInput, SkillImportBody, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
@@ -196,6 +197,8 @@ app.get<{ Querystring: { path?: string } }>('/api/fs/dirs', (req): ListDirsRespo
   return { path, parent: path === home ? null : dirname(path), dirs };
 });
 
+registerTtsRoutes(app, store, () => hub.settings().tts, resolve(dirname(dbPath), 'tts'));
+
 app.get('/api/settings', (_req, reply) => reply.header('cache-control', 'no-store').send(hub.settings()));
 
 // 密钥只在用户点眼睛时单独读取，不进入普通设置响应或客户端查询缓存。
@@ -213,6 +216,11 @@ app.post('/api/settings/deepseek/test', async () => {
   }
 });
 
+const ttsSettings = {
+  type: 'object', required: ['provider', 'region', 'model', 'voiceId'], additionalProperties: false,
+  properties: { provider: { const: 'minimax' }, mode: { enum: ['summary', 'full'] }, region: { enum: ['cn', 'global'] }, model: { enum: ttsModels },
+    voiceId: { type: 'string', minLength: 1 }, apiKey: { type: 'string' } },
+};
 const providerDefaults = {
   type: 'object',
   required: ['model', 'effort', 'permissionMode'],
@@ -220,7 +228,7 @@ const providerDefaults = {
 };
 app.put<{ Body: UpdateSettingsBody }>(
   '/api/settings',
-  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { room: { type: 'object', required: ['defaultLead'], additionalProperties: false, properties: { defaultLead: { enum: roomProviders } } }, reviewer: { type: 'object', required: ['provider'], additionalProperties: false, properties: { provider: { enum: providerIds } } }, claude: providerDefaults, 'agy-claude': providerDefaults, gemini: providerDefaults, codex: { ...providerDefaults, properties: { ...providerDefaults.properties, customInstructions: { type: 'string' } } }, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
+  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { tts: ttsSettings, room: { type: 'object', required: ['defaultLead'], additionalProperties: false, properties: { defaultLead: { enum: roomProviders } } }, reviewer: { type: 'object', required: ['provider'], additionalProperties: false, properties: { provider: { enum: providerIds } } }, claude: providerDefaults, 'agy-claude': providerDefaults, gemini: providerDefaults, codex: { ...providerDefaults, properties: { ...providerDefaults.properties, customInstructions: { type: 'string' } } }, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
   (req) => {
     const wasPaused = rooms.get().config().lead === null;
     hub.updateSettings(req.body);

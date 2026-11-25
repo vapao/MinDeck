@@ -131,6 +131,10 @@ Room 桌面右栏沿用会话侧栏的拖拽把手，默认 380px，范围 280�
 
 Room 未结算任务固定在消息滚动区下方，与输入区左右齐平，最大宽度 880px，距下方输入区 6px。任务条使用 `--panel` 底色、1px `--border` 描边和 `--radius-card` 圆角，聊天列上方不画通栏分隔线。多行紧排，最高占聊天列的 30%，超出后内部滚动。每行依次显示 6px 蓝色运行点（等待用户时为琥珀色）、11px 等宽模式标签、12px 单行省略标题和右对齐的 11px 等宽耗时。整行可点，桌面行高 24px，手机点击区至少 44px。全部任务结算后整条移除，不留间距。
 
+朗读入口放在普通会话的轮次落款和 Room 已完成回复的 Copy 旁。桌面悬停或键盘聚焦时显示，当前选中的消息保持可见。触屏常显，窄屏仅显示音量图标。Room 窄屏落款中，Copy 与朗读各保留 28×28px 热区，两个图标按钮之间不再加左外距。播放器与输入框左右对齐，位于消息滚动区外，Room 活跃任务条下方。控件依次为播放／暂停、单行省略的标题和时长、进度条、倍速、关闭。摘要请求初始显示 Summarizing…，约 2.5 秒后显示 Generating audio…；原文直接显示 Generating audio…。窄屏标题和时间上下排列，按钮热区至少 44px，关闭后收回整行。Settings → Features → Read aloud 的 Default mode 提供自动保存的 Summary / Full text，密钥沿用密钥行的 Save、显示和确认 Clear 交互。
+
+Room 和普通会话的顶栏操作区首位共用耳机按钮，名称为 Auto read aloud。开启时使用琥珀色图标、底色和描边，并设置 aria-pressed。手机沿用顶栏 44px 热区。浏览器需要播放手势时，播放条保留就绪状态，可点击播放。
+
 Room 输入框底栏在 Skill 与 Workflows 之间使用 16px 的 Members 图标。选中多人时使用浅琥珀底色。成员多选面板在输入框上方 6px 弹出，沿用 Workflows 的边框、阴影与层级，手机与输入框同宽，高度按可见空间限制，内容可滚动。成员行显示 Lead 星标、运行中流光与额度风险色。手机 Room 底栏单行六列，依次为附件、Skill、Members、Workflows、New topic、发送或停止。第四列吸收余宽，按钮触控区均为 44×44px。
 
 ### 移动（< 1024，按 390 设计）
@@ -215,6 +219,6 @@ Finder / Terminal 的常规打开与测试直接唤起助手，不弹出打开�
 
 ## 设置页改版：分类页签与自动保存
 
-- 设置页固定顶栏下方增加 5 个横向分类页签：`Providers`（Claude / Codex / DeepSeek / Gemini）、`Features`（Reviewer / Room）、`Skills`、`This Mac`（Finder & Terminal / Finder on this Mac / iTerm2 on this Mac）、`Secrets`；沿用 Inbox / Todos 同款芯片样式，手机端单行横向滚动。通过 `/settings#desktop-helper` 跳转时自动切至 `This Mac` 并定位安装区。
+- 设置页固定顶栏下方增加 5 个横向分类页签：`Providers`（Claude / Codex / DeepSeek / Gemini）、`Features`（Read aloud / Reviewer / Room）、`Skills`、`This Mac`（Finder & Terminal / Finder on this Mac / iTerm2 on this Mac）、`Secrets`；沿用 Inbox / Todos 同款芯片样式，手机端单行横向滚动。通过 `/settings#desktop-helper` 跳转时自动切至 `This Mac` 并定位安装区。
 - 移除页底全局 `Save changes` 按钮：下拉项选中即保存；`Permissions` 切至 `Bypass approval` 时立即弹危险确认框，确认后保存、取消则保持原值；文本输入在失焦、回车或停止输入防抖后校验保存；`DeepSeek API Key` 保留行内 `Save` 与确认后立即生效的 `Clear`。
 - 顶栏右侧显示轻量保存状态（`Saving…` / 带绿勾的 `Saved`，2 秒后淡出）；各分组校验或请求错误直接在对应字段 / 分组原地显示，互不阻塞其它分组保存。

@@ -1,0 +1,48 @@
+.action { opacity: 0; }
+*:hover > .action, *:focus-within > .action, .action[data-active] { opacity: 1; }
+.action[data-active] { color: var(--accent); }
+@media (hover: none) { .action { opacity: 1; } }
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--panel);
+  color: var(--text-2);
+}
+.bar button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.autoRead[aria-pressed=true], .autoRead[aria-pressed=true]:hover { background: var(--accent-bg-2); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-border); }
+.bar button:hover { background: var(--surface-3); }
+.bar .play { background: var(--accent-bg-2); color: var(--accent); }
+.track { flex: 1; min-width: 0; }
+.caption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; }
+.caption span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.caption small { flex: none; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.track input { display: block; width: 100%; margin: 2px 0 0; height: 12px; accent-color: var(--accent); cursor: pointer; }
+@media (max-width: 600px) {
+  .bar { gap: 4px; padding: 2px 4px; }
+  .bar button { min-width: 44px; height: 44px; }
+  .caption { display: grid; gap: 0; }
+  .action span { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .loading { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+}
