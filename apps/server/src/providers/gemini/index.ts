@@ -1,7 +1,7 @@
 import { roomMcpTools } from '../room-tools';
-import { acpDefaults, type AcpProvider, skillToken, type SkillsResponse } from '@mindeck/shared';
+import { acpDefaults, type AcpProvider, skillToken } from '@mindeck/shared';
 import { setTimeout as delay } from 'node:timers/promises';
-import { geminiCommands, listGeminiSkills } from './skills';
+import { geminiCommands, listGeminiSkills, type NativeSkills } from './skills';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -26,8 +26,8 @@ export function prepareGeminiProfile(geminiDir: string, permissionMode: StartOpt
   const settings = restricted ? {
     toolPermission: 'request-review',
     permissions: {
-      deny: [...(personal.permissions?.deny ?? []), ...localChangesAndNetwork, kind === 'scout' ? 'mcp(*)' : 'read_file(*)'],
-      ask: kind === 'scout' ? [] : ['mcp(*)'],
+      deny: [...(personal.permissions?.deny ?? []), ...localChangesAndNetwork, ...(kind === 'scout' ? [] : ['read_file(*)'])],
+      ask: ['mcp(*)'],
       allow: [],
     },
   } : {
@@ -47,7 +47,7 @@ export function prepareGeminiProfile(geminiDir: string, permissionMode: StartOpt
 }
 
 export function geminiRoomPermission(kind: StartOptions['roomKind'], name?: string | null) {
-  if (kind === 'scout') return ['read_file', 'view_file', 'list_dir', 'list_directory', 'grep_search', 'find_by_name'].includes(name ?? '');
+  if (kind === 'scout' && ['read_file', 'view_file', 'list_dir', 'list_directory', 'grep_search', 'find_by_name'].includes(name ?? '')) return true;
   return roomMcpTools(kind)?.some((t) => name === `mcp_mindeck_${t}`);
 }
 
@@ -79,7 +79,7 @@ export function startGeminiSession({ cwd, roomKind, resume, model, effort, permi
 
   let markCatalogReady!: () => void;
   const catalogReady = new Promise<void>((resolve) => { markCatalogReady = resolve; });
-  let commands: SkillsResponse['skills'] | undefined;
+  let commands: NativeSkills | undefined;
   const app = new ClientApp();
   app.onNotification('session/update', ({ params: { update, sessionId: nativeId } }) => {
     if (stopped) return;
@@ -160,7 +160,7 @@ export function startGeminiSession({ cwd, roomKind, resume, model, effort, permi
     const init = await agent.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'MinDeck', version: '1' } });
     if (init.protocolVersion !== 1 || !init.agentCapabilities?.mcpCapabilities?.http) throw new Error('Install Antigravity CLI with ACP v1 and HTTP MCP support');
     const mcp: McpServer = { name: 'mindeck', type: 'http', url: mindeckMcp.url, headers: Object.entries(mindeckMcp.headers).map(([name, value]) => ({ name, value })) };
-    const params = { cwd, mcpServers: roomKind === 'scout' ? [] : [mcp] };
+    const params = { cwd, mcpServers: [mcp] };
     let config: SessionConfigOption[];
     if (resume) {
       const restored = await agent.request('session/resume', { ...params, sessionId: resume });

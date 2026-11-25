@@ -182,11 +182,11 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 
 - 输入框底部指令按钮（手机免切符号键盘）弹出小菜单，各项只往输入框填内容，不直接发送：`$` 插到消息开头并弹出 skill 补全，已有 skill 会被替换、原文保留在后面；`#` 插在光标处（前面不是空白就补一个空格）并弹出会话补全；`/compact` 见下。
 - 各 Provider 统一用 `$` 触发，**只在消息开头生效**（Claude 的 slash 命令只认开头的一个）。输入框光标前整段是 `$xxx` 时弹出候选，按 name 子串过滤，交互同 `@`，选中插入 `$name `。
-- `GET /api/sessions/:id/skills` 只列 skill、不含内置命令（`/clear`、`/model` 等会和 Hub 状态冲突）：Claude / DeepSeek 起空 Streaming Input 调 `reloadSkills()`，再合并 `supportedCommands()` 中非内置的用户命令，按名称去重，让 `disable-model-invocation: true` 的手动 skill 也能补全和通过 `$name` 调用（约 2 秒，不调模型、不存会话）；发送时使用相同规则识别，保留禁止模型自动调用的设置。服务端按 cwd 缓存：命中直接返回，超过 60 秒后台刷新（新增的 skill 晚一次请求出现）；Codex 调共享 app-server 的 `skills/list`，只取 enabled，同名只留第一条；补全列表再去掉 Codex 内置（`scope: system`）和插件带的（有 `pluginId`）——只是不显示，发送时解析不过滤，Agent 照样能用。前端打开会话即预取，按会话 + Provider 缓存 60 秒。
-- 发送时服务端再解析一次，开头 `$name` 不是已知 skill 就原样发：Claude / DeepSeek 改写成 `/name 其余文本` 推入 Streaming Input；Codex 保留文本并追加 `{ type: 'skill', name, path }`（path 由服务端查，不信任客户端）。实测 Codex steer 只带 skill 项、文本不含 `$name` 时模型会忽略该 skill。
-- Gemini 首条消息前从工作区 `.agents/skills` 和 CLI 技能目录读取候选。会话启动后按 ACP 实际公布的命令筛选，发送时把匹配到的 `$name` 转为原生 `/name`，其余文本原样保留。内置控制命令不参加补全。
-- 开头 `$name` 在当前会话的 skill 列表里时着琥珀色，`@` 引用（前面是开头或空白）着蓝色：输入框由 textarea 背后同排版的背景层代为显示文字，消息气泡渲染为标签；列表与补全共用缓存。
-- 事件流存用户原文 `$name …`。一轮进行中插入：Claude 在当前轮结束后接着执行 skill，`idle` 等它执行完才到；Codex steer 进当前轮。
+- Settings → Skills 管理所有 Provider 共用的托管库。每个 skill 保存在数据库同级的 `skills/<name>/SKILL.md`，可编辑描述、触发方式与 Markdown 正文，并预览内容。默认手动触发。
+- Import from local 可以从本机 Claude、Agents 和 Gemini 的全局目录批量导入。整目录导入保留脚本、参考资料和可执行位，单文件 command 包装成 `SKILL.md`。导入忽略 `.git`、`node_modules`、`.DS_Store` 及子树内的软链。正文上限 512 KiB，附加文件单个上限 8 MiB，每个目录合计上限 32 MiB。重名默认跳过，失败会逐项显示。编辑只更新正文文件，删除会连同附加文件一起删除。
+- Room 和普通会话的补全均列出托管库。输入开头的 `$name` 命中时，Hub 将正文附到投递给模型的消息，有附件时带上目录绝对路径。事件流和消息气泡保留原文；未命中时普通会话仍可使用 Provider 原生技能调用。
+- Auto + Manual 在手动调用的基础上，把名称和描述列入普通会话、Room Lead 和 worker 的提示词。模型按需调用 `get_skill({ name })` 读取正文。没有自动技能时省略清单。
+- Room 参谋只接收显式指定的技能。Lead 可用 `room_dispatch({ ..., skills: ['name'] })` 为 scout 或 execute 指定技能，正文随首条派工消息送达。
 
 ## Claude 后台任务
 

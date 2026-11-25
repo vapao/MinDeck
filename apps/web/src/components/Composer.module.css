@@ -536,3 +536,13 @@ button.provider:hover {
   font-size: 12px;
   cursor: pointer;
 }
+
+.trigger {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 5px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-control);
+  color: var(--text-3);
+  font-size: 10px;
+}

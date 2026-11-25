@@ -7,6 +7,7 @@ import { providerName } from '../format'
 import { backToTab } from '../router'
 import { isLocalConnection, openProjectFinder, openProjectTerminal, readLocalSettings, saveLocalSettings, type LocalSettings } from '../components/FilePreview'
 import { Select } from '../components/Select'
+import { SkillsSection } from '../components/SkillsSection'
 import { SecretsSection } from '../components/SecretsSection'
 import { dialog } from '../components/Dialog'
 import styles from './Manage.module.css'
@@ -14,12 +15,13 @@ import layout from './SettingsPage.module.css'
 
 // 应用级默认值：新建会话时用；已有会话不受影响。是否生效看会话头部的模型标签。
 
-type SettingsTab = 'providers' | 'features' | 'mac' | 'secrets'
+type SettingsTab = 'providers' | 'features' | 'mac' | 'secrets' | 'skills'
 type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'reviewer' | 'titles' | 'steward' | 'room'
 
 const tabs: readonly { id: SettingsTab; label: string }[] = [
   { id: 'providers', label: 'Providers' },
   { id: 'features', label: 'Features' },
+  { id: 'skills', label: 'Skills' },
   { id: 'mac', label: 'This Mac' },
   { id: 'secrets', label: 'Secrets' },
 ]
@@ -952,6 +954,7 @@ export function SettingsPage() {
             </>}
           </>}
 
+          {tab === 'skills' && <SkillsSection />}
           {tab === 'secrets' && <SecretsSection />}
         </div>
       </div>

@@ -11,6 +11,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { providerIds, type UsageInfo, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
 import { quotaWindows } from '../providers/gemini/quota';
+import { createSkillLibrary } from '../skills';
 import { createHub } from '../hub';
 import { createMcpServer, mindeckMcpFor } from '../mcp';
 import { claudeRoomPermission, claudeToolOptions } from '../providers/claude';
@@ -45,8 +46,9 @@ function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async (
     };
   };
   const push = createPush(store);
+  const skills = createSkillLibrary(join(root, 'skills'));
   const hub = createHub(store, attachments, (id) => mindeckMcpFor('http://localhost:0/mcp', id), push,
-    { codex: start, claude: start, deepseek: start, gemini: start, 'agy-claude': start }, readQuota);
+    { codex: start, claude: start, deepseek: start, gemini: start, 'agy-claude': start }, readQuota, skills);
   const rooms = createRooms(store, hub, attachments, join(root, 'room'));
   const room = rooms.get();
   const services = createServices(store, join(root, 'logs'));
@@ -66,7 +68,7 @@ function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async (
     onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 25, costUsd: 0 } });
   };
   t.after(async () => { await setImmediate(); rooms.close(); hub.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
-  return { store, hub, rooms, room, live, reply, project, root, attachments, steward, connect, push };
+  return { store, hub, rooms, room, live, reply, project, root, attachments, steward, connect, push, skills };
 }
 
 function watchNotices(push: ReturnType<typeof createPush>) {
@@ -275,7 +277,7 @@ test('Room sessions are hidden from ordinary MCP and unfinished review but retai
   assert.ok(autoApprove.includes('send_message'));
   assert.ok(autoApprove.includes('interrupt'));
   assert.deepEqual((await leadClient.listTools()).tools.map((t) => t.name).sort(),
-    ['add_todo', 'forget', 'get_service_log', 'get_session', 'interrupt', 'list_services', 'list_workspaces', 'remember', 'room_dispatch', 'search_room_history', 'send_message']);
+    ['add_todo', 'forget', 'get_service_log', 'get_session', 'get_skill', 'interrupt', 'list_services', 'list_workspaces', 'remember', 'room_dispatch', 'search_room_history', 'send_message']);
   reply(worker.sessionId, 'done');
   reply(lead.id, 'verified');
   assert.equal(store.nextSessionToReview('9999-01-01'), undefined);
@@ -479,7 +481,7 @@ test('advisor MCP exposes only literal history search and verbatim seq neighborh
   assert.deepEqual(await around({ aroundSeq: 12, limit: 3 }), room.page().entries.slice(10, 13));
   const worker = room.dispatch(codex!.id, { workspace: project, mode: 'scout', goal: 'inspect' });
   const scout = await connect(worker.sessionId);
-  assert.equal(scout.getServerCapabilities()?.tools, undefined);
+  assert.deepEqual((await scout.listTools()).tools.map((tool) => tool.name), ['get_skill']);
 });
 
 test('changing lead rotates both roles and routes outstanding scout results to the new lead', async (t) => {
@@ -529,7 +531,8 @@ test('Claude and DeepSeek SDK restrict tools and MCP per Room role', () => {
   for (const kind of ['lead', 'advisor', 'scout'] as const) {
     const options = claudeToolOptions(kind, mcp);
     assert.deepEqual(options.tools, kind === 'scout' ? ['Read', 'Glob', 'Grep'] : []);
-    assert.deepEqual(Object.keys(options.mcpServers!), kind === 'scout' ? [] : ['mindeck']);
+    assert.deepEqual(Object.keys(options.mcpServers!), ['mindeck']);
+    assert.equal(claudeRoomPermission(kind, 'mcp__mindeck__get_skill'), kind !== 'advisor');
     assert.equal(options.strictMcpConfig, true);
     assert.deepEqual(options.settingSources, []);
     for (const name of ['Read', 'Glob', 'Grep']) assert.equal(claudeRoomPermission(kind, name), kind === 'scout');
@@ -1056,4 +1059,66 @@ test('project reviews dispatch the selected read-only scout, record intent, and 
   store.deleteWorkspace('w');
   await assert.rejects(room.review({ kind: 'simplify', provider: 'codex' }), /project Room/);
   assert.equal(global.page().entries.length, 0);
+});
+
+test('managed skills reach all five providers, including steers, without expanding message history', (t) => {
+  const { hub, live, skills, project, store } = fixture(t);
+  const settings = hub.settings();
+  hub.updateSettings({ ...settings, deepseek: { ...settings.deepseek, apiKey: 'test' } });
+  skills.save({ name: 'manual', description: 'Manual hint', content: 'Explicit body' });
+  for (const provider of providerIds) {
+    const session = hub.createSession(provider, project);
+    hub.sendMessage(session.id, '$native first', []);
+    assert.equal(live.get(session.id)!.sent[0].text, '$native first');
+    hub.sendMessage(session.id, '$manual second', []);
+    const prompt = live.get(session.id)!.sent[1].text;
+    assert.match(prompt, /^\[MinDeck skill: manual\]\nExplicit body\n\[\/MinDeck skill: manual\]/);
+    assert.match(prompt, /\$manual second/);
+    assert.equal(store.latestEvent(session.id, 'message.user')!.payload.text, '$manual second');
+  }
+});
+
+test('Room skill bodies, auto discovery and dispatch honor role and history boundaries', async (t) => {
+  const { room, project, hub, live, skills, root, connect, store } = fixture(t);
+  skills.save({ name: 'audit', description: 'Manual description', content: 'Explicit instruction' });
+  writeFileSync(join(root, 'skills/audit/reference.txt'), 'reference');
+  skills.save({ name: 'format', description: 'Format a report', content: 'Fetched instruction', trigger: 'auto' });
+  const original = '$audit review @codex @claude';
+  await room.send({ text: original });
+  const { codex: lead, claude: advisor } = room.state().members;
+  for (const id of [lead!.id, advisor!.id]) {
+    const prompt = live.get(id)!.sent[0].text;
+    assert.ok(prompt.includes(skills.get('audit').dirPath!));
+    assert.match(prompt, /Explicit instruction/);
+    assert.doesNotMatch(prompt, /Fetched instruction|Manual description/);
+    assert.equal(prompt.includes('format: Format a report'), id === lead!.id);
+    assert.equal(store.latestEvent(id, 'message.user')!.payload.text, original);
+  }
+  assert.deepEqual(room.page().entries.find((e) => e.kind === 'user')?.payload.text, original);
+  const client = await connect(lead!.id);
+  const ordinary = hub.createSession('claude', project);
+  hub.sendMessage(ordinary.id, 'help', []);
+  assert.match(live.get(ordinary.id)!.sent[0].text, /format: Format a report/);
+  const readers = [client, await connect(ordinary.id)];
+  for (const mode of ['execute', 'scout']) {
+    const result = await client.callTool({ name: 'room_dispatch', arguments: { mode, workspace: project, goal: 'check report', skills: ['audit', 'unknown'] } });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    const { sessionId } = JSON.parse((result.content as { text: string }[])[0].text);
+    const prompt = live.get(sessionId)!.sent[0].text;
+    assert.match(prompt, /^\[MinDeck session message\]/);
+    assert.match(prompt, /Explicit instruction/);
+    assert.ok(prompt.includes(skills.get('audit').dirPath!));
+    assert.match(prompt, /format: Format a report/);
+    assert.doesNotMatch(prompt, /Fetched instruction/);
+    assert.equal(store.latestEvent(sessionId, 'message.user')!.payload.text, 'check report');
+    readers.push(await connect(sessionId));
+  }
+  for (const reader of readers) {
+    const result = await reader.callTool({ name: 'get_skill', arguments: { name: 'format' } });
+    assert.deepEqual(JSON.parse((result.content as { text: string }[])[0].text), skills.get('format'));
+    assert.equal((await reader.callTool({ name: 'get_skill', arguments: { name: '../secret' } })).isError, true);
+  }
+  const config = codexToolConfig('scout', mindeckMcpFor('http://localhost/mcp', 'id'), ['mindeck', 'external']);
+  assert.deepEqual((config['mcp_servers.mindeck'] as { enabled_tools: string[] }).enabled_tools, ['get_skill']);
+  assert.equal(config['mcp_servers.external.enabled'], false);
 });

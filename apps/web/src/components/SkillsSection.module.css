@@ -1,0 +1,15 @@
+.actions, .meta, .switch { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.actions button { display: inline-flex; align-items: center; gap: 5px; }
+.info { flex: 1; min-width: 0; display: grid; gap: 3px; padding: 4px 0; overflow-wrap: anywhere; }
+.info code { color: var(--text); font-size: 13px; }
+.info span, .info small, .result { color: var(--text-3); font-size: 12px; }
+.tag, .switch button { border: 1px solid var(--border-2); border-radius: var(--radius-control); padding: 2px 6px; }
+.switch button { color: var(--text-2); background: none; cursor: pointer; padding: 5px 9px; }
+.switch button[aria-pressed='true'] { background: var(--accent-bg-2); border-color: var(--accent-border); color: var(--text); }
+.editor, .preview { width: 100%; min-height: 130px; max-height: 32dvh; padding: 8px; background: var(--panel); color: var(--text); border: 1px solid var(--border-2); border-radius: var(--radius-control); }
+.editor { font: 12px/1.6 var(--font-mono); resize: vertical; }
+.preview { overflow: auto; overflow-wrap: anywhere; color: var(--text); font-size: 13px; }
+.preview img { max-width: 100%; }
+.candidates { overflow-y: auto; max-height: 55dvh; padding: 0 16px; }
+.candidate { display: flex; gap: 8px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.result { padding: 8px 16px 0; overflow-wrap: anywhere; }

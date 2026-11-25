@@ -169,7 +169,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     ].filter(Boolean).join('\n\n');
     try {
       hub.sendMessage(target.id, user?.payload.text ?? request, user?.payload.attachments.map((a) => a.id) ?? [],
-        user ? 'user' : 'agent', prompt, undefined, 'room');
+        user ? 'user' : 'agent', prompt, undefined, { attachmentOwner: 'room' });
       deliveredMemory.set(provider, memory);
       store.transaction(() => {
         store.syncRoomMember(roomId, provider, target.id, cold ? through : Math.max(previous, through));
@@ -269,7 +269,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     watched.set(s.id, stop);
   }
 
-  function startTask(project: Workspace, { mode, goal, title, provider = 'codex' }: RoomDispatchBody,
+  function startTask(project: Workspace, { mode, goal, title, skills, provider = 'codex' }: RoomDispatchBody,
     { caller, intent, evidence }: { caller?: string; intent?: string; evidence?: string }) {
     const { start, user } = store.transaction(() => {
       const user = intent ? store.appendRoomEntry(roomId, 'user', { text: intent, attachments: [] }) : undefined;
@@ -291,7 +291,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         mode === 'scout' && provider !== 'codex' && '你没有终端命令执行权限。严禁调用 run_command、Bash 等命令执行工具。',
         mode === 'scout' && isAcpProvider(provider) && '仅可用 read_file 读取已知路径的文件。',
         '最终回复自动回到 Room。说明实际结果、验证与未完成项。',
-      ].filter(Boolean).join('\n\n'));
+      ].filter(Boolean).join('\n\n'), undefined, { skills });
     } catch (error) {
       hub.failRoomStart(session.id, error);
       throw error;
@@ -423,7 +423,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       await Promise.all(store.roomMembers(roomId).filter((m) => (!provider || provider === m.provider) && busy(hub.getSession(m.sessionId))).map((m) => hub.interrupt(m.sessionId)));
       return { ok: true };
     },
-    dispatch(caller: string, { workspace, mode, goal, title, provider = 'codex' }: RoomDispatchBody) {
+    dispatch(caller: string, { workspace, mode, goal, title, skills, provider = 'codex' }: RoomDispatchBody) {
       const current = config().lead;
       const lead = store.roomMembers(roomId).find((m) => m.provider === current);
       if (lead?.sessionId !== caller || store.getSession(caller)?.roomKind !== 'lead') throw new HubError(403, 'Only the current Room lead can dispatch');
@@ -431,7 +431,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       if (!project) throw new HubError(400, 'Select a registered workspace');
       requireAvailable(provider);
       const turnSeq = store.latestEvent(caller, 'turn.started')?.seq;
-      const result = startTask(project, { mode, goal, title, provider }, { caller });
+      const result = startTask(project, { mode, goal, title, provider, skills }, { caller });
       if (turnSeq !== undefined) store.setState(stateKey(`lastDispatch.${lead.provider}`), { sessionId: caller, turnSeq });
       return result;
     },

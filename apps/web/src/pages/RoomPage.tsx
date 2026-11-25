@@ -2,7 +2,7 @@ import { useChatViewport } from '../session/useChatViewport'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { MessagesSquare, PanelRight, Square } from 'lucide-react'
-import { globalRoomId, roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
+import { globalRoomId, skillToken, roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
 import { api } from '../api'
 import { navigate } from '../router'
 import { formatModel, formatTime, providerName } from '../format'
@@ -94,6 +94,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
   const loading = useRef(false)
   const [paging, setPaging] = useState(false)
   const [pageError, setPageError] = useState('')
+  const skills = useQuery({ queryKey: ['skills', 'managed'], queryFn: api.skills })
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
   const available = room?.available ?? []
   const configure = useMutation({ mutationFn: (body: UpdateRoomConfigBody) => api.configureRoom(roomId, body) })
@@ -191,7 +192,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
             New topic <time dateTime={it.createdAt}>{formatTime(it.createdAt)}</time>
           </div>
           return <div key={it.seq} data-row={it.seq} className={styles.row}>{it.kind === 'user' ?
-            <UserMessage room {...it.payload} workflow={it.payload.workflow === 'clarify' ? { kind: 'clarify' } : undefined} at={it.createdAt} source={{ kind: 'user' }} /> : <ErrorCard message={[it.provider, it.payload.message].filter(Boolean).join(' · ')} />}</div>
+            <UserMessage room skill={skills.data?.skills.find((s) => s.name === skillToken(it.payload.text))?.name} {...it.payload} workflow={it.payload.workflow === 'clarify' ? { kind: 'clarify' } : undefined} at={it.createdAt} source={{ kind: 'user' }} /> : <ErrorCard message={[it.provider, it.payload.message].filter(Boolean).join(' · ')} />}</div>
         })}
       </div>
     </div>
@@ -205,7 +206,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
       {stop.error && <div className={styles.error}>{stop.error.message}</div>}
       {configure.error && <div role="alert" className={styles.error}>{configure.error.message}</div>}
       {settings.error && <div role="alert" className={styles.error}>{settings.error.message}</div>}
-      <RoomComposer workspace={room.workspace?.path} desktop={desktop} hasConversation={room.hasConversation} roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} deepseek={settings.data?.deepseek} configuring={configure.isPending}
+      <RoomComposer skills={skills.data?.skills ?? []} workspace={room.workspace?.path} desktop={desktop} hasConversation={room.hasConversation} roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} deepseek={settings.data?.deepseek} configuring={configure.isPending}
         onToggle={(p) => configure.mutate({ enabled: room.config.enabled.includes(p) ? room.config.enabled.filter((m) => m !== p) : [...room.config.enabled, p] })}
         connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
         onNewTopic={() => reset.mutate()} resetting={reset.isPending}

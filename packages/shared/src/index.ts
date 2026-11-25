@@ -484,7 +484,15 @@ export type FileResponse = { path: string; content: string | null; truncated: bo
 export type EntriesResponse = { entries: { path: string; name: string; dir: boolean }[] };
 
 /** GET /api/sessions/:id/skills：$ 补全，只含 skill，不含内置命令 */
-export type SkillsResponse = { skills: { name: string; description: string }[] };
+export const skillNamePattern = '^[a-z0-9_\\-]{1,100}$';
+export type SkillTrigger = 'manual' | 'auto';
+export type SkillInput = { name: string; description: string; trigger?: SkillTrigger; content: string };
+export type SkillSummary = { name: string; description: string; trigger: SkillTrigger; extraFileCount: number; updatedAt: string };
+export type SkillDetail = SkillSummary & { content: string; dirPath?: string };
+export type SkillsResponse = { skills: SkillSummary[] };
+export type LocalSkillCandidate = Pick<SkillSummary, 'name' | 'description' | 'extraFileCount'> & { source: string; sourcePath: string; alreadyExists: boolean };
+export type SkillImportBody = { sourcePaths: string[]; overwrite?: boolean };
+export type SkillImportResult = { sourcePath: string; status: 'imported' | 'skipped' | 'failed'; message?: string };
 
 /** 消息开头的 $name（界面统一的 skill 触发写法，只认开头）；是否真是 skill 由调用方对照列表判断 */
 export const skillToken = (text: string): string | undefined => text.match(/^\$(\S+)/)?.[1];
@@ -615,7 +623,7 @@ export function defaultRoomReviewer(kind: RoomReviewBody['kind'], config: RoomCo
 }
 export type RoomReviewStatus = { files: number; busy: boolean };
 export type RoomMessageResponse = { seq: number; speakers: RoomProvider[] };
-export type RoomDispatchBody = { mode: RoomTaskMode; workspace?: string; goal: string; title?: string; provider?: ProviderId };
+export type RoomDispatchBody = { skills?: string[]; mode: RoomTaskMode; workspace?: string; goal: string; title?: string; provider?: ProviderId };
 export type RoomServerMessage =
   | { type: 'room.entry'; entry: RoomEntry }
   | { type: 'room.delta'; roomId: string; provider: RoomProvider; messageId: string; text: string }

@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { globalRoomId, providerIds, effortOptions, modelOptions, secretNamePattern, type ScheduleConfig } from '@mindeck/shared';
+import { globalRoomId, providerIds, effortOptions, modelOptions, secretNamePattern, skillNamePattern, type ScheduleConfig } from '@mindeck/shared';
 import { toEntry } from './conversation';
 import { HubError, type createHub } from './hub';
 import type { Store } from './store/db';
@@ -39,7 +39,7 @@ const secretCommand = `node ${secretScript} get`;
 const stewardTools = new Set(['work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'list_services', 'get_service_log', 'list_schedules', 'add_todo']);
 
 /** 名单只控制 Provider 审批。工具按角色注册，派生与定时任务写操作由 Hub 独立审批。 */
-const autoApprove = ['search_room_history', 'room_dispatch', 'work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'send_message', 'interrupt', 'list_services', 'get_service_log', 'compact_after_turn', 'ask_user', 'submit_review_result', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
+const autoApprove = ['get_skill', 'search_room_history', 'room_dispatch', 'work_snapshot', 'publish_brief', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'send_message', 'interrupt', 'list_services', 'get_service_log', 'compact_after_turn', 'ask_user', 'submit_review_result', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
 
 export function mindeckMcpFor(url: string, sessionId: string): MindeckMcp {
   return { url, headers: { [callerHeader]: sessionId }, timeoutSec: toolTimeoutSec, autoApprove };
@@ -111,6 +111,11 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     });
   }
 
+  if (hub.skills) tool('get_skill', {
+    description: 'Read a MinDeck skill and its instructions by name. Skills with extra files include their directory path.',
+    inputSchema: { name: z.string() },
+  }, ({ name }) => json(hub.skills!.get(name)));
+
   if (caller?.roomKind === 'lead' || caller?.roomKind === 'advisor') tool('search_room_history', {
     description: 'Search this Room’s history across topics by literal text for matching excerpts and seq, or supply aroundSeq for original entries around that seq. aroundSeq takes precedence. limit caps the total entries returned.',
     inputSchema: { query: z.string().trim().min(1).refine((s) => !s.includes('\0'), 'Query contains a null character').optional(), aroundSeq: z.number().int().positive().optional(), limit: z.number().int().min(1).max(100).optional() },
@@ -122,7 +127,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
 
   if (caller?.roomKind === 'lead' && rooms) tool('room_dispatch', {
     description: 'Delegate a Room task to a registered workspace path. A project Room defaults to its own workspace. The global Room requires an explicit workspace. Scout investigates read-only with the selected provider (default Codex). Execute uses the selected provider and its Settings defaults. After dispatch succeeds, end your current turn immediately. The result returns to this Room and wakes its lead if the topic is still current. Do not wait or poll with get_session or search_room_history.',
-    inputSchema: { mode: z.enum(['scout', 'execute']), workspace: z.string().optional(), goal: z.string().trim().min(1), title: z.string().optional(), provider: z.enum(providerIds).optional() },
+    inputSchema: { mode: z.enum(['scout', 'execute']), skills: z.array(z.string().regex(new RegExp(skillNamePattern))).optional().describe('MinDeck skills to include in the first worker message'), workspace: z.string().optional(), goal: z.string().trim().min(1), title: z.string().optional(), provider: z.enum(providerIds).optional() },
   }, (args) => json(rooms.get(caller.roomId ?? globalRoomId).dispatch(callerId, args)));
 
   tool('list_workspaces', {

@@ -37,7 +37,9 @@ test('Gemini Room profiles deny local mutations and only authorize role-specific
       assert.ok(policy.permissions.deny.includes(rule));
     }
     assert.equal(policy.permissions.deny.includes('read_file(*)'), kind !== 'scout');
-    assert.equal(policy.permissions.deny.includes('mcp(*)'), kind === 'scout');
+    assert.equal(policy.permissions.deny.includes('mcp(*)'), false);
+    assert.deepEqual(policy.permissions.ask, ['mcp(*)']);
+    assert.equal(geminiRoomPermission(kind, 'mcp_mindeck_get_skill'), kind !== 'advisor');
     for (const name of ['write_file', 'command', 'unsandboxed', 'read_url', 'execute_url', 'mcp_external_read_file', undefined]) {
       assert.equal(geminiRoomPermission(kind, name), false);
     }

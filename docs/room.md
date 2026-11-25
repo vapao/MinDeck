@@ -55,6 +55,8 @@
 ### 3.3 后台任务（Workers）：`scout` 与 `execute`
 Lead 通过 `room_dispatch` 创建 `scout` 或 `execute` 子会话。项目 Room 省略 `workspace` 时使用绑定的项目路径；Global Room 必须显式指定已注册的工作区路径。显式传入其他已注册路径时，子会话仍归发起派工的 Room，任务卡、审批和结果随该 Room 路由。
 
+Room 消息开头的 `$name` 会把托管 skill 正文交给本轮发言的成员。Lead 派工时可通过 `skills` 数组把指定技能随首条任务消息交给 worker。Lead、scout 与 execute 也可根据自动技能清单调用 `get_skill` 按需读取，scout 的 MinDeck MCP 工具仅此一项。
+
 1. **`scout`（只读探路任务，免审）**
    - 用途：在讨论方案前快速摸清目标仓库的相关实现、调用链与约束，整理为精炼摘要（建议 ≤ 1500 字，明确保留关键文件路径、行号与约束依据）回流至 Room。
    - **R1 固定使用 `codex` 执行探路**：以 `sandbox: 'read-only'` + `approvalPolicy: 'never'` 启动，校验回包 `sandbox.type === 'readOnly'`，并拒绝 `fileChange` 与沙箱外提权请求；仓库内的 `rg`、`git status`、`git log` 与文件读取均免审运行、零写权限。

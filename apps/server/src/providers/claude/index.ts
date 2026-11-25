@@ -10,13 +10,12 @@ const scoutTools = ['Read', 'Glob', 'Grep'];
 
 export function claudeToolOptions(kind: StartOptions['roomKind'], mcp: MindeckMcp): Pick<Options, 'tools' | 'mcpServers' | 'strictMcpConfig' | 'settingSources'> {
   const mindeck: NonNullable<Options['mcpServers']>[string] = { type: 'http', url: mcp.url, headers: mcp.headers, timeout: mcp.timeoutSec * 1000, alwaysLoad: true };
-  if (kind === 'scout') return { tools: scoutTools, mcpServers: {}, strictMcpConfig: true, settingSources: [] };
-  if (kind === 'lead' || kind === 'advisor') return { tools: [], mcpServers: { mindeck }, strictMcpConfig: true, settingSources: [] };
+  if (roomMcpTools(kind)) return { tools: kind === 'scout' ? scoutTools : [], mcpServers: { mindeck }, strictMcpConfig: true, settingSources: [] };
   return { settingSources: ['user', 'project'], mcpServers: { mindeck } };
 }
 
 export function claudeRoomPermission(kind: StartOptions['roomKind'], name: string) {
-  if (kind === 'scout') return scoutTools.includes(name);
+  if (kind === 'scout' && scoutTools.includes(name)) return true;
   return roomMcpTools(kind)?.some((t) => name === `mcp__mindeck__${t}`);
 }
 
@@ -136,48 +135,11 @@ export function startClaudeSession({ cwd, roomKind, resume, model, effort, permi
   };
 }
 
-// 起进程列 skill 要 2 秒多，按 cwd 缓存：有缓存直接返回，超过 60 秒才在后台刷新，下次请求拿到新的。
-// 同一 cwd 同时只跑一个刷新；失败的不进缓存，下次重试
-type SkillList = Awaited<ReturnType<typeof fetchClaudeSkills>>;
-const skillCache = new Map<string, { skills: SkillList; at: number }>();
-const skillLoads = new Map<string, Promise<SkillList>>();
-function loadClaudeSkills(cwd: string) {
-  let load = skillLoads.get(cwd);
-  if (!load) {
-    load = fetchClaudeSkills(cwd)
-      .then((skills) => {
-        skillCache.set(cwd, { skills, at: Date.now() });
-        return skills;
-      })
-      .finally(() => skillLoads.delete(cwd));
-    skillLoads.set(cwd, load);
-  }
-  return load;
-}
-
-/** 列出 cwd 下的 skill（不含内置命令），DeepSeek 同用 */
-export async function listClaudeSkills(cwd: string) {
-  const cached = skillCache.get(cwd);
-  if (!cached) return loadClaudeSkills(cwd);
-  if (Date.now() - cached.at > 60_000) loadClaudeSkills(cwd).catch(() => {});
-  return cached.skills;
-}
-
 export async function reloadClaudeSkills(q: Pick<Query, 'reloadSkills' | 'supportedCommands'>) {
   const { skills } = await q.reloadSkills();
   // reloadSkills 漏掉仅允许手动调用的 skill；补入用户命令，但不引入 /clear、/model 等内置命令。
   const commands = (await q.supportedCommands()).filter((s) => !s.builtin);
   return [...new Map([...skills, ...commands].map((s) => [s.name, s])).values()];
-}
-
-/** 起一个空的 Streaming Input 会话只发控制请求，不调模型 */
-async function fetchClaudeSkills(cwd: string) {
-  const q = query({ prompt: createInbox(), options: { cwd, env: childEnv(), settingSources: ['user', 'project'], systemPrompt: { type: 'preset', preset: 'claude_code' }, persistSession: false } });
-  try {
-    return await reloadClaudeSkills(q);
-  } finally {
-    q.close();
-  }
 }
 
 /** 复制出一份截到 anchor（含）的新会话记录，返回新 session id；原记录不动（DeepSeek 同用） */

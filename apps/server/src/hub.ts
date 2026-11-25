@@ -1,8 +1,9 @@
+import type { SkillLibrary } from './skills';
 import { askSideModel, generateTitle } from './providers/title';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
-import { acpDefaults, globalRoomId, getProviderUnavailableReason, isAcpProvider, defaultReviewer, providerIds, roomProviders, isImageMime, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type Notice, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
+import { acpDefaults, globalRoomId, getProviderUnavailableReason, isAcpProvider, defaultReviewer, providerIds, roomProviders, isImageMime, skillToken, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type Notice, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type TodoDraftResponse, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
 import type { Store } from './store/db';
 import type { AttachmentStore } from './store/attachments';
 import type { MindeckMcp, OutgoingMessage, ProviderSession, StartOptions } from './providers/types';
@@ -41,7 +42,7 @@ const draftInstructions = `From the tail of a conversation between a developer a
 const overlaps = (a: string, b: string) => a === b || a.startsWith(b + sep) || b.startsWith(a + sep);
 
 // Hub：Session 元数据 + append-only 事件流 + 多端 fan-out。Provider 会话在首条消息时才拉起。
-export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (sessionId: string) => MindeckMcp, push: Push, startProviders = providers, readQuota = refreshGeminiQuota) {
+export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (sessionId: string) => MindeckMcp, push: Push, startProviders = providers, readQuota = refreshGeminiQuota, skills?: SkillLibrary) {
   let roomNoticeTarget: RoomNoticeResolver | undefined;
   const live = new Map<string, ProviderSession>();
   /** 订阅者收到的是落库后的事件（带 seq）或不落库的流式片段 */
@@ -540,7 +541,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
    * origin 'user' 会清零自动唤醒计数；'agent' 是系统通知；sessionId 标识实际发送消息的会话。
    * providerText：实际发给 Provider 的文字，界面和事件流里仍显示 text（管家在用户原文前附上的说明和记忆）
    */
-  function sendMessage(sessionId: string, text: string, attachmentIds: string[], origin: 'user' | 'agent' | { sessionId: string } = 'user', providerText = text, workflow?: InlineWorkflow, attachmentOwner?: 'room'): { seq: number; steered: boolean } {
+  function sendMessage(sessionId: string, text: string, attachmentIds: string[], origin: 'user' | 'agent' | { sessionId: string } = 'user', providerText = text, workflow?: InlineWorkflow, delivery: { attachmentOwner?: 'room'; skills?: string[] } = {}): { seq: number; steered: boolean } {
     const session = getSession(sessionId);
     const sender = typeof origin === 'object' ? getSession(origin.sessionId) : undefined;
     const fileOperation = writeBlocked(session.cwd);
@@ -549,7 +550,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     quietTurns.delete(sessionId);
     let files;
     try {
-      files = attachments.forMessage(attachmentOwner ?? sessionId, attachmentIds);
+      files = attachments.forMessage(delivery.attachmentOwner ?? sessionId, attachmentIds);
     } catch (err) {
       throw new HubError(400, (err as Error).message);
     }
@@ -561,7 +562,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       else fileLines.push(`- ${JSON.stringify(a.name)} (${a.mimeType}, ${formatAttachmentSize(a.size)}): ${path}`);
     }
     if (images.length && session.provider === 'deepseek' && session.model === 'deepseek-v4-pro') throw new HubError(400, 'DeepSeek Pro 不支持图片，请新建 Flash 会话');
-    const compact = attachmentOwner !== 'room' && !workflow && isCompactCommand(isAcpProvider(session.provider) ? text.trimStart() : text);
+    const compact = delivery.attachmentOwner !== 'room' && !workflow && isCompactCommand(isAcpProvider(session.provider) ? text.trimStart() : text);
     if (compact) {
       if (isAcpProvider(session.provider) && text.trim() !== '/compact') throw new HubError(400, "Send /compact on its own in Antigravity sessions");
       // 压缩是独占的一轮：插进进行中的轮次在两边都没有明确语义
@@ -569,6 +570,13 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       if (isEmptySession(session)) throw new HubError(409, 'Nothing to compact yet');
       if (files.length) throw new HubError(400, "/compact doesn't take attachments");
       if (session.provider === 'codex' && text.trim() !== '/compact') throw new HubError(400, "Codex's /compact doesn't take instructions");
+    }
+    if (!compact && skills) {
+      const explicit = skillToken(text);
+      const names = delivery.skills ?? [];
+      const inline = skills.inline(explicit ? [explicit, ...names] : names);
+      const index = !session.steward && session.roomKind !== 'advisor' && skills.autoIndex(session.roomKind === 'lead');
+      providerText = [inline, providerText, index].filter(Boolean).join('\n\n');
     }
     const provider = ensureProvider(session);
     if (compact) contextTokens.delete(sessionId);
@@ -872,6 +880,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     },
 
     sendMessage,
+    skills,
     sendUserMessage,
     attachmentPath: attachments.pathOf,
 

@@ -1,3 +1,4 @@
+import type { LocalSkillCandidate, SkillDetail, SkillImportResult, SkillInput } from '@mindeck/shared'
 import type { ProjectFilesResponse, CreateServiceBody, ListServicesResponse, Service, ServiceLogResponse, UpdateServiceBody, CreateSessionBody, CreateSessionResponse, CreateWorkspaceBody, DeleteSessionResponse, DiffResponse, EntriesResponse, ForkSessionBody, ForkSessionResponse, FileResponse, InterruptResponse, ListChangesResponse, ListDirsResponse, ListSessionsResponse, ListWorkspacesResponse, ResolvePendingBody, ResolvePendingResponse, SendMessageBody, SendMessageResponse, SettingsResponse, SkillsResponse, UpdateSessionBody, UpdateSessionResponse, UpdateSettingsBody, UpdateWorkspaceBody, UploadAttachmentResponse, UsageResponse, Workspace } from '@mindeck/shared'
 import type { CreateTodoBody, InboxResponse, ListTodosResponse, Todo, TodoDraftResponse, UpdateTodoBody, ListSchedulesResponse, ListWakeupsResponse, RunScheduleResponse, Schedule, ScheduleConfig, UpdateStatusResponse } from '@mindeck/shared'
 import type { RoomReviewBody, RoomReviewStatus, RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomTaskRecord, RoomSummary } from '@mindeck/shared'
@@ -72,6 +73,14 @@ export const api = {
   getUsage: () => request<UsageResponse>('/api/usage'),
   listSessions: () => request<ListSessionsResponse>('/api/sessions'),
   listEntries: (sessionId: string, q: string) => request<EntriesResponse>(`/api/sessions/${sessionId}/entries?q=${encodeURIComponent(q)}`),
+  skills: () => request<SkillsResponse>('/api/skills'),
+  skill: (name: string) => request<SkillDetail>('/api/skills/' + encodeURIComponent(name)),
+  saveSkill: (input: SkillInput, existing?: string) => request<SkillDetail>(existing ? '/api/skills/' + encodeURIComponent(existing) : '/api/skills', {
+    method: existing ? 'PUT' : 'POST', body: JSON.stringify(input),
+  }),
+  deleteSkill: (name: string) => request('/api/skills/' + encodeURIComponent(name), { method: 'DELETE' }),
+  localSkills: () => request<LocalSkillCandidate[]>('/api/skills/local-candidates'),
+  importSkills: (sourcePaths: string[]) => request<SkillImportResult[]>('/api/skills/import', { method: 'POST', body: JSON.stringify({ sourcePaths }) }),
   listSkills: (sessionId: string) => request<SkillsResponse>(`/api/sessions/${sessionId}/skills`),
   listProjectFiles: (target: FileTarget, path: string, q: string, hidden: boolean) => request<ProjectFilesResponse>(`${fileTargetUrl(target)}/files?${new URLSearchParams({ path, q, hidden: String(hidden) })}`),
   createProjectEntry: (target: FileTarget, body: CreateProjectEntryBody) => request<{ ok: true }>(`${fileTargetUrl(target)}/files`, { method: 'POST', body: JSON.stringify(body) }),

@@ -95,13 +95,11 @@ export function codexToolConfig(kind: StartOptions['roomKind'], mcp: StartOption
       for (const feature of ['apps', 'plugins', 'remote_plugin', 'hooks', 'multi_agent', 'browser_use', 'computer_use', 'code_mode', 'code_mode_host', 'skill_mcp_dependency_install']) config[`features.${feature}`] = false;
     } else Object.assign(config, noLocalTools(servers));
   }
-  if (kind !== 'scout') {
-    delete config['mcp_servers.mindeck.enabled'];
-    config['mcp_servers.mindeck'] = {
-      ...(tools && { enabled: true, enabled_tools: [...tools] }), url: mcp.url, http_headers: mcp.headers, tool_timeout_sec: mcp.timeoutSec,
-      tools: Object.fromEntries(mcp.autoApprove.filter((t) => !tools || tools.includes(t)).map((t) => [t, { approval_mode: 'approve' }])),
-    };
-  }
+  delete config['mcp_servers.mindeck.enabled'];
+  config['mcp_servers.mindeck'] = {
+    ...(tools && { enabled: true, enabled_tools: [...tools] }), url: mcp.url, http_headers: mcp.headers, tool_timeout_sec: mcp.timeoutSec,
+    tools: Object.fromEntries(mcp.autoApprove.filter((t) => !tools || tools.includes(t)).map((t) => [t, { approval_mode: 'approve' }])),
+  };
   return config;
 }
 

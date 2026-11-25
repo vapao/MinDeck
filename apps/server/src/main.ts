@@ -9,17 +9,16 @@ import { z } from 'zod';
 import websocket from '@fastify/websocket';
 import { registerAttachmentRoutes } from './attachment-routes';
 import fastifyStatic from '@fastify/static';
-import { getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, providerIds, roomProviders, secretNamePattern } from '@mindeck/shared';
+import { maxAttachmentsPerMessage, providerIds, roomProviders, secretNamePattern } from '@mindeck/shared';
 import type { RoomReviewBody, RoomMessageBody, RoomInterruptBody, UpdateRoomConfigBody, StewardMessageBody } from '@mindeck/shared';
 import type { StartReviewBody } from '@mindeck/shared';
-import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleConfig, UpdateSecretBody, SendMessageBody, ServerMessage, SkillsResponse, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
+import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleConfig, UpdateSecretBody, SendMessageBody, ServerMessage, SkillInput, SkillImportBody, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
 import { openStore } from './store/db';
 import { createAttachmentStore } from './store/attachments';
 import { createHub, HubError } from './hub';
 import { coordinateConfigSchema } from './review';
-import { listClaudeSkills, verifyDeepseekConnection } from './providers/claude';
-import { listGeminiSkills } from './providers/gemini/skills';
-import { listCodexSkills } from './providers/codex';
+import { verifyDeepseekConnection } from './providers/claude';
+import { createSkillLibrary } from './skills';
 import { listEntries } from './changes';
 import { createServices } from './services';
 import { mindeckMcpFor, registerMcpRoute } from './mcp';
@@ -43,7 +42,8 @@ mkdirSync(dirname(dbPath), { recursive: true });
 const store = openStore(dbPath);
 const attachments = createAttachmentStore(store, uploadsDir);
 const push = createPush(store);
-const hub = createHub(store, attachments, (sessionId) => mindeckMcpFor(`http://127.0.0.1:${port}/mcp`, sessionId), push);
+const skills = createSkillLibrary(resolve(dirname(dbPath), 'skills'));
+const hub = createHub(store, attachments, (sessionId) => mindeckMcpFor(`http://127.0.0.1:${port}/mcp`, sessionId), push, undefined, undefined, skills);
 const services = createServices(store, resolve(dirname(dbPath), 'logs/services'));
 const steward = createSteward(store, hub, services, resolve(dirname(dbPath), 'steward'));
 const rooms = createRooms(store, hub, attachments, resolve(dirname(dbPath), 'room'));
@@ -289,13 +289,23 @@ registerProjectRoutes(app, '/api/workspaces/:id', (id) => {
 
 app.get<{ Params: { id: string }; Querystring: { q?: string } }>('/api/sessions/:id/entries', (req) => listEntries(hub.getSession(req.params.id).cwd, req.query.q ?? ''));
 
-app.get<{ Params: { id: string } }>('/api/sessions/:id/skills', async (req): Promise<SkillsResponse> => {
-  const { provider, cwd, permissionMode, providerSessionId } = hub.getSession(req.params.id);
-  if (getProviderUnavailableReason(hub.settings(), provider)) return { skills: [] };
-  if (isAcpProvider(provider)) return { skills: await listGeminiSkills(cwd, permissionMode, providerSessionId) };
-  // Codex 内置（system）和插件带的 skill 不进补全列表；只是不显示，Agent 照样能用，手打 $name 也照样生效
-  const skills = provider === 'codex' ? (await listCodexSkills(cwd)).filter((s) => s.scope !== 'system' && !s.pluginId) : await listClaudeSkills(cwd);
-  return { skills: skills.map(({ name, description }) => ({ name, description })) };
+const skillBody = { type: 'object', required: ['name', 'description', 'content'], properties: {
+  name: { type: 'string' }, description: { type: 'string' }, trigger: { enum: ['manual', 'auto'] }, content: { type: 'string' },
+} };
+app.get('/api/skills', () => ({ skills: skills.list() }));
+app.get('/api/skills/local-candidates', () => skills.candidates());
+app.post<{ Body: SkillImportBody }>('/api/skills/import', { schema: { body: { type: 'object', required: ['sourcePaths'], properties: {
+  sourcePaths: { type: 'array', items: { type: 'string' }, minItems: 1 }, overwrite: { type: 'boolean' },
+} } } }, (req) => skills.importLocal(req.body));
+app.get<{ Params: { name: string } }>('/api/skills/:name', (req) => skills.get(req.params.name));
+app.post<{ Body: SkillInput }>('/api/skills', { schema: { body: skillBody } }, (req, reply) => reply.code(201).send(skills.save(req.body)));
+app.put<{ Params: { name: string }; Body: Omit<SkillInput, 'name'> & { name?: string } }>('/api/skills/:name', {
+  schema: { body: { ...skillBody, required: ['description', 'content'] } },
+}, (req) => skills.save({ ...req.body, name: req.body.name ?? req.params.name }, req.params.name));
+app.delete<{ Params: { name: string } }>('/api/skills/:name', (req) => { skills.remove(req.params.name); return { ok: true }; });
+app.get<{ Params: { id: string } }>('/api/sessions/:id/skills', (req) => {
+  hub.getSession(req.params.id);
+  return { skills: skills.list() };
 });
 
 app.patch<{ Params: { id: string }; Body: UpdateSessionBody }>(

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, File, FolderOpen, SquareTerminal, LoaderCircle, MessageSquarePlus, Paperclip, Square, Star, X } from 'lucide-react'
-import { maxAttachmentBytes, maxAttachmentsPerMessage, roomMention, isAcpProvider, roomSpeakers, type Attachment, type RoomConfig, type RoomProvider, type RoomState, type Settings } from '@mindeck/shared'
+import { ArrowUp, File, FolderOpen, SquareTerminal, LoaderCircle, MessageSquarePlus, Paperclip, Square, Sparkles, Star, X } from 'lucide-react'
+import { maxAttachmentBytes, maxAttachmentsPerMessage, roomMention, isAcpProvider, roomSpeakers, type Attachment, type RoomConfig, type RoomProvider, type RoomState, type SkillSummary, type Settings } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
 import { readDraft, saveDraft, saveDraftAttachments } from '../session/drafts'
@@ -17,8 +17,8 @@ function savedFiles(filesKey: string): DraftFile[] {
   return files.map((a) => ({ key: a.id, name: a.name, mimeType: a.mimeType, attachment: a }))
 }
 
-export function RoomComposer({ roomId, workspace, desktop, hasConversation, roomName, draftKey, config, available, members, deepseek, configuring, onToggle, connected, running, onStop, stopping, onNewTopic, resetting, onSent }: {
-  workspace?: string; desktop: boolean; hasConversation: boolean
+export function RoomComposer({ roomId, workspace, desktop, hasConversation, roomName, draftKey, config, available, skills, members, deepseek, configuring, onToggle, connected, running, onStop, stopping, onNewTopic, resetting, onSent }: {
+  skills: SkillSummary[]; workspace?: string; desktop: boolean; hasConversation: boolean
   roomId: string; roomName: string; draftKey: string; config: RoomConfig; available: RoomProvider[]; members: RoomState['members']; deepseek?: Settings['deepseek']; configuring: boolean; onToggle: (p: RoomProvider) => void
   connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onNewTopic: () => void; resetting: boolean; onSent: () => void
 }) {
@@ -32,9 +32,14 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
   const input = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
-  const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null)
+  const [mention, setMention] = useState<{ kind: '$' | '@'; start: number; end: number; query: string } | null>(null)
   const [index, setIndex] = useState(0)
-  const options = mention && available.length ? [...available, 'all' as const].filter((p) => p.startsWith(mention.query.toLowerCase())) : []
+  const options = mention?.kind === '$'
+    ? skills.filter((s) => s.name.includes(mention.query.toLowerCase())).map((s) => ({ name: s.name, description: s.description, trigger: s.trigger }))
+    : mention && available.length ? [...available, 'all'].filter((p) => p.startsWith(mention.query.toLowerCase())).map((name) => ({ name, description: '', trigger: '' })) : []
+  const selectedIndex = Math.min(index, Math.max(0, options.length - 1))
+  const list = useRef<HTMLDivElement>(null)
+  useEffect(() => { list.current?.children[selectedIndex]?.scrollIntoView({ block: 'nearest' }) }, [selectedIndex])
   const enabled = config.enabled
   const usage = useQuery({ queryKey: ['usage'], queryFn: api.getUsage, refetchInterval: 5000 })
   useEffect(() => { saveDraft(draftKey, text) }, [draftKey, text])
@@ -98,14 +103,24 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
   }
   function syncMention(el: HTMLTextAreaElement) {
     const end = el.selectionStart
-    const match = el.value.slice(0, end).match(/(?:^|\s)@([a-z-]*)$/i)
-    setMention(match ? { start: end - match[1].length - 1, end, query: match[1] } : null)
+    const before = el.value.slice(0, end)
+    const skill = before.match(/^\$([a-z0-9_-]*)$/i)
+    const member = before.match(/(?:^|\s)@([a-z-]*)$/i)
+    if (skill) setMention({ kind: '$', start: 0, end: el.value.match(/^\$[a-z0-9_-]*/i)![0].length, query: skill[1] })
+    else setMention(member ? { kind: '@', start: end - member[1].length - 1, end, query: member[1] } : null)
     setIndex(0)
   }
-  function pick(p: RoomProvider | 'all') {
+  function openSkills() {
+    const rest = text.replace(/^\$\S*\s*/, '')
+    setText(rest ? '$ ' + rest : '$')
+    setMention({ kind: '$', start: 0, end: 1, query: '' })
+    setIndex(0)
+    requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(1, 1) })
+  }
+  function pick(name: string) {
     if (!mention) return
-    const insert = '@' + p + ' '
-    setText(text.slice(0, mention.start) + insert + text.slice(mention.end))
+    const insert = mention.kind + name + ' '
+    setText(text.slice(0, mention.start) + insert + text.slice(mention.end).trimStart())
     const caret = mention.start + insert.length
     setMention(null)
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(caret, caret) })
@@ -115,7 +130,7 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
     if (options.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       e.preventDefault(); setIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length)
     } else if (options.length && !e.shiftKey && (e.key === 'Tab' || e.key === 'Enter')) {
-      e.preventDefault(); pick(options[index] ?? options[0])
+      e.preventDefault(); pick(options[selectedIndex].name)
     } else if (e.key === 'Escape') setMention(null)
     else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() }
   }
@@ -143,19 +158,26 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
       </button><button className={composer.chipRemove} aria-label={`Remove ${f.name}`} disabled={sending} onClick={() => setFiles((current) => current.filter((x) => x.key !== f.key))}><X size={14} /></button>
     </div>)}</div>}
     <div className={composer.boxWrap}>
-      {options.length > 0 && <div className={composer.mentions} role="listbox" id="room-mentions">{options.map((p, i) =>
-        <button key={p} role="option" id={`mention-${p}`} aria-selected={i === index} className={composer.mention} data-active={i === index || undefined} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(p)}>@{p}</button>)}</div>}
+      {mention && (options.length > 0 || mention.kind === '$') && <div ref={list} className={composer.mentions} role="listbox" id="room-mentions" aria-label={mention.kind === '$' ? 'Skills' : 'Room members'}>
+        {options.length === 0 && <div className={composer.mentionEmpty}>No matching skills</div>}
+        {options.map((option, i) => <button key={option.name} role="option" id={`room-choice-${i}`} aria-selected={i === selectedIndex}
+          className={composer.mention} data-active={i === selectedIndex || undefined} onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setIndex(i)} onClick={() => pick(option.name)}>
+          <code className={composer.mentionName}>{mention.kind}{option.name}</code>
+          {option.description && <span className={composer.mentionDesc} title={option.description}>{option.description}</span>}
+          {option.trigger && <small className={composer.trigger}>{option.trigger === 'auto' ? 'Auto' : 'Manual'}</small>}
+        </button>)}</div>}
       <div className={composer.box} data-dragging={dragging || undefined}
         onDragOver={(e) => { e.preventDefault(); setDragging(e.dataTransfer.types.includes('Files')) }}
         onDragLeave={() => setDragging(false)} onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files) }}>
         <textarea ref={input} className={composer.input} rows={1} value={text} readOnly={sending} placeholder="Message Room or @mention…" aria-label={`Message ${roomName} Room`}
-          aria-controls={options.length ? 'room-mentions' : undefined} aria-activedescendant={options.length ? 'mention-' + options[index] : undefined}
+          aria-controls={options.length ? 'room-mentions' : undefined} aria-activedescendant={options.length ? 'room-choice-' + selectedIndex : undefined}
           onChange={(e) => { setText(e.target.value); syncMention(e.target) }} onKeyDown={keyDown} onBlur={() => setMention(null)}
           onClick={(e) => syncMention(e.currentTarget)} onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) syncMention(e.currentTarget) }}
           onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files) } }} />
         <div className={`${composer.bar} ${styles.composeBar}`}>
           <input ref={picker} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
           <button className={composer.attach} title="Attach files" aria-label="Attach files" disabled={sending || files.length >= maxAttachmentsPerMessage} onClick={() => picker.current?.click()}><Paperclip size={15} /></button>
+          <button type="button" className={composer.attach} title="Use a skill" aria-label="Use a skill" disabled={sending} onClick={openSkills}><Sparkles size={15} /></button>
           <RoomWorkflows roomId={roomId} project={!!workspace} available={available} config={config} hasConversation={hasConversation}
             disabled={!connected || !config.lead || sending || configuring || resetting}
             onClarify={() => { setClarifying(true); input.current?.focus() }} onStarted={() => { setClarifying(false); onSent() }} />

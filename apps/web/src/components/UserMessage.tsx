@@ -55,7 +55,8 @@ export function UserMessage({ text, attachments, source, workflow, at, skill, ro
         )}
         {body && (
           <div className={styles.text}>
-            {room ? body.split(roomMention).map((part, i) =>
+            {room && skill && <span className={styles.skill}>${skill}</span>}
+            {room ? (skill ? body.slice(skill.length + 1) : body).split(roomMention).map((part, i) =>
               i % 2 ? <span key={i} className={styles.skill}>{part}</span> : part) : splitRefs(body, skill).map((s, i) => {
               if (s.kind === 'text') return s.text
               if (s.kind === 'session') return (

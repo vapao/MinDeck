@@ -2,19 +2,19 @@ import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseDocument } from 'yaml';
-import type { PermissionMode, SkillsResponse } from '@mindeck/shared';
+import type { PermissionMode } from '@mindeck/shared';
 
 // ACP 将控制命令和 skill 都叫作 command；有同名 SKILL.md 也不能把 $compact 等转成控制命令。
 const controls = new Set(['goal', 'compact', 'schedule', 'browser', 'plan', 'grill-me', 'learn']);
-type Skills = SkillsResponse['skills'];
-export const geminiCommands = new Map<string, Skills>();
+export type NativeSkills = { name: string; description: string }[];
+export const geminiCommands = new Map<string, NativeSkills>();
 
-async function readSkills(dir: string): Promise<Skills> {
+async function readSkills(dir: string): Promise<NativeSkills> {
   const entries = await readdir(dir, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
     if (e.code === 'ENOENT') return [];
     throw e;
   });
-  const skills: Skills = [];
+  const skills: NativeSkills = [];
   for (const entry of entries) {
     if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
     const file = await readFile(join(dir, entry.name, 'SKILL.md'), 'utf8').catch((e: NodeJS.ErrnoException) => {
@@ -34,7 +34,7 @@ async function readSkills(dir: string): Promise<Skills> {
   return skills;
 }
 
-export async function listGeminiSkills(cwd: string, permissionMode: PermissionMode, nativeId?: string | null): Promise<Skills> {
+export async function listGeminiSkills(cwd: string, permissionMode: PermissionMode, nativeId?: string | null): Promise<NativeSkills> {
   const root = join(homedir(), '.gemini');
   const profile = join(root, 'mindeck-' + permissionMode);
   const published = nativeId ? geminiCommands.get(nativeId) : undefined;

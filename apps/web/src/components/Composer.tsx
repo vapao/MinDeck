@@ -177,7 +177,6 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
     enabled: mention?.kind === '@',
     placeholderData: (prev) => prev,
   })
-  // Claude 列 skill 要起进程（约 2 秒），服务端按 cwd 缓存；打开会话就预取，敲 $ 时列表已就绪。按会话 + Provider 缓存，空会话换 Provider 后重新拉
   const token = skillToken(text)
   const skills = useQuery({ queryKey: ['skills', draftKey, provider], queryFn: listSkills, staleTime: 60_000 })
   const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.listSessions, enabled: mention?.kind === '#' })
@@ -443,6 +442,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
                   <Sparkles size={14} />
                   <code className={styles.mentionName}>{skill.name}</code>
                   <span className={styles.mentionDesc}>{skill.description}</span>
+                  <small className={styles.trigger}>{skill.trigger === 'auto' ? 'Auto' : 'Manual'}</small>
                 </button>
               ))
             )}
