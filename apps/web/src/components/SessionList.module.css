@@ -32,8 +32,10 @@
   color: var(--text-2);
   cursor: pointer;
 }
-.groupHead:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .groupHead:hover {
+    color: var(--text);
+  }
 }
 .groupName {
   flex: 1;
@@ -60,14 +62,20 @@
   cursor: pointer;
 }
 .groupAdd { opacity: 0; }
-.groupHeadRow:hover .groupAdd,
 .groupAdd:focus-visible {
   opacity: 1;
 }
+@media (hover: hover) {
+  .groupHeadRow:hover .groupAdd {
+    opacity: 1;
+  }
+}
 .groupRoom:has(.draft) { display: flex; width: auto; align-items: center; gap: 4px; }
-.groupRoom:hover, .groupAdd:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .groupRoom:hover, .groupAdd:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 @media (hover: none) {
   .groupRoom { width: 44px; height: 44px; }
@@ -94,8 +102,10 @@
   font-weight: 500;
   cursor: pointer;
 }
-.tab:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .tab:hover {
+    color: var(--text);
+  }
 }
 .tab[aria-selected='true'] {
   background: var(--surface);
@@ -126,12 +136,20 @@
   display: none;
   gap: 2px;
 }
-.row:hover .actions {
-  display: flex;
+@media (hover: hover) {
+  .row:hover .actions {
+    display: flex;
+  }
+}
+@media (hover: none) {
+  .actions { display: flex; }
+  .row:has(.actions > button) .time { visibility: hidden; }
 }
 /* 操作按钮正好压在时间上，hover 时把时间让出来 */
-.row:hover .time {
-  visibility: hidden;
+@media (hover: hover) {
+  .row:hover .time {
+    visibility: hidden;
+  }
 }
 .action {
   display: grid;
@@ -144,13 +162,15 @@
   color: var(--text-3);
   cursor: pointer;
 }
-.action:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.action[data-danger]:hover {
-  background: var(--danger-bg);
-  color: var(--danger);
+@media (hover: hover) {
+  .action:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .action[data-danger]:hover {
+    background: var(--danger-bg);
+    color: var(--danger);
+  }
 }
 .item {
   display: flex;
@@ -165,8 +185,10 @@
   text-align: left;
   cursor: pointer;
 }
-.item:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .item:hover {
+    background: var(--hover);
+  }
 }
 .item[data-active] {
   background: var(--selected);

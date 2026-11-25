@@ -46,9 +46,11 @@
   font-weight: 500;
   cursor: pointer;
 }
-.bell:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .bell:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 .nav {
   flex: none;
@@ -71,9 +73,11 @@
   font-weight: 500;
   cursor: pointer;
 }
-.navButton:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .navButton:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 .main {
   flex: 1;
@@ -109,9 +113,11 @@
   font-weight: 500;
   cursor: pointer;
 }
-.primaryItem:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .primaryItem:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 .primaryItem[data-on] {
   background: var(--selected);

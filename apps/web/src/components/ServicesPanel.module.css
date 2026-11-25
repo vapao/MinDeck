@@ -14,8 +14,10 @@
   border-radius: var(--radius-control);
   cursor: pointer;
 }
-.row:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .row:hover {
+    background: var(--hover);
+  }
 }
 .row[data-selected] {
   background: var(--selected);
@@ -69,9 +71,11 @@
   font-size: 12px;
   cursor: pointer;
 }
-.add:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .add:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 .form {
   display: flex;
@@ -126,8 +130,10 @@
   background: var(--accent);
   color: var(--on-accent);
 }
-.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+@media (hover: hover) {
+  .primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
 }
 .primary:disabled {
   opacity: 0.42;
@@ -138,9 +144,11 @@
   background: var(--surface);
   color: var(--text-2);
 }
-.secondary:hover {
-  border-color: var(--border-3);
-  color: var(--text-strong);
+@media (hover: hover) {
+  .secondary:hover {
+    border-color: var(--border-3);
+    color: var(--text-strong);
+  }
 }
 .error {
   font-size: 12px;

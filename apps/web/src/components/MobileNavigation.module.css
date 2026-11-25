@@ -17,7 +17,9 @@
   font: 600 16px var(--font-sans);
 }
 .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.trigger:hover, .close:hover { background: var(--hover); }
+@media (hover: hover) {
+  .trigger:hover, .close:hover { background: var(--hover); }
+}
 .icon { display: flex; position: relative; color: var(--text); }
 .dot {
   position: absolute;

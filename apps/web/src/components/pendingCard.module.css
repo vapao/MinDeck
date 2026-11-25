@@ -114,8 +114,10 @@
   color: var(--on-accent);
   font-weight: 600;
 }
-.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+@media (hover: hover) {
+  .primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
 }
 .secondary {
   border: 1px solid var(--accent-border);
@@ -124,18 +126,22 @@
   font-family: var(--font-mono);
   font-weight: 400;
 }
-.secondary:hover:not(:disabled) {
-  background: var(--accent-bg-2);
+@media (hover: hover) {
+  .secondary:hover:not(:disabled) {
+    background: var(--accent-bg-2);
+  }
 }
 .ghost {
   border: 1px solid var(--border-2);
   background: none;
   color: var(--text-2);
 }
-.ghost:hover:not(:disabled) {
-  border-color: var(--border-3);
-  background: var(--hover);
-  color: var(--text-strong);
+@media (hover: hover) {
+  .ghost:hover:not(:disabled) {
+    border-color: var(--border-3);
+    background: var(--hover);
+    color: var(--text-strong);
+  }
 }
 .primary:disabled,
 .secondary:disabled,
@@ -160,8 +166,10 @@
     border-color 120ms ease,
     background 120ms ease;
 }
-.option:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .option:hover {
+    background: var(--hover);
+  }
 }
 .option:has(input:checked) {
   border-color: var(--accent-border);

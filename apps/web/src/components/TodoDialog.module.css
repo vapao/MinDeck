@@ -29,9 +29,11 @@
   font-size: 12px;
   cursor: pointer;
 }
-.chip:hover {
-  border-color: var(--border-3);
-  color: var(--text-strong);
+@media (hover: hover) {
+  .chip:hover {
+    border-color: var(--border-3);
+    color: var(--text-strong);
+  }
 }
 .chip[data-on] {
   border-color: var(--accent-border);

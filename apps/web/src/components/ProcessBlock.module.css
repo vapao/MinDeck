@@ -18,9 +18,11 @@
   color: var(--text-3);
   cursor: pointer;
 }
-.toggle:hover {
-  background: var(--hover);
-  color: var(--text-2);
+@media (hover: hover) {
+  .toggle:hover {
+    background: var(--hover);
+    color: var(--text-2);
+  }
 }
 .title {
   flex: none;

@@ -75,9 +75,11 @@
   color: var(--text-3);
   cursor: pointer;
 }
-.open:hover::after,
-.close:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .open:hover::after,
+  .close:hover {
+    background: var(--hover);
+  }
 }
 @media (max-width: 1023px) {
   .close {

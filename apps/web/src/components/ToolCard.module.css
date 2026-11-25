@@ -19,8 +19,10 @@
   text-align: left;
   cursor: pointer;
 }
-.head:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .head:hover {
+    background: var(--hover);
+  }
 }
 .title {
   flex: none;

@@ -16,7 +16,7 @@ import { Loading } from '../components/Loading'
 import { ChangesPanel } from '../components/ChangesPanel'
 import { useSidebarToggle } from '../components/ProjectSidebar'
 import { RoomMemoryDialog } from '../components/RoomMemoryDialog'
-import panelStyles from '../components/ChangesPanel.module.css'
+import icons from '../styles/IconButton.module.css'
 import { RoomTaskCard } from '../components/RoomTaskCard'
 import { LiveElapsed } from '../components/TurnRow'
 import { roomDraftKey } from '../session/drafts'
@@ -168,14 +168,16 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
     <header className={styles.topbar}>
       {desktop && <MessagesSquare size={18} />}<h1><NavigationTitle>{roomName ?? 'Room'}</NavigationTitle></h1>
       <span className={styles.activity}>{status || (room ? 'Idle' : '')}</span>
-      {room && <div className={styles.lead}>Lead
-        <Select variant="ghost" ariaLabel="Room lead" value={room.config.lead ?? ''} placeholder="No available lead"
-          options={available.map((p) => ({ value: p, label: providerName[p] }))}
-          disabled={!available.length || !connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
-      </div>}
-      <AutoReadAloudButton />
-      {room && <button type="button" className={panelStyles.iconButton} aria-label="Room memory" title="Room memory" onClick={() => setMemoryOpen(true)}><BookOpen size={16} /></button>}
-      {desktop && room?.workspace && <button type="button" className={panelStyles.iconButton} data-active={showPanel || undefined} aria-label="Room panel" aria-expanded={showPanel} onClick={togglePanel} title="Show / hide Room panel"><PanelRight size={16} /></button>}
+      <div className={icons.topbarActions}>
+        {room && <div className={styles.lead}>Lead
+          <Select variant="ghost" ariaLabel="Room lead" value={room.config.lead ?? ''} placeholder="No available lead"
+            options={available.map((p) => ({ value: p, label: providerName[p] }))}
+            disabled={!available.length || !connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
+        </div>}
+        <AutoReadAloudButton />
+        {room && <button type="button" className={icons.button} aria-label="Room memory" title="Room memory" onClick={() => setMemoryOpen(true)}><BookOpen size={16} /></button>}
+        {desktop && room?.workspace && <button type="button" className={icons.button} data-active={showPanel || undefined} aria-label="Room panel" aria-expanded={showPanel} onClick={togglePanel} title="Show / hide Room panel"><PanelRight size={16} /></button>}
+      </div>
     </header>
     {memoryOpen && <RoomMemoryDialog roomId={roomId} onClose={() => setMemoryOpen(false)} />}
     <div className={styles.body}><div className={styles.chat}>

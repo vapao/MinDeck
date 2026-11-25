@@ -53,8 +53,10 @@
   color: var(--text-2);
   cursor: pointer;
 }
-.back:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .back:hover {
+    background: var(--hover);
+  }
 }
 .title {
   margin: 0;
@@ -85,17 +87,21 @@
   font-size: 12px;
   cursor: pointer;
 }
-.rowButton:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .rowButton:where(:hover:enabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 .rowButton:disabled {
   opacity: 0.5;
   cursor: default;
 }
-.rowButton[data-danger]:hover:not(:disabled) {
-  background: var(--danger-bg);
-  color: var(--danger);
+@media (hover: hover) {
+  .rowButton[data-danger]:hover:not(:disabled) {
+    background: var(--danger-bg);
+    color: var(--danger);
+  }
 }
 .dirButton {
   display: flex;
@@ -116,8 +122,10 @@
 .dirButton:first-child {
   border-top: 0;
 }
-.dirButton:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .dirButton:hover {
+    background: var(--hover);
+  }
 }
 .crumb {
   padding: 8px 12px;
@@ -156,8 +164,10 @@
   font-size: 13px;
   transition: border-color 120ms ease;
 }
-.input:hover {
-  border-color: var(--border-3);
+@media (hover: hover) {
+  .input:hover {
+    border-color: var(--border-3);
+  }
 }
 .input:focus {
   outline: none;
@@ -181,8 +191,10 @@
   color: var(--on-accent);
   font-weight: 600;
 }
-.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+@media (hover: hover) {
+  .primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
 }
 .primary:disabled {
   opacity: 0.42;
@@ -193,10 +205,12 @@
   background: var(--surface);
   color: var(--text-2);
 }
-.secondary:hover {
-  border-color: var(--border-3);
-  background: var(--surface-2);
-  color: var(--text-strong);
+@media (hover: hover) {
+  .secondary:hover {
+    border-color: var(--border-3);
+    background: var(--surface-2);
+    color: var(--text-strong);
+  }
 }
 @media (max-width: 1023px) {
   .primary,

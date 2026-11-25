@@ -38,9 +38,11 @@
   cursor: pointer;
   white-space: nowrap;
 }
-.chip:hover {
-  border-color: var(--border-3);
-  color: var(--text-strong);
+@media (hover: hover) {
+  .chip:hover {
+    border-color: var(--border-3);
+    color: var(--text-strong);
+  }
 }
 .chip[data-on] {
   border-color: var(--accent-border);
@@ -98,8 +100,10 @@
   text-align: left;
   cursor: pointer;
 }
-.row:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .row:hover {
+    background: var(--hover);
+  }
 }
 .row[data-active] {
   background: var(--selected);
@@ -249,9 +253,11 @@
   font-size: 12px;
   cursor: pointer;
 }
-.openSession:hover {
-  background: var(--hover);
-  color: var(--text-strong);
+@media (hover: hover) {
+  .openSession:hover {
+    background: var(--hover);
+    color: var(--text-strong);
+  }
 }
 .heading {
   margin: 0;
@@ -285,18 +291,22 @@
   color: var(--on-accent);
   font-weight: 600;
 }
-.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+@media (hover: hover) {
+  .primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
 }
 .ghost {
   border: 1px solid var(--border-2);
   background: none;
   color: var(--text-2);
 }
-.ghost:hover:not(:disabled) {
-  border-color: var(--border-3);
-  background: var(--hover);
-  color: var(--text-strong);
+@media (hover: hover) {
+  .ghost:hover:not(:disabled) {
+    border-color: var(--border-3);
+    background: var(--hover);
+    color: var(--text-strong);
+  }
 }
 .primary:disabled,
 .ghost:disabled {

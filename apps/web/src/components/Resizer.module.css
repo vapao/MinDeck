@@ -13,7 +13,11 @@
 .handle[data-side='right'] {
   left: -3px;
 }
-.handle:hover,
 .handle:active {
   background: var(--border-3);
+}
+@media (hover: hover) {
+  .handle:hover {
+    background: var(--border-3);
+  }
 }

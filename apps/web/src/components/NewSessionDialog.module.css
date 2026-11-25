@@ -31,8 +31,10 @@
   text-underline-offset: 2px;
   cursor: pointer;
 }
-.link:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .link:hover {
+    color: var(--text);
+  }
 }
 .pair {
   display: grid;

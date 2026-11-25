@@ -1,4 +1,4 @@
-import { createContext, use, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, use, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Headphones, LoaderCircle, Pause, Play, Volume2, X } from 'lucide-react'
 import { defaultTts, type Settings, type TtsReference } from '@mindeck/shared'
@@ -6,7 +6,7 @@ import { api } from '../api'
 import { navigate } from '../router'
 import { createReadAloudPlayer } from '../session/readAloudPlayer'
 import { dialog } from './Dialog'
-import headerStyles from '../pages/SessionPage.module.css'
+import icons from '../styles/IconButton.module.css'
 import styles from './ReadAloud.module.css'
 
 const ReadAloudContext = createContext<ReturnType<typeof createReadAloudPlayer> | null>(null)
@@ -30,7 +30,7 @@ export function AutoReadAloudButton() {
   const player = useReadAloud()
   const enabled = useSyncExternalStore(player.subscribe, () => player.autoRead)
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
-  return <button type="button" className={headerStyles.iconButton + ' ' + styles.autoRead} aria-pressed={enabled} aria-label="Auto read aloud" title="Auto read aloud"
+  return <button type="button" className={icons.button} aria-pressed={enabled} aria-label="Auto read aloud" title="Auto read aloud"
     disabled={!enabled && settings.isPending} onClick={() => {
       if (enabled || settings.data?.tts.apiKeyConfigured) player.toggleAuto()
       else if (settings.error) void dialog.alert({ title: 'Read aloud failed', message: settings.error.message })
@@ -61,14 +61,14 @@ export function ReadAloudBar() {
   const playing = !audio.paused
   const Icon = track.loading ? LoaderCircle : playing ? Pause : Play
   return <section className={styles.bar} aria-label="Read aloud player" aria-busy={track.loading}>
-    <button className={styles.play} type="button" disabled={track.loading} aria-label={playing ? 'Pause' : 'Play'}
+    <button type="button" disabled={track.loading} aria-label={playing ? 'Pause' : 'Play'}
       onClick={player.togglePlayback}><Icon size={16} className={track.loading ? styles.loading : undefined} /></button>
-    <div className={styles.track}>
-      <div className={styles.caption}><span>{track.title}</span><small>{track.loading ? (track.summarizing ? 'Summarizing…' : 'Generating audio…') : time(audio.currentTime) + ' / ' + time(duration)}</small></div>
-      <input type="range" aria-label="Playback position" min={0} max={duration} step="any" value={Math.min(audio.currentTime, duration)}
-        disabled={!duration} onChange={e => player.seek(Number(e.target.value))} />
-    </div>
-    <button type="button" aria-label={'Playback speed ' + rate + 'x'} onClick={player.cycleRate}>{rate}x</button>
+    <span className={styles.title}>{track.title}</span>
+    <input className={styles.progress} type="range" aria-label="Playback position" min={0} max={duration} step="any" value={Math.min(audio.currentTime, duration)}
+      style={{ '--played': (duration ? audio.currentTime / duration * 100 : 0) + '%' } as CSSProperties}
+      disabled={!duration} onChange={e => player.seek(Number(e.target.value))} />
+    <small className={styles.time}>{track.loading ? (track.summarizing ? 'Summarizing…' : 'Generating audio…') : time(audio.currentTime) + ' / ' + time(duration)}</small>
+    <button className={styles.speed} type="button" aria-label={'Playback speed ' + rate + 'x'} onClick={player.cycleRate}>{rate}x</button>
     <button type="button" aria-label="Close player" onClick={player.close}><X size={15} /></button>
   </section>
 }

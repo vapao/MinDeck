@@ -66,9 +66,11 @@
     color 120ms ease;
 }
 
-.tab:hover {
-  border-color: var(--border-3);
-  color: var(--text-strong);
+@media (hover: hover) {
+  .tab:hover {
+    border-color: var(--border-3);
+    color: var(--text-strong);
+  }
 }
 
 .tab[aria-selected='true'] {
@@ -168,8 +170,10 @@
   cursor: pointer;
 }
 
-.clearKey:hover:not(:disabled) {
-  color: var(--danger);
+@media (hover: hover) {
+  .clearKey:hover:not(:disabled) {
+    color: var(--danger);
+  }
 }
 
 .clearKey:disabled {

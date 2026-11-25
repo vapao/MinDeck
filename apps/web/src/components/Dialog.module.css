@@ -43,9 +43,11 @@
   color: var(--text-4);
   cursor: pointer;
 }
-.close:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .close:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 .message {
   padding: 16px 16px 4px;
@@ -100,8 +102,10 @@
   color: var(--on-accent);
   font-weight: 600;
 }
-.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+@media (hover: hover) {
+  .primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
 }
 .primary:disabled,
 .secondary:disabled {
@@ -113,18 +117,22 @@
   background: var(--danger-bg);
   color: var(--danger);
 }
-.primary[data-danger]:hover:not(:disabled) {
-  background: rgba(217, 141, 132, 0.2);
+@media (hover: hover) {
+  .primary[data-danger]:hover:not(:disabled) {
+    background: rgba(217, 141, 132, 0.2);
+  }
 }
 .secondary {
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-2);
 }
-.secondary:hover:not(:disabled) {
-  border-color: var(--border-3);
-  background: var(--surface-2);
-  color: var(--text-strong);
+@media (hover: hover) {
+  .secondary:hover:not(:disabled) {
+    border-color: var(--border-3);
+    background: var(--surface-2);
+    color: var(--text-strong);
+  }
 }
 @media (max-width: 1023px) {
   .actions {

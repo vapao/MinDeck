@@ -30,8 +30,10 @@
   font: inherit;
   cursor: pointer;
 }
-.retry:hover {
-  background: var(--accent-bg-2);
+@media (hover: hover) {
+  .retry:hover {
+    background: var(--accent-bg-2);
+  }
 }
 @media (max-width: 1023px) {
   .banner[data-offline] {

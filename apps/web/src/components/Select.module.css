@@ -20,9 +20,11 @@
     background 120ms ease,
     box-shadow 120ms ease;
 }
-.trigger:hover:not(:disabled) {
-  border-color: var(--border-3);
-  background: var(--surface-2);
+@media (hover: hover) {
+  .trigger:hover:not(:disabled) {
+    border-color: var(--border-3);
+    background: var(--surface-2);
+  }
 }
 .trigger:focus-visible,
 .trigger[data-open] {
@@ -41,7 +43,13 @@
   border: 0;
   background: transparent;
 }
-.root[data-variant='ghost'] .trigger:is(:hover:not(:disabled), :focus-visible, [data-open]) {
+@media (hover: hover) {
+  .root[data-variant='ghost'] .trigger:hover:enabled {
+    background: var(--hover);
+    box-shadow: none;
+  }
+}
+.root[data-variant='ghost'] .trigger:is(:focus-visible, [data-open]) {
   background: var(--hover);
   box-shadow: none;
 }

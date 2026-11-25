@@ -29,6 +29,7 @@ import { QuestionCard } from '../components/QuestionCard'
 import { openProjectFinder, openProjectTerminal } from '../components/FilePreview'
 import { Composer, type WorkflowControls } from '../components/Composer'
 import { dialog } from '../components/Dialog'
+import icons from '../styles/IconButton.module.css'
 import styles from './SessionPage.module.css'
 
 export function SessionPage({ sessionId, requests }: { sessionId: string; requests?: PendingRequest[] }) {
@@ -370,23 +371,25 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
           <ChevronLeft size={20} />
         </button>
         <span className={styles.title} title={session?.cwd}>{title}</span>
-        <AutoReadAloudButton />
-        {parent && (
-          <button type="button" className={styles.iconButton} onClick={() => navigate(`/s/${parent.id}`)} aria-label="Open parent session" title={`Started by ${parent.title ?? 'New session'}`}>
-            <CornerLeftUp size={16} />
+        <div className={icons.topbarActions}>
+          <AutoReadAloudButton />
+          {parent && (
+            <button type="button" className={icons.button} onClick={() => navigate(`/s/${parent.id}`)} aria-label="Open parent session" title={`Started by ${parent.title ?? 'New session'}`}>
+              <CornerLeftUp size={16} />
+            </button>
+          )}
+          {desktop && (
+            <button type="button" className={icons.button} data-active={showChanges || undefined} aria-expanded={showChanges} onClick={toggleChanges} aria-label="Project panel" title="Show / hide changes and files">
+              <GitBranch size={16} />
+            </button>
+          )}
+          <button type="button" className={icons.button} onClick={onToggleSpawnGrant} disabled={!info || spawnGrant.isPending} aria-label="Auto-approve new sessions" aria-pressed={!!info?.spawnGranted} title={info?.spawnGranted ? 'New sessions started by this agent are auto-approved. Click to require approval again' : 'Auto-approve new sessions started by this agent'}>
+            <Network size={16} />
           </button>
-        )}
-        {desktop && (
-          <button type="button" className={styles.iconButton} data-active={showChanges || undefined} onClick={toggleChanges} aria-label="Project panel" title="Show / hide changes and files">
-            <GitBranch size={16} />
+          <button type="button" className={icons.button} data-danger onClick={onDelete} disabled={!session || remove.isPending} aria-label="Delete session" title="Delete the session and all its history">
+            <Trash2 size={16} />
           </button>
-        )}
-        <button type="button" className={styles.iconButton} data-active={info?.spawnGranted || undefined} onClick={onToggleSpawnGrant} disabled={!info || spawnGrant.isPending} aria-label="Auto-approve new sessions" aria-pressed={!!info?.spawnGranted} title={info?.spawnGranted ? 'New sessions started by this agent are auto-approved. Click to require approval again' : 'Auto-approve new sessions started by this agent'}>
-          <Network size={16} />
-        </button>
-        <button type="button" className={styles.iconButton} data-danger onClick={onDelete} disabled={!session || remove.isPending} aria-label="Delete session" title="Delete the session and all its history">
-          <Trash2 size={16} />
-        </button>
+        </div>
       </header>
 
       <ConnectionBanner connection={connection} replay={replay} />

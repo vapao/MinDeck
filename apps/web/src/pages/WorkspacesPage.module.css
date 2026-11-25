@@ -30,8 +30,10 @@
   border-bottom: 1px solid var(--border);
   color: var(--text-3);
 }
-.item:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .item:hover {
+    background: var(--hover);
+  }
 }
 .main {
   flex: 1;

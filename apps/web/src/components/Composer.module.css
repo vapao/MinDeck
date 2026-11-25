@@ -42,9 +42,11 @@ button.provider {
   background: none;
   cursor: pointer;
 }
-button.provider:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  button.provider:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 .meta:empty {
   display: none;
@@ -152,9 +154,11 @@ button.provider:hover {
   color: var(--text-3);
   cursor: pointer;
 }
-.chipRemove:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .chipRemove:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 .attach,
 .fresh {
@@ -169,10 +173,12 @@ button.provider:hover {
   color: var(--text-3);
   cursor: pointer;
 }
-.attach:hover:enabled,
-.fresh:hover:enabled {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .attach:hover:enabled,
+  .fresh:where(:hover:enabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 .attach:disabled,
 .fresh:disabled {
@@ -268,8 +274,10 @@ button.provider:hover {
   background: var(--accent);
   color: var(--on-accent);
 }
-.send:hover:not(:disabled) {
-  background: var(--accent-hover);
+@media (hover: hover) {
+  .send:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
 }
 .send:disabled {
   background: rgba(255, 255, 255, 0.06);
@@ -295,8 +303,10 @@ button.provider:hover {
   background: var(--danger-bg);
   color: var(--danger);
 }
-.stop:hover:not(:disabled) {
-  background: rgba(217, 141, 132, 0.2);
+@media (hover: hover) {
+  .stop:hover:not(:disabled) {
+    background: rgba(217, 141, 132, 0.2);
+  }
 }
 .stop:disabled {
   opacity: 0.42;
@@ -505,9 +515,11 @@ button.provider:hover {
   box-shadow: var(--shadow-menu);
   z-index: 5;
 }
-.commandMenu .mention:hover:enabled {
-  background: var(--selected);
-  color: var(--text);
+@media (hover: hover) {
+  .commandMenu .mention:hover:enabled {
+    background: var(--selected);
+    color: var(--text);
+  }
 }
 .commandMenu .mention:disabled {
   opacity: 0.42;

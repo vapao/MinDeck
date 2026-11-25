@@ -73,7 +73,9 @@
 .count { font: 11px var(--font-mono); color: var(--text-2); }
 .options { display: flex; flex-wrap: wrap; gap: 6px; }
 .options button { min-height: 28px; padding: 2px 8px; border: 1px solid var(--border-2); font-size: 12px; }
-.choice:hover, .options button:hover { background: var(--hover); }
+@media (hover: hover) {
+  .choice:hover, .options button:hover { background: var(--hover); }
+}
 .options button[aria-pressed='true'] { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-border); }
 .coordinate .body { gap: 10px; }
 .coordinate > :last-child { margin-top: 0; }

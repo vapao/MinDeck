@@ -5,7 +5,7 @@ import { defaultRoomReviewer, type RoomConfig, type RoomProvider, type RoomRevie
 import { RoomWorkflowDialog } from './RoomWorkflowDialog'
 import { api } from '../api'
 import { providerName } from '../format'
-import composer from './Composer.module.css'
+import roomStyles from '../pages/RoomPage.module.css'
 import modal from './Dialog.module.css'
 import styles from './ReviewPanel.module.css'
 
@@ -66,7 +66,7 @@ export function RoomWorkflows({ page, setPage, roomId, project, config, availabl
     </button>
   }
   return <>
-    <button ref={trigger} type="button" className={`${composer.fresh} ${composer.review}`} disabled={disabled || start.isPending} aria-label="Workflows"
+    <button ref={trigger} type="button" className={roomStyles.workflowButton} data-active={!!page || undefined} disabled={disabled || start.isPending} aria-label="Workflows"
       title="Workflows" aria-expanded={!!page} onClick={() => setPage(page ? null : 'menu')}><Workflow size={16} /></button>
     {dialogOpen && <RoomWorkflowDialog kind={page} advisors={available.filter(p => p !== config.lead)} pending={start.isPending}
       busy={disabled || running ? 'Wait for the Room to be ready.' : busy ? 'Wait for workspace tasks to finish.' : undefined}

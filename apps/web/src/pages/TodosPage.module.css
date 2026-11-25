@@ -21,9 +21,11 @@
   font-size: 12px;
   cursor: pointer;
 }
-.chip:hover {
-  border-color: var(--border-3);
-  color: var(--text-strong);
+@media (hover: hover) {
+  .chip:hover {
+    border-color: var(--border-3);
+    color: var(--text-strong);
+  }
 }
 .chip[data-on] {
   border-color: var(--accent-border);
@@ -70,8 +72,10 @@
   padding: 10px 12px;
   border-radius: var(--radius-card);
 }
-.row:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .row:hover {
+    background: var(--hover);
+  }
 }
 .check {
   flex: none;
@@ -86,8 +90,10 @@
   color: var(--on-accent);
   cursor: pointer;
 }
-.check:hover {
-  border-color: var(--accent);
+@media (hover: hover) {
+  .check:hover {
+    border-color: var(--accent);
+  }
 }
 .row[data-done] .check {
   border-color: var(--ok);
@@ -161,9 +167,11 @@
   text-overflow: ellipsis;
   cursor: pointer;
 }
-.session:hover {
-  border-color: var(--border-3);
-  color: var(--text-strong);
+@media (hover: hover) {
+  .session:hover {
+    border-color: var(--border-3);
+    color: var(--text-strong);
+  }
 }
 @media (max-width: 360px) {
   .filters { margin-left: 0; }

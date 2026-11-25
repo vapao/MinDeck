@@ -106,12 +106,16 @@
   opacity: 0;
   transition: opacity 120ms ease;
 }
-.code:hover > .copy,
 .copy:focus-visible {
   opacity: 1;
 }
-.copy:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .code:hover > .copy {
+    opacity: 1;
+  }
+  .copy:hover {
+    color: var(--text);
+  }
 }
 /* 触屏没有 hover，按钮常显 */
 @media (hover: none) {
@@ -143,12 +147,14 @@
   vertical-align: -2px;
   transition: transform 0.15s ease-out;
 }
-.followup:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.followup:hover > svg {
-  transform: translateX(2px);
+@media (hover: hover) {
+  .followup:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .followup:hover > svg {
+    transform: translateX(2px);
+  }
 }
 /* 表格：包裹层出圆角外框，与代码块同一套 border / radius；格子只画内部分隔线，避免与外框叠成双线 */
 .table {

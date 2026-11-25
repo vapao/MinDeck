@@ -52,12 +52,16 @@
   opacity: 0;
   transition: opacity 120ms ease;
 }
-.row:hover .copy,
 .copy:focus-visible {
   opacity: 1;
 }
-.copy:hover {
-  color: var(--text);
+@media (hover: hover) {
+  .row:hover .copy {
+    opacity: 1;
+  }
+  .copy:hover {
+    color: var(--text);
+  }
 }
 /* 触屏没有 hover，按钮常显 */
 @media (hover: none) {
@@ -95,7 +99,9 @@
   border-radius: var(--radius-control);
   cursor: pointer;
 }
-.attachment:hover { background: var(--surface-2); }
+@media (hover: hover) {
+  .attachment:hover { background: var(--surface-2); }
+}
 .attachment code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attachment svg, .attachment small { flex: none; color: var(--text-3); }
 .thumb {

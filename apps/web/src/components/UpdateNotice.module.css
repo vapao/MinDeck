@@ -72,8 +72,10 @@
   font-weight: 600;
   cursor: pointer;
 }
-.refresh:hover {
-  background: var(--accent-hover);
+@media (hover: hover) {
+  .refresh:hover {
+    background: var(--accent-hover);
+  }
 }
 .close {
   display: grid;
@@ -88,8 +90,10 @@
   color: var(--text-3);
   cursor: pointer;
 }
-.close:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .close:hover {
+    background: var(--hover);
+  }
 }
 @media (max-width: 1023px) {
   .summary {

@@ -270,8 +270,8 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
           <input ref={picker} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
           <button className={composer.attach} title="Attach files" aria-label="Attach files" disabled={sending || files.length >= maxAttachmentsPerMessage} onClick={() => picker.current?.click()}><Paperclip size={15} /></button>
           <button type="button" className={composer.attach} title="Use a skill" aria-label="Use a skill" disabled={sending} onClick={openSkills}><Sparkles size={15} /></button>
-          <button ref={membersButton} type="button" className={`${composer.attach} ${styles.membersButton}`} title="Members" aria-label="Members"
-            aria-haspopup="dialog" aria-expanded={panel === 'members'} data-multiple={enabled.length > 1 || undefined}
+          <button ref={membersButton} type="button" className={styles.composerToggle} title="Members" aria-label="Members"
+            aria-haspopup="dialog" aria-expanded={panel === 'members'} data-active={enabled.length > 1 || panel === 'members' || undefined}
             onClick={() => { setMention(null); setPanel(panel === 'members' ? null : 'members') }}><Users size={16} /></button>
           {panel === 'members' && <section ref={membersPanel} className={`${review.panel} ${styles.membersPanel}`} role="dialog" aria-label="Members">
             <div className={modal.head}><div className={modal.title}>Members</div>

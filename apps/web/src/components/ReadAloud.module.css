@@ -1,13 +1,20 @@
 .action { opacity: 0; }
-*:hover > .action, *:focus-within > .action, .action[data-active] { opacity: 1; }
+*:focus-within > .action, .action[data-active] { opacity: 1; }
 .action[data-active] { color: var(--accent); }
+@media (hover: hover) {
+  *:hover > .action { opacity: 1; }
+  .bar button:enabled:hover { background: var(--hover); }
+}
 @media (hover: none) { .action { opacity: 1; } }
+
 .bar {
-  display: flex;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) clamp(120px, 23%, 200px) auto auto 28px;
+  grid-template-areas: 'play title progress time speed close';
   align-items: center;
-  gap: 8px;
+  gap: 0 6px;
   min-width: 0;
-  padding: 4px 8px;
+  padding: 1px 4px;
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
   background: var(--panel);
@@ -16,30 +23,47 @@
 .bar button {
   display: grid;
   place-items: center;
-  flex: none;
-  min-width: 32px;
-  height: 32px;
-  padding: 0 5px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 4px;
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
   color: inherit;
-  font: inherit;
-  font-size: 12px;
+  font: 12px var(--font-sans);
   cursor: pointer;
 }
-.autoRead[aria-pressed=true], .autoRead[aria-pressed=true]:hover { background: var(--accent-bg-2); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-border); }
-.bar button:hover { background: var(--surface-3); }
-.bar .play { background: var(--accent-bg-2); color: var(--accent); }
-.track { flex: 1; min-width: 0; }
-.caption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; }
-.caption span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.caption small { flex: none; color: var(--text-3); font-variant-numeric: tabular-nums; }
-.track input { display: block; width: 100%; margin: 2px 0 0; height: 12px; accent-color: var(--accent); cursor: pointer; }
+.bar button:first-child { grid-area: play; }
+.speed { grid-area: speed; }
+.bar button:last-child { grid-area: close; }
+.title { grid-area: title; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.time { grid-area: time; color: var(--text-3); white-space: nowrap; font: 11px var(--font-mono); }
+.progress {
+  grid-area: progress;
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  height: 22px;
+  margin: 0;
+  background: linear-gradient(to right, var(--accent) var(--played), var(--border-3) var(--played)) center / 100% 3px no-repeat;
+  cursor: pointer;
+}
+.progress::-webkit-slider-thumb {
+  appearance: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-2);
+}
+.progress::-moz-range-thumb {
+  width: 8px; height: 8px; border: 0; border-radius: 50%; background: var(--text-2);
+}
 @media (max-width: 600px) {
-  .bar { gap: 4px; padding: 2px 4px; }
+  .bar {
+    grid-template-columns: 44px minmax(0, 1fr) auto auto 44px;
+    grid-template-areas: 'play title time speed close' 'play progress progress speed close';
+    grid-template-rows: 22px 22px;
+    column-gap: 4px;
+    padding: 2px 4px;
+  }
   .bar button { min-width: 44px; height: 44px; }
-  .caption { display: grid; gap: 0; }
+  .title, .time { align-self: end; }
   .action span { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {

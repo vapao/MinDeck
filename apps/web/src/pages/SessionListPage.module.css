@@ -32,7 +32,9 @@
   cursor: pointer;
 }
 .navButton span { display: none; }
-.navButton:hover { background: var(--hover); }
+@media (hover: hover) {
+  .navButton:hover { background: var(--hover); }
+}
 .list {
   flex: 1;
   min-height: 0;
