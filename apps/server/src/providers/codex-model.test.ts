@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import type { ProviderOutput } from '@mindeck/shared';
 import { shutdownCodex, startCodexSession } from './codex';
 
-test('Codex honors the selected model on start and resume, and refuses a different model', { timeout: 10_000 }, async () => {
+test('Codex honors model and sandbox settings on start and resume, and refuses a different model', { timeout: 10_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mindeck-model-'));
   writeFileSync(join(dir, 'codex'), String.raw`#!/usr/bin/env node
 const { createInterface } = require('node:readline');
@@ -20,10 +20,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line);
   appendFileSync(join(__dirname, 'requests.jsonl'), line + '\n');
   if (m.method === 'initialize') send({ id: m.id, result: {} });
+  if (m.method === 'config/read') send({ id: m.id, result: { config: { mcp_servers: {} } } });
   if (m.method === 'thread/start' || m.method === 'thread/resume') send({ id: m.id, result: {
     thread: { id: m.params.threadId ?? 'thread-' + ++count },
     model: m.params.threadId === 'reject-model' ? 'gpt-6-sol' : m.params.model ?? 'gpt-6-sol',
-    approvalPolicy: m.params.approvalPolicy, sandbox: { type: 'workspaceWrite' }
+    approvalPolicy: m.params.approvalPolicy, approvalsReviewer: m.params.approvalsReviewer,
+    sandbox: { type: { 'workspace-write': 'workspaceWrite', 'read-only': 'readOnly', 'danger-full-access': 'dangerFullAccess' }[m.params.sandbox] }
   } });
   if (m.method === 'turn/start') {
     const turn = { id: 'turn-' + ++count, status: 'completed', error: null, durationMs: 0 };
@@ -41,9 +43,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   syncBuiltinESMExports();
   try {
     for (const options of [
-      { model: 'gpt-6-astra', developerInstructions: 'Use plain English.' },
-      { model: 'gpt-6-astra', resume: 'existing-thread', developerInstructions: 'Use plain English.' },
+      { model: 'gpt-6-astra', developerInstructions: 'Use plain English.', roomKind: 'scout' as const },
+      { model: 'gpt-6-astra', resume: 'existing-thread', developerInstructions: 'Use plain English.', roomKind: 'scout' as const },
       {},
+      { permissionMode: 'bypass' as const },
       { model: 'gpt-6-astra', resume: 'reject-model' },
     ]) {
       const events: ProviderOutput[] = [];
@@ -77,9 +80,16 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       }
     }
     const requests = readFileSync(join(dir, 'requests.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-    assert.deepEqual(requests.filter((r) => r.method === 'turn/start').map((r) => r.params.model), ['gpt-6-astra', 'gpt-6-astra', undefined]);
+    const turns = requests.filter((r) => r.method === 'turn/start');
+    assert.deepEqual(turns.map((r) => r.params.model), ['gpt-6-astra', 'gpt-6-astra', undefined, undefined]);
+    const scoutSandbox = { type: 'readOnly', networkAccess: true };
+    assert.deepEqual(turns.map((r) => r.params.sandboxPolicy), [scoutSandbox, scoutSandbox, undefined, undefined]);
     const opened = requests.filter((r) => r.method === 'thread/start' || r.method === 'thread/resume');
-    assert.deepEqual(opened.map((r) => r.params.developerInstructions), ['Use plain English.', 'Use plain English.', undefined, undefined]);
+    assert.deepEqual(opened.map((r) => [r.params.sandbox, r.params.approvalPolicy, r.params.approvalsReviewer]), [
+      ['read-only', 'never', 'user'], ['read-only', 'never', 'user'],
+      ['workspace-write', 'on-request', 'user'], ['danger-full-access', 'never', 'user'], ['workspace-write', 'on-request', 'user'],
+    ]);
+    assert.deepEqual(opened.map((r) => r.params.developerInstructions), ['Use plain English.', 'Use plain English.', undefined, undefined, undefined]);
     assert.equal(requests.at(-1).method, 'thread/resume');
   } finally {
     shutdownCodex();

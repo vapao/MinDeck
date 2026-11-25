@@ -23,9 +23,10 @@ export function RoomTaskCard({ draftKey, start, end, worker, pending, sidebar = 
   const [open, setOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const target = { sessionId: id }
-  const changes = useQuery({ enabled: sessionAvailable && (!sidebar || open), queryKey: ['changes', target], queryFn: () => api.listChanges(target), refetchInterval: roomBusy(worker) ? 10_000 : false })
+  const changesEnabled = !scout && sessionAvailable && (!sidebar || open)
+  const changes = useQuery({ enabled: changesEnabled, queryKey: ['changes', target], queryFn: () => api.listChanges(target), refetchInterval: roomBusy(worker) ? 10_000 : false })
   const { refetch } = changes
-  useEffect(() => { if (end && !sidebar) void refetch() }, [end, sidebar, refetch])
+  useEffect(() => { if (end && !sidebar && changesEnabled) void refetch() }, [end, sidebar, changesEnabled, refetch])
   const files = changes.data?.files ?? []
   const discard = useDiscardChange(target, files, roomBusy(worker))
   const status = end?.payload.outcome ?? (pending || worker?.status === 'waiting_user' ? 'waiting' : 'running')
@@ -60,7 +61,7 @@ export function RoomTaskCard({ draftKey, start, end, worker, pending, sidebar = 
       {(summary || detailGoal) && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {summary ? (expanded ? 'Hide report' : 'Report') : (expanded ? 'Hide details' : 'Details')}
       </button>}
-      {(sidebar || files.length > 0) && <button disabled={!sessionAvailable} onClick={() => setOpen(true)}><FileDiff size={14} />Changes{!sidebar && ` (${files.length})`}</button>}
+      {!scout && (sidebar || files.length > 0) && <button disabled={!sessionAvailable} onClick={() => setOpen(true)}><FileDiff size={14} />Changes{!sidebar && ` (${files.length})`}</button>}
       <button disabled={!sessionAvailable} title={sessionAvailable ? undefined : 'Session deleted'} onClick={() => navigate('/s/' + id)}>Open session <ArrowUpRight size={14} /></button>
     </div>
     {open && <ContentDialog title={`Changes · ${entry.payload.alias}`} onClose={() => setOpen(false)}>

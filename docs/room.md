@@ -59,7 +59,8 @@ Room 消息开头的 `$name` 会把托管 skill 正文交给本轮发言的成�
 
 1. **`scout`（只读探路任务，免审）**
    - 用途：在讨论方案前快速摸清目标仓库的相关实现、调用链与约束，整理为精炼摘要（建议 ≤ 1500 字，明确保留关键文件路径、行号与约束依据）回流至 Room。
-   - **R1 固定使用 `codex` 执行探路**：以 `sandbox: 'read-only'` + `approvalPolicy: 'never'` 启动，校验回包 `sandbox.type === 'readOnly'`，并拒绝 `fileChange` 与沙箱外提权请求；仓库内的 `rg`、`git status`、`git log` 与文件读取均免审运行、零写权限。
+   - 代码调查和线上数据、接口、数据库、日志核查默认先派 Codex Scout。线程启动和恢复均要求 `sandbox: 'read-only'`、`approvalPolicy: 'never'` 和 `approvalsReviewer: 'user'`，校验通过后，每次 `turn/start` 显式传入 `{ type: 'readOnly', networkAccess: true }`。沙箱禁止写本地文件，Scout 继续拒绝文件变更和沙箱外提权请求。
+   - 联网仅用于无副作用的 GET、SELECT 和日志读取。`networkAccess` 允许 TCP 连接，协议和语句的只读约束来自任务指令。仅当 Scout 报告明确的沙箱阻塞（如本机 Unix socket、SSH agent 或工具必须写临时文件）时，Lead 才直接改派 Execute，在 goal 中限定只读核查并禁止变更项目或线上数据，无需再次确认联网。
    - **R2 扩展其他 Provider 探路**：Claude / DeepSeek 在 `canUseTool` 中仅免审放行 `Read`、`Glob`、`Grep` 并拒绝 `Bash` / `Edit` / `Write`；Gemini 仅放行只读文件读取并拒绝 `write_file` / `command` / `unsandboxed`。
 2. **`execute`（编码与执行任务）**
    - 用途：方案敲定后在目标项目实施代码修改、运行 `typecheck` / 测试并核对交付条件。
@@ -198,7 +199,7 @@ sequenceDiagram
   - 用户点击「允许 / 拒绝」或提交问题答案时，直接调用现有的 `POST /api/pending/:id/resolve` 结算给该后台 Worker 会话，**不会变成一条普通群聊消息污染当前正在聊的其他话题**。
 - **回到 Room 验收**：
   - 本话题的任务结束后，通知所属 Room 的 Lead 核对交付条件并收尾；
-  - `RoomTaskCard` 在时间线仅当已取得的改动文件数大于零时显示入口。点 `Changes (N)` 直接查看该工作区改动并复用现有 `FilePreview` Diff 弹窗验收（或 Discard），点 `Open session` 进入 `/s/:id` 查看完整工具步骤或手动接管。
+  - Scout 卡片在时间线和 Tasks 面板均不请求工作区改动，也不显示 `Changes`。Execute 时间线卡片在改动文件数大于零时显示 `Changes (N)`，点击可查看工作区 Diff 或 Discard。两种卡片都可通过 `Open session` 进入 `/s/:id` 查看完整工具步骤。
 
 ### 6.2 与现有基础设施的无损兼容
 - **普通会话列表过滤**：前端 `SessionTabs`、普通会话调用的 MCP `list_sessions` 及后台 24 小时「没收尾判断」过滤掉 `roomKind != null` 的会话。
@@ -245,11 +246,11 @@ WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, afterSeq }`。省�
    - 标题显示 `Global` 或当前项目别名，手机上点击标题打开导航抽屉。
    - `Lead` 和运行摘要属于当前 Room。
    - 桌面右上角可展开或收起侧栏。项目 Room 默认打开 Changes，另有 Files、Services 和 Tasks。前三项使用绑定项目，Tasks 按派工来源列出跨项目任务。Global 只显示 Tasks。返回项目 Room 时恢复该项目在当前浏览器标签页选中的页签。
-   - Tasks 将活跃派工置顶，显示等待或运行状态，历史派工按结束时间倒序。任务卡显示项目别名、模式、Provider、标题、时间与结果，可展开目标或报告、进入子会话；Tasks 卡片始终保留 Changes 入口，子会话已删除时禁用。
+   - Tasks 将活跃派工置顶，显示等待或运行状态，历史派工按结束时间倒序。任务卡显示项目别名、模式、Provider、标题、时间与结果，可展开目标或报告、进入子会话。仅 Execute 列表项保留 Changes 入口，点击时查询，子会话已删除时禁用。
 3. **消息流（居中 880px 列）**：
    - 用户消息沿用靠右 `UserMessage` 气泡，`@claude` 等模型点名芯片使用高亮标签样式；
    - 助手回复采用无边框纯聊天流（不套卡片外框），与 `UserMessage` 对称在正文上方展示轻量单行署名栏（Provider 名 · 模型简称 · 时间 / 耗时 + `Copy`，流式回复中显示蓝点 `Replying…` 与无边框 `Stop`），正文复用 `AssistantMessage`；
-   - 任务卡片 `RoomTaskCard`：`--surface` 底、`--border-2` 边（待审批 `--accent`、出错 `--danger-border`），展示 `Scout` / `Execute`、项目别名、`ProviderChip`、状态点、目标与完成摘要，并提供 `Open session`。仅当工作区改动数已知且大于零时显示 `Changes (N)`；
+   - 任务卡片 `RoomTaskCard`：`--surface` 底、`--border-2` 边（待审批 `--accent`、出错 `--danger-border`），展示 `Scout` / `Execute`、项目别名、`ProviderChip`、状态点、目标与完成摘要，并提供 `Open session`。仅 Execute 时间线卡片在工作区改动数大于零时显示 `Changes (N)`。
    - 话题边界显示为带时间的 `New topic` 水平分隔线。
    - 同一轮多模型并发回复按顺序纵向排列（各自流式增长，已完成的先落款，不跳位）。
 4. **底部输入区**：

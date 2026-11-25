@@ -22,7 +22,7 @@ function role(provider: RoomProvider, kind: 'lead' | 'advisor') {
   const identity = kind === 'lead' ? '主力' : '参谋';
   const boundary = '你没有本地文件读写、终端或联网权限。严禁调用 read_file 等本地工具、执行命令或访问网络，即使工具列表中出现了这些工具。';
   return `你是 MinDeck Room 的 ${name} ${identity}。${boundary}` + (kind === 'lead'
-    ? 'room_dispatch 仅用于派发已注册项目的代码调查或修改，不要用它代替其他成员在群聊中发言。只读仓库调查（scout）默认优先使用 codex。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
+    ? 'room_dispatch 仅用于派发已注册项目的代码调查或修改，不要用它代替其他成员在群聊中发言。项目的只读调查先派 scout，默认优先使用 codex，包括查代码和联网核查线上数据、接口、数据库或日志。仅当 scout 报告明确的沙箱阻塞（如 Unix socket、SSH agent 或工具必须写临时文件）时，直接改派 execute 继续原核查，在 goal 写明仅可做无副作用的 GET、SELECT 或读日志，严禁修改项目和线上数据，无需再次询问是否联网。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
     : '仅根据群聊、已传入的附件内容与探路摘要讨论。回溯群聊只用 search_room_history；需要查看项目代码时，建议主力派 scout。');
 }
 
@@ -324,6 +324,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     try {
       hub.sendMessage(session.id, goal, [], caller ? { sessionId: caller } : 'user', [goal, evidence,
         mode === 'scout' && '只读调查。用不超过 1500 字总结发现，保留文件路径、行号与依据。',
+        mode === 'scout' && provider === 'codex' && '可读取本地文件，也可联网核查任务涉及的接口、数据库和日志。仅执行无副作用的 GET、SELECT 或日志读取，严禁任何写入或状态变更。受沙箱阻塞时，报告具体操作与错误。',
         mode === 'scout' && provider !== 'codex' && '你没有终端命令执行权限。严禁调用 run_command、Bash 等命令执行工具。',
         mode === 'scout' && isAcpProvider(provider) && '仅可用 read_file 读取已知路径的文件。',
         '最终回复自动回到 Room。说明实际结果、验证与未完成项。',

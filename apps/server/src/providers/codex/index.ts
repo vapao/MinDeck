@@ -266,7 +266,10 @@ export function startCodexSession({ cwd, roomKind, resume, developerInstructions
             if (deferredEnd) onEvent({ type: 'reply.completed', payload: {} });
             abort = new AbortController();
             // model / effort 是"本轮及之后"的覆盖，每轮都带上保证 resume 后也一致
-            const res = (await rpc.request('turn/start', { threadId: threadId!, input, model, effort })) as TurnStartResponse;
+            const res = (await rpc.request('turn/start', {
+              threadId: threadId!, input, model, effort,
+              ...(roomKind === 'scout' && { sandboxPolicy: { type: 'readOnly', networkAccess: true } }),
+            })) as TurnStartResponse;
             // 新一轮已开：之前压着的旧轮结束作废；极快的轮可能在回包前就已结束
             if (deferredEnd?.turnId !== res.turn.id) deferredEnd = null;
             turnId = res.turn.id === lastCompletedTurnId ? null : res.turn.id;
