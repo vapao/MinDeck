@@ -1,10 +1,11 @@
-import { RoomDraftBadge } from './components/RoomDraftBadge'
+import { useRoomDraft } from './session/drafts'
+import { useMarkRoomsSeen, useRoomSeen } from './session/roomSeen'
 import type { ReactNode } from 'react'
 import { globalRoomId, type RoomSummary } from '@mindeck/shared'
 import { useQuery } from '@tanstack/react-query'
-import { Bell, CalendarClock, LockKeyhole, ConciergeBell, FolderOpen, Inbox, ListTodo, MessageSquare, MessagesSquare, Settings } from 'lucide-react'
+import { Bell, CalendarClock, LockKeyhole, ConciergeBell, FolderOpen, Inbox, ListTodo, MessageSquare, Settings } from 'lucide-react'
 import { api, readRetry } from './api'
-import { formatTime } from './format'
+import { formatTime, providerName } from './format'
 import { isTabPath, navigate, roomIdFromPath, roomPath, usePathname } from './router'
 import { useMediaQuery } from './session/useMediaQuery'
 import { useSessions } from './session/useSessions'
@@ -43,8 +44,9 @@ export default function App() {
   const notifications = useNotifications(screenLock.locked)
 
   const rooms = useQuery({ queryKey: ['rooms'], queryFn: api.listRooms, ...readRetry, refetchInterval: 10_000 })
+  useMarkRoomsSeen(rooms.data, roomId)
   const pending = inboxCount(inbox.data)
-  const primary = <PrimaryNavigation pathname={pathname} mobile={!desktop} pending={pending} rooms={rooms.data} />
+  const primary = <PrimaryNavigation pathname={pathname} mobile={!desktop} pending={pending} rooms={rooms.data} now={rooms.dataUpdatedAt} />
   const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/steward' ? <StewardPage /> : pathname === '/sessions' ? <SessionListPage /> : <InboxPage />
 
   return (
@@ -98,8 +100,8 @@ function Sidebar({ screenLock, primary }: { screenLock: ReturnType<typeof useScr
   )
 }
 
-function PrimaryNavigation({ pathname, mobile, pending, rooms }: {
-  pathname: string; mobile: boolean; pending: number; rooms?: RoomSummary[]
+function PrimaryNavigation({ pathname, mobile, pending, rooms, now }: {
+  pathname: string; mobile: boolean; pending: number; rooms?: RoomSummary[]; now: number
 }) {
   const unseenBrief = hasUnseenBrief(useSteward().data)
   const todos = useTodos(false).data?.length ?? 0
@@ -112,22 +114,6 @@ function PrimaryNavigation({ pathname, mobile, pending, rooms }: {
     { path: '/sessions', label: 'Sessions', Icon: MessageSquare, status: null },
     { path: '/schedules', label: 'Automations', Icon: CalendarClock, status: nextRun && <span className={styles.hint} title={new Date(nextRun).toLocaleString('en-GB')}>next {new Date(nextRun).toDateString() === new Date().toDateString() ? formatTime(nextRun) : new Date(nextRun).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit' })}</span> },
   ]
-  function roomLink(id: string, label: string, summary?: RoomSummary) {
-    const path = roomPath(id)
-    const current = pathname === path
-    return <a key={id} href={path} className={styles.primaryItem} data-project={id !== globalRoomId || undefined}
-      data-on={current || undefined} aria-current={current ? 'page' : undefined} onClick={(e) => {
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
-        e.preventDefault()
-        navigate(path, { replace: mobile })
-      }}>
-      {id === globalRoomId && <MessagesSquare size={mobile ? 18 : 14} />}
-      <span className={styles.primaryLabel} title={label}>{label}</span>
-      <RoomDraftBadge roomId={id} />
-      {summary && (summary.pendingCount > 0 ? <span className={styles.badge}>{summary.pendingCount}</span> :
-        summary.running && <span className={styles.roomRunning} title="Room active" />)}
-    </a>
-  }
   return (
     <nav className={styles.primary} aria-label="Main navigation">
       {items.map(({ path, label, Icon, status }) => {
@@ -137,10 +123,62 @@ function PrimaryNavigation({ pathname, mobile, pending, rooms }: {
           <Icon size={mobile ? 18 : 14} /><span className={styles.primaryLabel}>{label}</span>{status}
         </button>
       })}
-      {roomLink(globalRoomId, 'Room', rooms?.find((r) => r.roomId === globalRoomId))}
-      {rooms?.map((r) => r.workspace && roomLink(r.roomId, r.workspace.alias, r))}
+      <h2 className={styles.roomHeading}>Rooms</h2>
+      {(rooms ?? [undefined]).map((room) => {
+        const id = room?.roomId ?? globalRoomId
+        return <RoomLink key={id} room={room} current={id === roomIdFromPath(pathname)} mobile={mobile} now={now} />
+      })}
     </nav>
   )
+}
+
+function roomDetail(room: RoomSummary | undefined, draft: string) {
+  if (room?.pendingCount) {
+    if (room.pendingCount === 1 && room.pendingTaskTitle) {
+      return (room.approvals ? 'Needs approval · ' : 'Question · ') + room.pendingTaskTitle
+    }
+    const counts = [[room.approvals, 'approval'], [room.questions, 'question']] as const
+    return 'Waiting · ' + counts.filter(([n]) => n).map(([n, label]) => n + ' ' + label + (n > 1 ? 's' : '')).join(', ')
+  }
+  if (room?.firstTask) {
+    const { mode, title } = room.firstTask
+    return (mode === 'scout' ? 'Scout' : 'Execute') + (title ? ' · ' + title : '') + (room.taskCount > 1 ? ' +' + (room.taskCount - 1) : '')
+  }
+  if (room?.leadReplying && room.lead) return providerName[room.lead] + ' replying…'
+  if (draft) return 'Draft · ' + draft
+  return room?.lastPreview ?? (room?.lastSeq ? 'New topic' : 'No activity yet')
+}
+
+function roomAge(iso: string, now: number) {
+  const minutes = Math.floor((now - Date.parse(iso)) / 60000)
+  if (minutes < 1) return 'now'
+  if (minutes < 60) return minutes + 'm'
+  if (minutes < 1440) return Math.floor(minutes / 60) + 'h'
+  return Math.floor(minutes / 1440) + 'd'
+}
+
+function RoomLink({ room, current, mobile, now }: { room?: RoomSummary; current: boolean; mobile: boolean; now: number }) {
+  const id = room?.roomId ?? globalRoomId
+  const path = roomPath(id)
+  const label = room?.workspace?.alias ?? 'Global'
+  const detail = roomDetail(room, useRoomDraft(id))
+  const seen = useRoomSeen(id)
+  const unread = !current && seen !== null && (room?.lastNonUserSeq ?? 0) > Number(seen)
+  return <a href={path} className={`${styles.primaryItem} ${styles.roomItem}`} data-on={current || undefined}
+    aria-current={current ? 'page' : undefined} onClick={(e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+      e.preventDefault()
+      navigate(path, { replace: mobile })
+    }}>
+    <span className={styles.roomTop}>
+      <span className={styles.primaryLabel} title={label}>{label}</span>
+      {room && (room.pendingCount > 0 ? <span className={styles.badge} aria-label={room.pendingCount + ' pending'}>{room.pendingCount}</span>
+        : room.running || unread ? <span className={styles.roomDot} data-running={room.running || undefined}
+          role="img" aria-label={room.running ? 'Running' : 'Unread progress'} title={room.running ? 'Running' : 'Unread progress'} />
+        : room.lastEntryAt && <time className={styles.roomTime} dateTime={room.lastEntryAt} title={new Date(room.lastEntryAt).toLocaleString()}>{roomAge(room.lastEntryAt, now)}</time>)}
+    </span>
+    <span className={styles.roomDetail} data-waiting={!!room?.pendingCount || undefined} title={detail}>{detail}</span>
+  </a>
 }
 
 function NavigationFooter() {

@@ -20,7 +20,12 @@ export function saveDraftAttachments(key: string, attachments: Attachment[]) {
 
 export function useRoomDraft(roomId: string) {
   const key = roomDraftKey(roomId)
-  return useSyncExternalStore(subscribe, () => !!readDraft(key).trim() || JSON.parse(readDraft(key + ':attachments') || '[]').length > 0)
+  return useSyncExternalStore(subscribe, () => {
+    const text = readDraft(key).trim()
+    if (text) return text.replace(/\s+/g, ' ').slice(0, 120)
+    const files: Attachment[] = JSON.parse(readDraft(key + ':attachments') || '[]')
+    return files.length > 1 ? `${files.length} attachments` : files[0]?.name ?? ''
+  })
 }
 
 /** 从消息里把一段文字放进某会话的输入框（Codex 后续建议），由 Composer 接收 */

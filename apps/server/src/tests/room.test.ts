@@ -103,6 +103,70 @@ test('worker decisions go to the dispatching Room; only the final Lead reply ann
   assert.deepEqual(notices.slice(1), [{ ...target, sessionId: lead.id, kind: 'completed', title: '✅ Alpha', body: 'final result' }]);
 });
 
+test('Room list pins Global, orders active projects, and tracks replies separately from topic previews', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
+  const { rooms, store, project } = fixture(t);
+  for (const id of ['older', 'empty']) {
+    t.mock.timers.tick(1000);
+    store.createWorkspace({ id, alias: id, path: join(project, id), createdAt: new Date().toISOString() });
+  }
+  const ids = () => rooms.list().map((r) => r.roomId);
+  const summary = () => rooms.list().find((r) => r.roomId === 'w')!;
+  assert.deepEqual(ids(), ['global', 'w', 'older', 'empty']);
+  const start = store.appendRoomEntry('w', 'task.started', { mode: 'execute', workspace: project, alias: 'Project', title: 'Audit', goal: 'Check' });
+  assert.equal(summary().lastPreview, 'Audit');
+  t.mock.timers.tick(1000);
+  store.appendRoomEntry('older', 'error', { message: 'Unavailable' });
+  assert.deepEqual(ids(), ['global', 'older', 'w', 'empty']);
+  t.mock.timers.tick(1000);
+  const reset = store.appendRoomEntry('w', 'topic.reset', {});
+  assert.deepEqual(ids(), ['global', 'w', 'older', 'empty']);
+  assert.equal(summary().lastNonUserSeq, start.seq);
+  assert.equal(summary().lastSeq, reset.seq);
+  assert.equal(summary().lastPreview, null);
+  const reply = store.appendRoomEntry('w', 'assistant', { text: '## **Checked**\n- [release](https://example.org)   `build_id`',
+    messageId: 'm', durationMs: null, costUsd: null });
+  assert.equal(summary().lastPreview, 'Checked release build_id');
+  const user = store.appendRoomEntry('w', 'user', { text: 'Follow up', attachments: [] });
+  assert.equal(summary().lastSeq, user.seq);
+  assert.equal(summary().lastPreview, 'Follow up');
+  assert.equal(summary().lastNonUserSeq, reply.seq);
+  const late = store.appendRoomEntry('w', 'task.completed', { ...start.payload, startedSeq: start.seq, outcome: 'failed', summary: 'Old failure' });
+  assert.equal(summary().lastNonUserSeq, late.seq);
+  assert.equal(summary().lastPreview, 'Follow up');
+  const error = store.appendRoomEntry('w', 'error', { message: 'a'.repeat(300) });
+  assert.equal(summary().lastNonUserSeq, error.seq);
+  assert.equal(summary().lastPreview, 'a'.repeat(119) + '…');
+});
+
+test('Room list reports the current Lead, workers and requests on their dispatching Room', async (t) => {
+  const { rooms, room, hub, project, reply } = fixture(t);
+  const summary = () => rooms.list()[0];
+  await room.send({ text: 'Check the release' });
+  const lead = room.state().members.codex!;
+  assert.equal(summary().lead, 'codex');
+  assert.equal(summary().leadReplying, true);
+  const worker = room.dispatch(lead.id, { workspace: project, mode: 'scout', title: 'Review release', goal: 'Inspect' });
+  room.dispatch(lead.id, { workspace: project, mode: 'execute', goal: 'Build' });
+  reply(lead.id, 'Dispatched');
+  assert.equal(summary().leadReplying, false);
+  assert.equal(summary().running, true);
+  assert.equal(summary().taskCount, 2);
+  assert.deepEqual(summary().firstTask, { mode: 'scout', title: 'Review release', status: 'running' });
+  const decision = hub.createPending(worker.sessionId, { kind: 'approval', toolName: 'Read', input: {}, toolUseId: 'read',
+    suggestions: [], sessionAllowPatterns: [] }, new AbortController().signal);
+  hub.fileQuestion(worker.sessionId, { question: 'Proceed?', options: [], multiSelect: false });
+  const waiting = summary();
+  assert.equal(waiting.approvals, 1);
+  assert.equal(waiting.questions, 1);
+  assert.equal(waiting.pendingCount, 2);
+  assert.equal(waiting.firstTask?.status, 'waiting_user');
+  assert.equal(waiting.pendingTaskTitle, 'Review release');
+  assert.equal(rooms.list()[1].pendingCount, 0);
+  hub.resolvePending(room.state().pendingRequests.find((p) => p.kind === 'approval')!.id, { kind: 'approval', decision: 'allow_once' });
+  await decision;
+});
+
 test('two members ending in the same event loop emit one completion for the Global Room', async (t) => {
   const { room, reply, push } = fixture(t);
   const notices = watchNotices(push);

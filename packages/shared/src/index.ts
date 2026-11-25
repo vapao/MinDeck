@@ -599,7 +599,10 @@ export type RoomEntry<K extends keyof RoomPayloads = keyof RoomPayloads> = {
   [P in K]: { roomId: string; seq: number; kind: P; provider: ProviderId | null; model: string | null; sessionId: string | null; payload: RoomPayloads[P]; createdAt: string }
 }[K];
 export type RoomTaskRecord = { start: RoomEntry<'task.started'>; end?: RoomEntry<'task.completed'>; sessionAvailable: boolean };
-export type RoomSummary = { roomId: string; workspace: Workspace | null; running: boolean; pendingCount: number; lastEntryAt: string | null };
+export type RoomSummary = ReturnType<typeof roomActivity> & {
+  roomId: string; workspace: Workspace | null; lastEntryAt: string | null;
+  lastSeq: number; lastNonUserSeq: number; lastPreview: string | null;
+};
 export type RoomState = {
   roomId: string;
   workspace: Workspace | null;
@@ -610,6 +613,22 @@ export type RoomState = {
   tasks: Session[];
   pendingRequests: PendingRequest[];
 };
+export function roomActivity({ config, members, tasks, pendingRequests }: Pick<RoomState, 'config' | 'members' | 'tasks' | 'pendingRequests'>) {
+  const busy = (s: Session) => s.status === 'running' || s.status === 'waiting_user';
+  const active = tasks.filter(busy);
+  const first = active[0];
+  const approvals = pendingRequests.filter((p) => p.kind === 'approval').length;
+  const firstRequest = pendingRequests[0];
+  return {
+    running: active.length > 0 || Object.values(members).some(busy),
+    lead: config.lead, leadReplying: !!config.lead && members[config.lead]?.status === 'running',
+    taskCount: active.length,
+    firstTask: first && (first.roomKind === 'scout' || first.roomKind === 'execute')
+      ? { mode: first.roomKind, title: first.title, status: first.status } : null,
+    pendingCount: pendingRequests.length, approvals, questions: pendingRequests.length - approvals,
+    pendingTaskTitle: tasks.find((s) => s.id === firstRequest?.sessionId)?.title ?? null,
+  };
+}
 export type RoomPage = { entries: RoomEntry[]; hasMore: boolean };
 export type RoomResponse = RoomState & RoomPage;
 export type UpdateRoomConfigBody = { lead?: RoomProvider; enabled?: RoomProvider[] };

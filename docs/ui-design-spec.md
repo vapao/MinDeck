@@ -111,7 +111,9 @@ Files 工具栏提供 `FilePlus` / `FolderPlus` 图标，在项目根新建文�
 
 三栏：侧栏 280（`--panel`，右边线）· 主区（顶栏 60 + 消息流 + 输入区）。消息流居中 880 列（与输入框同宽），上内边距 28。输入区：附件芯片行 + 提示文字，下方输入框（`--surface`、`--border-2`、12px 圆角），右侧附件按钮与发送按钮各 36px。有一轮在运行时提示"当前有一轮在运行，发送将作为追加指令排队"，顶栏显示"中断"按钮（danger 描边）。
 
-左侧栏优先展示 Room。品牌行下方依次为 Steward、Inbox、Todos、Sessions、Automations 和 Room，Room 下常驻所有项目入口。Inbox 用琥珀角标显示待处理数，Todos 用等宽文字显示未完成数，Automations 显示下次运行时间（当天显示时刻，其他日期显示日期）。当前项使用 `--selected` 和 1px 内描边。Sessions 为单行入口，在 `/sessions` 与 `/s/:id` 高亮。导航可独立滚动，额度区和 Projects / Settings 固定在底部。
+左侧栏优先展示 Room。品牌行下方依次为 Steward、Inbox、Todos、Sessions、Automations 和 `ROOMS` 分组。Global 固定第一，项目按最近活动时间倒序，空项目在末尾按创建顺序排列。Global 与项目名称左对齐。Inbox 用琥珀角标显示待处理数，Todos 用等宽文字显示未完成数，Automations 显示下次运行时间（当天显示时刻，其他日期显示日期）。当前项使用 `--selected` 和 1px 内描边。Sessions 为单行入口，在 `/sessions` 与 `/s/:id` 高亮。导航可独立滚动，额度区和 Projects / Settings 固定在底部。
+
+Room 项常驻两行，桌面行高 44px，移动抽屉 48px。13px 名称和 11px 摘要间隔 3px，均单行省略，悬停可看全名。首行右侧只显示优先级最高的一项：琥珀待处理数、蓝色运行点、绿色未读点或弱化相对时间（无记录留空）。次行优先显示琥珀审批／提问，其次是派工模式与标题（额外任务显示 `+N`）、Lead 回复中、本机文字或附件草稿、当前话题最近动态，最后显示 `No activity yet` 或 `New topic`。未读按浏览器记录非用户进展，首次加载以现状为已读，前台查看即清除。
 
 桌面与手机共用 `/sessions` 二级页管理普通会话。桌面顶栏右侧提供 New session，列表列宽最多 760px、居中。Active / Inactive 分段页签使用 `--surface-2` 底，选中项用 `--surface` 和 1px 边。按工作区分组的会话列表（两个页签同一结构；分组按组内最近活动排；组头：折叠箭头 + 名称（11px 600、保留原始大小写便于识别、`--text-2`，不用 `--text-4`）+ 等宽计数，点击折叠，组间距 20，组内会话项左缩进 18 表示从属；折叠后仍露出 running / waiting_user / 未读完成 / 有草稿的项；项：标题 +`Draft` 标记（当前浏览器保存的非空白输入；清空或发送后消失，琥珀色描边芯片、600 字重）+ 时间 / Provider 名（等宽、`--text-4`、无底色，不与组头抢权重）+ 状态文字（Running 蓝 / Waiting for you 琥珀 / Error 红 / Done 绿 = 跑完后还没看过，按浏览器记在 localStorage，看过即消失；idle 已读不显示），hover 右上角出行操作：Active 是"移到 Inactive / 永久删除"，Inactive 是"移回 / 永久删除"；手机仅在 Inactive 页签常显行操作）。
 
@@ -128,7 +130,7 @@ Room 桌面右栏沿用会话侧栏的拖拽把手，默认 380px，范围 280�
 - 抽屉品牌栏和页面顶栏统一高 60px（另加安全区），顶层页标题 16px。列表首次请求尚未完成时显示 `Loading sessions…`，后台刷新不替换已有列表；加载组件与详情共用。首次进入详情、尚无消息且连接未就绪时，显示旋转图标和 `Loading conversation…`，减少动态效果偏好下不旋转。
 - 输入框状态栏使用模型显示名（如 `Opus-5`、`GPT-6 Astra`）和首字母大写的思考等级，保留原始模型 ID 用于 Provider 请求；手机已有会话隐藏独立的 Provider 名称，空会话保留 Agent / 模型切换入口。手机底部操作栏依次为上传、快捷指令、可收缩的模型信息、新开会话、发送 / 中断：上传和快捷指令按钮为 32×32px，图标保持 16px，上传图标左边缘与输入文字对齐；上传图标到快捷指令图标、快捷指令图标到模型文字的视觉间距均为 16px（含空会话切换入口）；右侧图标按钮保留 40px 点击区域，按钮间不额外留间距；中间文字过长时截尾，切换箭头保持可见，右侧按钮始终留在输入框内。上传、排队等状态提示独占下一行并允许换行。
 - 顶层页左上角的菜单图标和当前页标题共用一个至少 44px 高的按钮，点击打开左侧抽屉。Inbox 或 Room 有待处理事项时，菜单图标右上角显示琥珀圆点。Room 的活跃状态文字与右侧 Lead 选择器独立于此按钮。
-- 手机顶栏沿用无底部分隔线的样式。抽屉顶部显示与桌面共用的品牌 logo（28px）、MinDeck 和关闭按钮。主导航依次为 Steward、Inbox、Todos、Sessions、Automations、Room，高亮当前页。Room 下方固定展开项目子项，每个 Room 优先显示自己的待处理数，运行中显示活动点；Steward 提示新简报；Inbox 显示待处理数；Todos 显示未完成数；Automations 显示下次运行时间。底部固定全局额度条，其下为 Projects 和 Settings。
+- 手机顶栏沿用无底部分隔线的样式。抽屉顶部显示与桌面共用的品牌 logo（28px）、MinDeck 和关闭按钮。主导航依次为 Steward、Inbox、Todos、Sessions、Automations 和 `ROOMS` 分组，高亮当前页。抽屉共用桌面的双行内容、状态优先级与排序；Steward 提示新简报；Inbox 显示待处理数；Todos 显示未完成数；Automations 显示下次运行时间。底部固定全局额度条，其下为 Projects 和 Settings。
 - 切换顶层页替换当前历史记录。关闭按钮、遮罩、Escape 和路由切换均会收起抽屉。Session 详情、Inbox 详情、Projects、Settings 保留返回入口，回到最近的顶层页。底部输入区、列表和抽屉底部为系统安全区留白。
 - Inbox 顶栏右侧保留新建会话，下面是横向滚动的筛选芯片和事项列表（每项最小高 64px）。详情页顶栏含返回、类型和 Open session，正文同桌面。
 - Sessions 顶栏右侧是新建会话快捷按钮（图标 24px、触控区 44px），下方分组会话列表独立滚动。详情返回箭头 32px，向左偏移 7px 抵消 SVG 内部留白；删除图标 22px，触控区 44px，会话标题 16px。

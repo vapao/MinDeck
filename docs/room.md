@@ -217,7 +217,7 @@ sequenceDiagram
 
 | 接口 | 行为 |
 |---|---|
-| `GET /api/rooms` | 返回 `RoomSummary[]`，包含 `roomId`、`workspace`（Global 为 `null`）、`running`、`pendingCount`、`lastEntryAt`。列出 Global 和所有已注册项目，包括空 Room。 |
+| `GET /api/rooms` | 返回 `RoomSummary[]`，包含标识和工作区、最近落库时间与序号（`lastEntryAt`、`lastSeq`）、最近非用户且非话题分隔线的序号（`lastNonUserSeq`），以及当前话题的单行纯文本 `lastPreview`。无记录时序号为 0，时间和预览为空。活动摘要包含审批与提问数、首个待处理请求关联的任务标题、活跃派工数与首个派工的模式、标题和状态，以及当前 Lead 和回复状态。 |
 | `GET /api/rooms/:roomId` | 返回 `RoomResponse`，含 `roomId`、绑定工作区、配置、可用成员、成员与后台任务状态、待处理请求，以及最近一页条目（默认 80 条）和 `hasMore`。无效或已移除的项目返回 404。 |
 | `GET /api/rooms/:roomId/entries?beforeSeq=&limit=` | 返回该 Room 的 `{ entries, hasMore }`。客户端按 `startedSeq` 合并已经加载的任务开始与结束条目。 |
 | `GET /api/rooms/:roomId/tasks` | 按派工发起 Room 返回全部未结算任务和最近 20 个已结算任务。每项包含开始记录、可选的结束记录及子会话是否仍可打开。聊天分页和话题重置均不影响任务列表。 |
@@ -239,7 +239,9 @@ WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, afterSeq }`。省�
 严格遵循 `docs/ui-design-spec.md` 的深色单强调色（琥珀 `#E0A25F`）与紧凑排版约定：
 
 1. **导航栏**：
-   - 桌面主导航与移动抽屉在 Automations 下方列出 `Room`（Global），其下固定展开所有项目别名。仅当前 Room 高亮。每行优先显示该 Room 的待处理数，其次显示运行点。
+   - 桌面主导航与移动抽屉在 Automations 下方共用 `ROOMS` 分组。Global 固定第一，所有项目与它左对齐，按最近记录时间倒序排列；空项目排在末尾，相同时间沿用项目创建顺序。仅当前 Room 高亮。
+   - 每项常驻两行。首行显示名称，右侧依次取琥珀待处理数、蓝色运行点、绿色未读点或相对时间。次行依次取审批或提问、后台派工（模式、标题与额外任务数）、Lead 回复状态、本机草稿、当前话题最近动态、空状态。旧话题任务的迟到结果不覆盖当前话题摘要。
+   - 已读序号按浏览器和 Room 保存。首次获取列表以各自的非用户序号为起点，自己的消息与话题分隔线不产生未读。查看 Room 或在前台收到新进展时推进游标；当前 Room 通过 WebSocket 刷新活动与摘要，其他 Room 随列表轮询更新。
    - 左侧栏优先展示 Room。两端的单行 Sessions 入口打开 `/sessions` 二级页，集中提供新建普通会话和 Active / Inactive 分组列表。
    - 已注册项目在会话列表分组头和 Projects 页都有进入项目 Room 的快捷按钮。移动端从详情返回最近停留的 Room。
 2. **顶栏**：

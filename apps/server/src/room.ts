@@ -1,6 +1,6 @@
 import { mkdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { defaultRoomReviewer, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomDecision, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared';
+import { defaultRoomReviewer, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomActivity, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomDecision, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import { sharedMemoryList } from './steward';
 import type { Store } from './store/db';
@@ -76,16 +76,20 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
   const broadcast = (msg: RoomServerMessage) => { for (const listener of listeners) listener(msg); };
   const publish = (entry: RoomEntry) => broadcast({ type: 'room.entry', entry });
   const boundWorkspace = () => roomId === globalRoomId ? null : store.getWorkspace(roomId) ?? null;
-  function state(): RoomState {
+  function participants() {
     const cursors = store.roomMembers(roomId);
-    const members = Object.fromEntries(cursors.map((m) => {
-      const session = hub.getSession(m.sessionId);
-      const turnStartedAt = busy(session) ? store.latestEvent(session.id, 'turn.started')?.createdAt : undefined;
-      return [m.provider, { ...session, turnStartedAt }];
-    }));
+    const members: RoomState['members'] = {};
+    for (const m of cursors) members[m.provider] = hub.getSession(m.sessionId);
     const workers = [...tasks.keys()].map((id) => store.getSession(id)).filter((s): s is Session => !!s);
     const pendingRequests = [...cursors.map((m) => m.sessionId), ...tasks.keys()].flatMap(store.pendingBySession);
-    return { roomId, workspace: boundWorkspace(), hasConversation: store.roomHasConversation(roomId), ...roomOptions(), members, tasks: workers, pendingRequests };
+    return { members, tasks: workers, pendingRequests };
+  }
+  function state(): RoomState {
+    const people = participants();
+    for (const member of Object.values(people.members)) {
+      if (busy(member)) member.turnStartedAt = store.latestEvent(member.id, 'turn.started')?.createdAt;
+    }
+    return { roomId, workspace: boundWorkspace(), hasConversation: store.roomHasConversation(roomId), ...roomOptions(), ...people };
   }
   const changed = () => { if (listeners.size) broadcast({ type: 'room.state', state: state() }); };
   const unwatch = (id: string) => { watched.get(id)?.(); watched.delete(id); };
@@ -355,6 +359,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       wakeLead(latestResult());
     },
     state, config,
+    activity: () => roomActivity({ config: config(), ...participants() }),
     isQuiet() {
       const floor = store.topicFloorSeq(roomId);
       return !deferred.size && ![...tasks.values()].some((start) => start.seq > floor)
@@ -561,12 +566,12 @@ export function createRooms(store: Store, hub: Hub, attachments: AttachmentStore
   return {
     get,
     list(): RoomSummary[] {
-      return roomIds().map((roomId) => {
-        const room = get(roomId);
-        const { workspace, members, tasks, pendingRequests } = room.state();
-        return { roomId, workspace, running: [...Object.values(members), ...tasks].some(busy),
-          pendingCount: pendingRequests.length, lastEntryAt: store.lastRoomEntryAt(roomId) ?? null };
-      });
+      const summary = (workspace: Workspace | null): RoomSummary => {
+        const roomId = workspace?.id ?? globalRoomId;
+        return { roomId, workspace, ...get(roomId).activity(), ...store.roomHistorySummary(roomId) };
+      };
+      const projects = store.listWorkspaces().map(summary);
+      return [summary(null), ...projects.sort((a, b) => (b.lastEntryAt ?? '').localeCompare(a.lastEntryAt ?? ''))];
     },
     recover() { for (const roomId of roomIds()) get(roomId).recover(); },
     settingsChanged(wasPaused: boolean) { for (const room of rooms.values()) room.settingsChanged(wasPaused); },

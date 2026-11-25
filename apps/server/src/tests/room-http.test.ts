@@ -122,9 +122,12 @@ test('Room HTTP summaries, reset conflicts and WS replay and live events stay sc
     assert.equal((await reset()).status, 409);
   }
   const summaries = await (await fetch(url + '/api/rooms')).json();
+  const activity = { approvals: 0, questions: 0, pendingTaskTitle: null, taskCount: 0, firstTask: null, lead: 'codex', leadReplying: false };
   assert.deepEqual(summaries, [
-    { roomId: 'global', workspace: null, running: false, pendingCount: 0, lastEntryAt: global.createdAt },
-    { roomId: 'local', workspace: project, running: true, pendingCount: 0, lastEntryAt: null },
+    { ...activity, roomId: 'global', workspace: null, running: false, pendingCount: 0, lastEntryAt: global.createdAt,
+      lastSeq: global.seq, lastNonUserSeq: 0, lastPreview: 'global only' },
+    { ...activity, roomId: 'local', workspace: project, running: true, pendingCount: 0, lastEntryAt: null,
+      lastSeq: 0, lastNonUserSeq: 0, lastPreview: null },
   ]);
   store.setSessionStatus(member.id, 'idle');
   const localView = await (await fetch(base)).json();

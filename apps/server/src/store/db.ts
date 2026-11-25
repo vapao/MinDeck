@@ -7,6 +7,25 @@ export type Store = ReturnType<typeof openStore>;
 /** pid 是服务进程组的组长；startedAt 是它在 ps 里的启动时间，用来识别 pid 是否已被别的进程复用 */
 export type ServiceRow = ServiceConfig & { id: string; workspaceId: string; pid: number | null; startedAt: string | null; createdAt: string };
 
+function roomPreview(entry: RoomEntry): string | null {
+  let text: string;
+  switch (entry.kind) {
+    case 'topic.reset': return null;
+    case 'user': text = entry.payload.text.trim() || entry.payload.attachments.map((a) => a.name).join(', '); break;
+    case 'assistant': text = entry.payload.text; break;
+    case 'task.started': text = entry.payload.title || entry.payload.goal; break;
+    case 'task.completed': text = entry.payload.summary || entry.payload.outcome; break;
+    case 'error': text = entry.payload.message; break;
+  }
+  const plain = text.trimStart().slice(0, 2048).replace(/^[ \t]*(?:`{3,}|~{3,}).*$/gm, '')
+    .replace(/^[ \t]*(?:#{1,6}|>|[-*+]|\d+[.)])\s+/gm, '')
+    .replace(/!?\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/(\*{1,3}|~~|`+)(.+?)\1/g, '$2')
+    .replace(/(?<!\w)(_{1,3})(.+?)\1(?!\w)/g, '$2')
+    .replace(/\s+/g, ' ').trim();
+  return plain.length > 120 ? plain.slice(0, 119) + '…' : plain || null;
+}
+
 export function openStore(path: string) {
   const db = new DatabaseSync(path);
   db.exec(`
@@ -37,6 +56,7 @@ export function openStore(path: string) {
       created_at  TEXT NOT NULL,
       resolved_at TEXT
     );
+    CREATE INDEX IF NOT EXISTS pending_by_session ON pending_requests(session_id,created_at) WHERE status='pending';
     CREATE TABLE IF NOT EXISTS attachments (
       id         TEXT PRIMARY KEY,
       session_id TEXT    NOT NULL REFERENCES sessions(id),
@@ -442,8 +462,25 @@ export function openStore(path: string) {
     lastRoomResultSeq(roomId: string, topicFloorSeq: number) {
       return Number(db.prepare("SELECT max(seq) AS seq FROM room_entries WHERE room_id=? AND kind='task.completed' AND json_extract(payload,'$.startedSeq') > ?").get(roomId, topicFloorSeq)!.seq);
     },
-    lastRoomEntryAt(roomId: string) {
-      return db.prepare('SELECT created_at FROM room_entries WHERE room_id=? ORDER BY seq DESC LIMIT 1').get(roomId)?.created_at as string | undefined;
+    roomHistorySummary(roomId: string) {
+      const row = db.prepare('SELECT * FROM room_entries WHERE room_id=? ORDER BY seq DESC LIMIT 1').get(roomId);
+      if (!row) return { lastSeq: 0, lastEntryAt: null, lastNonUserSeq: 0, lastPreview: null };
+      const last = roomEntry(row);
+      const nonUser = last.kind === 'user' || last.kind === 'topic.reset'
+        ? db.prepare("SELECT seq FROM room_entries WHERE room_id=? AND kind NOT IN ('user','topic.reset') ORDER BY seq DESC LIMIT 1").get(roomId)?.seq
+        : last.seq;
+      let preview: RoomEntry | undefined = last;
+      if (last.kind === 'task.completed') {
+        const floor = this.topicFloorSeq(roomId);
+        // 旧话题的任务仍会结算到原卡，摘要保留新话题最近的动态。
+        if (last.payload.startedSeq <= floor) {
+          const current = db.prepare(`SELECT * FROM room_entries WHERE room_id=? AND seq>?
+            AND (kind!='task.completed' OR json_extract(payload,'$.startedSeq')>?) ORDER BY seq DESC LIMIT 1`).get(roomId, floor, floor);
+          preview = current && roomEntry(current);
+        }
+      }
+      return { lastSeq: last.seq, lastEntryAt: last.createdAt, lastNonUserSeq: Number(nonUser ?? 0),
+        lastPreview: preview ? roomPreview(preview) : null };
     },
     topicFloorSeq(roomId: string) {
       return Number(db.prepare("SELECT max(seq) AS seq FROM room_entries WHERE room_id=? AND kind='topic.reset'").get(roomId)!.seq);

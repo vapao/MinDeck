@@ -1,6 +1,7 @@
 import { useEffect, useReducer } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { roomProviders, type RoomEntry, type RoomPage, type RoomResponse, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared'
+import { roomActivity, roomProviders, type RoomEntry, type RoomPage, type RoomResponse, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared'
+import { markRoomSeen } from './roomSeen'
 import { api, fileTargetUrl, readRetry } from '../api'
 import type { StreamState } from './useSessionStream'
 import { onStreamResume, openStream } from './streamConnection'
@@ -70,6 +71,7 @@ function reduce(s: State, a: Action): State {
   }
 }
 
+const isRoomProgress = (entry: RoomEntry) => entry.kind !== 'user' && entry.kind !== 'topic.reset'
 const isNotFound = (e: Error | null) => !!e && 'status' in e && e.status === 404
 
 export function useRoomStream(roomId: string) {
@@ -95,13 +97,17 @@ export function useRoomStream(roomId: string) {
     const data = snapshot.data
     if (!data) return
     dispatch({ type: 'initial', data })
+    const newestReply = data.entries.findLast(isRoomProgress)
+    if (newestReply && document.visibilityState === 'visible') markRoomSeen(roomId, newestReply.seq)
     let latest = data.entries.at(-1)?.seq ?? 0
     let dismiss: ReturnType<typeof setTimeout>
     let disconnected = false
     let after = latest
     let replayed = 0
+    let subscribing = true
     const stream = openStream({
       onOpen(ws) {
+        subscribing = true
         after = latest
         replayed = 0
         ws.send(JSON.stringify({ type: 'room.subscribe', roomId, afterSeq: after }))
@@ -128,6 +134,10 @@ export function useRoomStream(roomId: string) {
             }
           }
           latest = msg.entry.seq
+          if (document.visibilityState === 'visible' && isRoomProgress(msg.entry)) {
+            markRoomSeen(roomId, latest)
+          }
+          if (!subscribing) void client.invalidateQueries({ queryKey: ['rooms'] })
           if (disconnected) replayed++
         } else if (msg.type === 'room.delta') {
           if (msg.roomId !== roomId) return
@@ -136,10 +146,12 @@ export function useRoomStream(roomId: string) {
         } else return
         dispatch(msg)
         if (msg.type === 'room.state') {
-          const pendingCount = msg.state.pendingRequests.length
-          const running = [...Object.values(msg.state.members), ...msg.state.tasks].some(roomBusy)
+          // 初次快照和重连回放共用一次列表刷新，避免逐条重放触发请求。
+          if (subscribing) void client.invalidateQueries({ queryKey: ['rooms'] })
+          subscribing = false
+          const activity = roomActivity(msg.state)
           client.setQueryData<RoomSummary[]>(['rooms'], (rooms) => rooms?.map((r) =>
-            r.roomId === roomId ? { ...r, running, pendingCount } : r))
+            r.roomId === roomId ? { ...r, ...activity } : r))
           if (disconnected) {
             disconnected = false
             dispatch({ type: 'replayed', from: after, to: latest, count: replayed })
