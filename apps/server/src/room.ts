@@ -1,11 +1,12 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { defaultRoomReviewer, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared';
+import { defaultRoomReviewer, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomDecision, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import { sharedMemoryList } from './steward';
 import type { Store } from './store/db';
 import { listChanges, listEntries, scoutChangesContext } from './changes';
 import { boundedContext, reviewInstructions, reviewTitles } from './review';
+import { challengeKey, challengeInstructions, decisionBrief, decisionInstructions, projectBrief, projectInstructions, roomReviewSchema } from './room-workflows';
 import { inspectFile } from './output-files';
 import type { AttachmentStore } from './store/attachments';
 
@@ -25,12 +26,14 @@ function role(provider: RoomProvider, kind: 'lead' | 'advisor') {
     : '仅根据群聊、已传入的附件内容与探路摘要讨论。回溯群聊只用 search_room_history；需要查看项目代码时，建议主力派 scout。');
 }
 
-function context(entries: Iterable<RoomEntry>, maxCount?: number, ownSessionId?: string) {
+function context(entries: Iterable<RoomEntry>, maxCount?: number, ownSessionId?: string, includeProjectProtocol = false) {
   return boundedContext(entries, (entry) => {
     if (entry.kind === 'assistant' && entry.sessionId === ownSessionId) return;
     let text: string;
-    if (entry.kind === 'user') text = [entry.payload.text, ...entry.payload.attachments.map((a) => `[附件 ${a.name}]`)].join('\n');
-    else if (entry.kind === 'assistant') text = entry.payload.text;
+    if (entry.kind === 'user') {
+      text = [entry.payload.text, ...entry.payload.attachments.map((a) => `[附件 ${a.name}]`)].join('\n');
+      if (includeProjectProtocol && entry.payload.newProject) text += '\n' + projectInstructions(entry.payload.newProject);
+    } else if (entry.kind === 'assistant') text = entry.payload.text;
     else if (entry.kind === 'task.completed') text = JSON.stringify({ sessionId: entry.sessionId, ...entry.payload });
     else return;
     const header = `[#${entry.seq} ${entry.kind}${entry.provider ? ' ' + entry.provider : ''}]`;
@@ -45,6 +48,12 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
   const watched = new Map<string, () => void>();
   const tasks = new Map(store.openRoomTasks(roomId).map((entry) => [entry.sessionId!, entry]));
   const stateKey = (key: string) => roomId === globalRoomId ? `room.${key}` : `room.${roomId}.${key}`;
+  type Challenge = { sessionId: string; user: RoomEntry<'user'>; depth: RoomDecision['depth'] };
+  let challenge = store.getState<Challenge>(challengeKey(roomId));
+  const membersBusy = () => store.roomMembers(roomId).some((m) => busy(hub.getSession(m.sessionId)) || hub.pendingRequests(m.sessionId).length);
+  function awaitChallenge() {
+    if (challenge) throw new HubError(409, 'Wait for the independent challenger or stop its reply');
+  }
   const receiptKey = stateKey('lastDeliveredResult');
   const latestResult = () => store.lastRoomResultSeq(roomId, store.topicFloorSeq(roomId));
   // 旧版全局 Room 只把任务结果投给 Codex，升级时从它的游标接续。
@@ -118,6 +127,17 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       (!busy(s) && !!emptyTurnError(s, lastTurn(s.id)));
   }
 
+  function newMember(provider: RoomProvider, kind: 'lead' | 'advisor', previous?: Session) {
+    if (previous) { unwatch(previous.id); hub.releaseRoomMember(previous.id); }
+    const cwd = resolve(dir, roomId === globalRoomId ? '.' : roomId, kind === 'lead' ? 'lead' : `advisors/${provider}`);
+    mkdirSync(cwd, { recursive: true });
+    const session = hub.createSession(provider, cwd, { roomId, roomKind: kind, permissionMode: 'approval' });
+    store.setSessionTitle(session.id, `Room · ${provider}`);
+    store.syncRoomMember(roomId, provider, session.id, 0);
+    watch(session);
+    return session;
+  }
+
   function speak(provider: RoomProvider, through: number, user?: RoomEntry<'user'>, fileText = '', speakers: RoomProvider[] = []) {
     const topicFloorSeq = store.topicFloorSeq(roomId);
     if (through <= topicFloorSeq) return;
@@ -141,17 +161,9 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       deferred.set(provider, pending);
       return;
     }
-    if (!session || cold) {
-      if (session) { unwatch(session.id); hub.releaseRoomMember(session.id); }
-      const cwd = resolve(dir, roomId === globalRoomId ? '.' : roomId, kind === 'lead' ? 'lead' : `advisors/${provider}`);
-      mkdirSync(cwd, { recursive: true });
-      session = hub.createSession(provider, cwd, { roomId, roomKind: kind, permissionMode: 'approval' });
-      store.setSessionTitle(session.id, `Room · ${provider}`);
-      store.syncRoomMember(roomId, provider, session.id, 0);
-      watch(session);
-    }
+    if (!session || cold) session = newMember(provider, kind, session);
     const target = session;
-    const history = cold ? context(store.roomContext(roomId, topicFloorSeq, 0, cutoff)).text : delta.text;
+    const history = cold ? context(store.roomContext(roomId, topicFloorSeq, 0, cutoff), undefined, undefined, kind === 'lead').text : delta.text;
     const request = user ? `[用户 #${through}] ${user.payload.text}` : `请核对第 ${through} 条任务结果并向用户收尾。`;
     const memory = sharedMemoryList(store);
     const project = cold && boundWorkspace();
@@ -179,6 +191,29 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       if (!busy(target) && busy(hub.getSession(target.id))) hub.failRoomStart(target.id, error);
       else errorEntry(target, error);
     }
+  }
+
+  function finishChallenge(session: Session) {
+    if (!challenge || challenge.sessionId !== session.id || busy(session)) return;
+    const { user, depth } = challenge;
+    challenge = null;
+    store.deleteState(challengeKey(roomId));
+    // 这条原生线程从未接收 Room 身份、记忆与历史。恢复普通讨论时须重新冷启动。
+    store.syncRoomMember(roomId, session.provider, session.id, -1);
+    const events = lastTurn(session.id);
+    const end = events.findLast((e) => e.type === 'turn.completed' || e.type === 'turn.failed' || e.type === 'error');
+    if (end?.type === 'turn.completed' && end.payload.reason === 'interrupted') {
+      errorEntry(session, 'Independent review interrupted. Restart Make a decision to continue.');
+      return;
+    }
+    const lead = config().lead;
+    if (!lead || (roomId !== globalRoomId && !boundWorkspace())) {
+      errorEntry(session, 'Lead unavailable. Restart Make a decision when the Room is available.');
+      return;
+    }
+    const reply = end?.type === 'turn.completed' && events.filter((e) => e.type === 'message.completed').map((e) => e.payload.text).join('\n').trim();
+    if (!reply) errorEntry(session, 'Independent review unavailable. The Lead will assess the risks directly.');
+    speak(lead, user.seq, user, [decisionInstructions(depth, !!reply), reply && '独立反方首评：\n' + reply].filter(Boolean).join('\n\n'));
   }
 
   function wakeLead(seq: number) {
@@ -244,6 +279,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       }
       if (e.type === 'session.status' || e.type.startsWith('approval.') || e.type.startsWith('user_input.')) {
         const task = tasks.get(s.id);
+        if (member && challenge?.sessionId === s.id && e.type === 'session.status') finishChallenge(hub.getSession(s.id));
         if (task && e.type === 'session.status') settleTask(hub.getSession(s.id), task);
         if (task && e.type === 'user_input.resolved' && e.payload.answers === null && hub.getSession(s.id).status === 'idle' && !hub.pendingRequests(s.id).length) {
           finish(task, s, 'interrupted', 'Question dismissed');
@@ -314,6 +350,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         watch(session);
         settleTask(session, start);
       }
+      if (challenge) finishChallenge(hub.getSession(challenge.sessionId));
       wakeLead(latestResult());
     },
     state, config,
@@ -340,6 +377,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     },
     page: (before = Number.MAX_SAFE_INTEGER, limit = 80) => store.roomPage(roomId, before, limit),
     configure({ lead, enabled }: UpdateRoomConfigBody) {
+      if (lead && lead !== config().lead) awaitChallenge();
       if (lead) requireAvailable(lead);
       enabled?.forEach(requireAvailable);
       store.transaction(() => {
@@ -368,6 +406,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
           remaining -= body.length;
         }
       }
+      awaitChallenge();
       const { available, config: { lead, enabled } } = roomOptions();
       const selected = roomSpeakers(text.match(roomMention) ?? [], enabled, available, speakers);
       selected.forEach(requireAvailable);
@@ -388,8 +427,52 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       const { files } = await listChanges(project.path);
       return { files: files.length, busy: !!hub.repositoryBusyReason(project.path) };
     },
-    async review({ kind, provider: selected, focus }: RoomReviewBody) {
+    async review(input: RoomReviewBody) {
+      const parsed = roomReviewSchema.safeParse(input);
+      if (!parsed.success) throw new HubError(400, parsed.error.issues.map((i) => i.path.join('.') + ' ' + i.message).join(', '));
+      const body = parsed.data;
+      awaitChallenge();
       const { available, config: roomConfig } = roomOptions();
+      if (body.kind === 'decision' || body.kind === 'new-project') {
+        const lead = roomConfig.lead;
+        if (!lead) throw new HubError(400, 'No available Room providers. Enable a provider in Settings.');
+        if (membersBusy() || deferred.size) throw new HubError(409, 'Wait for Room members to finish');
+        if (body.kind === 'new-project') {
+          const project = reviewWorkspace();
+          if (!statSync(project.path, { throwIfNoEntry: false })?.isDirectory()) throw new HubError(400, 'Project workspace directory is unavailable');
+          if (hub.repositoryBusyReason(project.path)) throw new HubError(409, 'Wait for workspace tasks to finish before starting a new project');
+          if (body.reviewer) requireAvailable(body.reviewer);
+          const user = store.appendRoomEntry(roomId, 'user', { text: projectBrief(body), attachments: [], newProject: {
+            hasExistingDocs: body.hasExistingDocs, reviewer: body.reviewer,
+          } });
+          publish(user);
+          speak(lead, user.seq, user, projectInstructions(body));
+          changed();
+          return { seq: user.seq };
+        }
+        if (body.challenger) requireAvailable(body.challenger);
+        const independent = body.depth !== 'explore' && body.challenger && body.challenger !== lead ? body.challenger : undefined;
+        if (independent && [...tasks.values()].some((t) => t.seq > store.topicFloorSeq(roomId))) throw new HubError(409, 'Wait for Room tasks to finish');
+        const brief = decisionBrief(body);
+        const text = ['Make a decision · ' + body.depth, independent && 'Independent challenger: ' + providerName[independent], brief].filter(Boolean).join('\n\n');
+        const user = store.appendRoomEntry(roomId, 'user', { text, attachments: [] });
+        publish(user);
+        if (independent) {
+          const member = store.roomMembers(roomId).find((m) => m.provider === independent);
+          const session = newMember(independent, 'advisor', member && hub.getSession(member.sessionId));
+          challenge = { sessionId: session.id, user, depth: body.depth };
+          store.setState(challengeKey(roomId), challenge);
+          try {
+            hub.sendMessage(session.id, text, [], 'user', challengeInstructions + '\n\n' + brief, undefined, { attachmentOwner: 'room' });
+          } catch (error) {
+            hub.failRoomStart(session.id, error);
+            finishChallenge(hub.getSession(session.id));
+          }
+        } else speak(lead, user.seq, user, decisionInstructions(body.depth));
+        changed();
+        return { seq: user.seq };
+      }
+      const { kind, provider: selected, focus } = body;
       const provider = selected ?? defaultRoomReviewer(kind, roomConfig, available);
       if (!provider) throw new HubError(400, 'No available Room providers. Enable a provider in Settings.');
       requireAvailable(provider);
@@ -411,7 +494,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         const { entries } = await listEntries(project.path, '');
         evidence = '项目入口路径：\n' + entries.map((e) => e.path).join('\n');
       }
-      // 准备只读资料期间项目可能被移除，或另一个任务已先启动。
+      // 准备只读资料期间可能启动了独立首评或其他项目任务。
+      awaitChallenge();
       if (reviewWorkspace().path !== project.path) throw new HubError(409, 'The project workspace changed');
       if (hub.repositoryBusyReason(project.path)) throw new HubError(409, 'Wait for workspace tasks to finish before reviewing code');
       requireAvailable(provider);
@@ -424,6 +508,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       return { ok: true };
     },
     dispatch(caller: string, { workspace, mode, goal, title, skills, provider = 'codex' }: RoomDispatchBody) {
+      awaitChallenge();
       const current = config().lead;
       const lead = store.roomMembers(roomId).find((m) => m.provider === current);
       if (lead?.sessionId !== caller || store.getSession(caller)?.roomKind !== 'lead') throw new HubError(403, 'Only the current Room lead can dispatch');

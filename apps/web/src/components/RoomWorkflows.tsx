@@ -1,19 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ArrowLeft, ChevronRight, Workflow, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Workflow, X, Scale, ListChecks, FolderPlus, ScanSearch, ListFilter, MessageCircleQuestion } from 'lucide-react'
 import { defaultRoomReviewer, type RoomConfig, type RoomProvider, type RoomReviewBody } from '@mindeck/shared'
+import { RoomWorkflowDialog } from './RoomWorkflowDialog'
 import { api } from '../api'
 import { providerName } from '../format'
 import composer from './Composer.module.css'
 import modal from './Dialog.module.css'
 import styles from './ReviewPanel.module.css'
 
-const labels = { plan: 'Plan review', code: 'Review changes', simplify: 'Simplify' }
+const labels = { clarify: 'Clarify', decision: 'Make a decision', plan: 'Plan review', 'new-project': 'New project', code: 'Review changes', simplify: 'Simplify' }
+const choices = {
+  clarify: [MessageCircleQuestion, 'Ask questions to pin down the goal'],
+  decision: [Scale, 'Compare options & stress-test a choice'],
+  plan: [ListChecks, 'Find flaws in the current plan'],
+  'new-project': [FolderPlus, 'Take a new idea from scope to a working project'],
+  code: [ScanSearch, 'Check uncommitted changes for problems'],
+  simplify: [ListFilter, 'Find places to simplify the code'],
+} as const
 type Kind = RoomReviewBody['kind']
 
-export function RoomWorkflows({ roomId, project, config, available, hasConversation, disabled, onClarify, onStarted }: {
+export function RoomWorkflows({ roomId, project, config, available, hasConversation, disabled, running, onClarify, onStarted }: {
   roomId: string; project: boolean; config: RoomConfig; available: RoomProvider[]; hasConversation: boolean
-  disabled: boolean; onClarify: () => void; onStarted: () => void
+  running: boolean; disabled: boolean; onClarify: () => void; onStarted: () => void
 }) {
   const [page, setPage] = useState<Kind | 'menu' | null>(null)
   const [selected, setSelected] = useState<RoomProvider>()
@@ -21,7 +30,7 @@ export function RoomWorkflows({ roomId, project, config, available, hasConversat
   const panel = useRef<HTMLElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const status = useQuery({ queryKey: ['roomReviewStatus', roomId], queryFn: () => api.roomReviewStatus(roomId),
-    enabled: project && !!page && page !== 'plan', refetchInterval: 5000 })
+    enabled: project && !!page && page !== 'plan' && page !== 'decision', refetchInterval: 5000 })
   const provider = selected && available.includes(selected) ? selected : defaultRoomReviewer(page === 'plan' ? 'plan' : 'code', config, available)
   const start = useMutation({
     mutationFn: (body: RoomReviewBody) => api.startRoomReview(roomId, body),
@@ -29,7 +38,7 @@ export function RoomWorkflows({ roomId, project, config, available, hasConversat
     onError: () => { if (project) void status.refetch() },
   })
   useEffect(() => {
-    if (!page || start.isPending) return
+    if (!page || page === 'decision' || page === 'new-project' || start.isPending) return
     function outside(event: PointerEvent) {
       if (!panel.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setPage(null)
     }
@@ -40,28 +49,40 @@ export function RoomWorkflows({ roomId, project, config, available, hasConversat
     document.addEventListener('keydown', escape)
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape) }
   }, [page, start.isPending])
-  const busy = project && page !== 'plan' && status.data?.busy
+  const busy = project && page !== 'plan' && page !== 'decision' && status.data?.busy
   const blocked = disabled || !provider || start.isPending || (page === 'plan' ? !hasConversation : busy)
-  const choice = (kind: Kind) => <button type="button" className={styles.choice} disabled={kind === 'plan' && !hasConversation}
-    title={kind === 'plan' && !hasConversation ? 'Start a discussion in this topic first' : undefined}
-    onClick={() => { setPage(kind); setFocus(''); setSelected(undefined); start.reset() }}>
-    {labels[kind]}{kind === 'code' && status.data && <span className={styles.count}>{status.data.files}</span>}<ChevronRight size={14} />
-  </button>
+  const dialogOpen = page === 'decision' || page === 'new-project'
+  const choice = (kind: Kind | 'clarify') => {
+    const [Icon, subtitle] = choices[kind]
+    const reason = kind === 'plan' && !hasConversation ? 'Start a discussion in this topic first'
+      : (kind === 'decision' || kind === 'new-project') && running ? 'Wait for Room members to finish' : undefined
+    return <button type="button" className={`${styles.choice} ${styles.workflowChoice}`} disabled={!!reason} title={reason} onClick={() => {
+      start.reset()
+      if (kind === 'clarify') { setPage(null); onClarify() }
+      else { setPage(kind); setFocus(''); setSelected(undefined) }
+    }}>
+      <Icon size={17} /><span><strong>{labels[kind]}</strong><small>{subtitle}</small></span>
+      {kind === 'code' && status.data && <span className={styles.count}>{status.data.files}</span>}<ChevronRight size={14} />
+    </button>
+  }
   return <>
     <button ref={trigger} type="button" className={`${composer.fresh} ${composer.review}`} disabled={disabled || start.isPending} aria-label="Workflows"
       title="Workflows" aria-expanded={!!page} onClick={() => setPage(page ? null : 'menu')}><Workflow size={16} /></button>
-    {page && <section ref={panel} className={styles.panel} role="dialog" aria-label="Workflows">
+    {dialogOpen && <RoomWorkflowDialog kind={page} advisors={available.filter(p => p !== config.lead)} pending={start.isPending}
+      busy={disabled || running ? 'Wait for the Room to be ready.' : busy ? 'Wait for workspace tasks to finish.' : undefined}
+      error={start.error?.message} close={() => setPage(null)} start={body => start.mutate(body)} />}
+    {page && !dialogOpen && <section ref={panel} className={styles.panel} role="dialog" aria-label="Workflows">
       <div className={modal.head}>
         {page !== 'menu' && <button type="button" className={modal.close} disabled={start.isPending} aria-label="Back to workflows" onClick={() => setPage('menu')}><ArrowLeft size={16} /></button>}
         <div className={modal.title}>{page === 'menu' ? 'Workflows' : labels[page]}</div>
         <button type="button" className={modal.close} disabled={start.isPending} aria-label="Close workflows" onClick={() => setPage(null)}><X size={16} /></button>
       </div>
       {page === 'menu' ? <div className={styles.body}>
-        <div><h3>This Room</h3>
-          <button type="button" className={styles.choice} onClick={() => { setPage(null); onClarify() }}>Clarify<ChevronRight size={14} /></button>
-          {choice('plan')}
+        <div><h3>Think &amp; Decide</h3>
+          {choice('clarify')}{choice('decision')}{choice('plan')}{project && choice('new-project')}
         </div>
-        {project && <div><h3>Project tasks</h3>{choice('code')}{choice('simplify')}</div>}
+        {project && <div><h3>Code &amp; Verify</h3>{choice('code')}{choice('simplify')}</div>}
+        {running && <p className={styles.note}>Wait for Room members to finish before starting a decision or project.</p>}
         {busy && <p className={styles.note}>Workspace busy. Wait for project tasks to finish.</p>}
         {project && status.error && <div role="alert" className={styles.error}>{status.error.message}</div>}
       </div> : <form onSubmit={(e) => { e.preventDefault(); if (!blocked && provider) start.mutate({ kind: page, provider, focus: focus.trim() }) }}>

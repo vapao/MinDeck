@@ -1122,3 +1122,93 @@ test('Room skill bodies, auto discovery and dispatch honor role and history boun
   assert.deepEqual((config['mcp_servers.mindeck'] as { enabled_tools: string[] }).enabled_tools, ['get_skill']);
   assert.equal(config['mcp_servers.external.enabled'], false);
 });
+
+for (const depth of ['standard', 'high-stakes'] as const) {
+  test(`${depth} decision gets a fresh, history-blind challenger before the Lead synthesizes`, async (t) => {
+    const { room, live, reply, connect, steward, hub } = fixture(t);
+    await room.send({ text: '@all Original topic preference' });
+    for (const member of Object.values(room.state().members)) reply(member.id, 'Old opinion');
+    steward.remember('Hidden memory', true);
+    const { claude: previous, codex: lead } = room.state().members;
+    await room.review({ kind: 'decision', question: 'What now?', options: 'A or B', constraints: 'Offline', challenger: 'claude', depth });
+    const first = room.state().members.claude!;
+    assert.notEqual(first.id, previous!.id);
+    const { sent, options } = live.get(first.id)!;
+    assert.equal(options.resume, undefined);
+    assert.match(sent[0].text, /What now\?[\s\S]*A or B[\s\S]*Offline/);
+    assert.doesNotMatch(sent[0].text, /Old opinion|Original topic preference|Hidden memory|主力/);
+    const client = await connect(first.id);
+    await assert.rejects(client.callTool({ name: 'search_room_history', arguments: { query: 'topic' } }), /Method not found/);
+    assert.equal(live.get(lead!.id)!.sent.length, 1);
+    await assert.rejects(room.send({ text: 'Another preference' }), /independent challenger/);
+    assert.throws(() => hub.sendMessage(first.id, 'Prior preference', [], { sessionId: lead!.id }), /independent challenger/);
+    reply(first.id, 'Cost could double');
+    const synthesis = live.get(lead!.id)!.sent[1].text;
+    for (const term of ['Cost could double', '保留未解决的异议', '什么证据会推翻推荐', '等待用户裁决', 'ADR']) assert.ok(synthesis.includes(term));
+    if (depth === 'high-stakes') assert.match(synthesis, /不可逆/);
+    reply(lead!.id, 'Waiting for your choice');
+    assert.deepEqual(room.page().entries.slice(-3).map(e => [e.kind, e.provider]), [['user', null], ['assistant', 'claude'], ['assistant', 'codex']]);
+    await room.send({ text: '@claude Rejoin' });
+    assert.notEqual(room.state().members.claude!.id, first.id);
+  });
+}
+
+test('explore, no challenger and Lead as challenger go directly to Lead; invalid decisions leave no entries', async (t) => {
+  const { room, live, reply } = fixture(t);
+  for (const body of [{ question: '   ' }, { depth: 'unknown' }, { options: 42 }, { challenger: 'unknown' }, { challenger: 'deepseek' }]) {
+    await assert.rejects(room.review({ kind: 'decision', question: 'Choose?', ...body } as Parameters<typeof room.review>[0]));
+  }
+  assert.equal(room.page().entries.length, 0);
+  for (const body of [{ depth: 'explore', challenger: 'claude' }, {}, { challenger: 'codex' }] as const) {
+    await room.review({ kind: 'decision', question: '  Choose?  ', ...body });
+    const { codex: lead, claude } = room.state().members;
+    assert.equal(claude, undefined);
+    assert.match(live.get(lead!.id)!.sent.at(-1)!.text, 'depth' in body ? /决策地图/ : /自行作反方首评/);
+    reply(lead!.id, 'Awaiting verdict');
+  }
+});
+
+test('failed challenger falls back once and interrupted challenger stops cleanly', async (t) => {
+  const { room, live, reply } = fixture(t);
+  const run = () => room.review({ kind: 'decision', question: 'Choose?', challenger: 'claude' });
+  await run();
+  live.get(room.state().members.claude!.id)!.options.onEvent({ type: 'turn.failed', payload: { message: 'Provider offline' } });
+  const lead = room.state().members.codex!;
+  assert.match(live.get(lead.id)!.sent[0].text, /自行作反方首评/);
+  assert.ok(room.page().entries.some(e => e.kind === 'error' && /assess the risks directly/.test(e.payload.message)));
+  reply(lead.id, 'Fallback comparison');
+  await run();
+  await room.interrupt();
+  assert.ok(room.isQuiet());
+  assert.equal(live.get(lead.id)!.sent.length, 1);
+  assert.ok(room.page().entries.some(e => e.kind === 'error' && /Independent review interrupted/.test(e.payload.message)));
+  await room.send({ text: 'Continue' });
+});
+
+test('New project starts in an empty registered project and sends the staged protocol only to its Lead', async (t) => {
+  const { rooms, room: global, live, project, hub } = fixture(t);
+  const room = rooms.get('w');
+  const body = { kind: 'new-project', summary: '  Offline notes  ', mustHaves: 'Create a note', flags: ['permissions'],
+    reviewer: 'claude', hasExistingDocs: true } as const;
+  const start = (target: typeof room) => target.review({ ...body, flags: [...body.flags] });
+  await assert.rejects(start(global), /project Room/);
+  await assert.rejects(start(room), /directory is unavailable/);
+  mkdirSync(project);
+  await assert.rejects(room.review({ kind: 'new-project', summary: ' ' }), /summary/);
+  await assert.rejects(room.review({ kind: 'new-project', summary: 'Notes', reviewer: 'deepseek' }), /DeepSeek/);
+  const worker = hub.createSession('codex', project);
+  hub.sendMessage(worker.id, 'Busy', []);
+  await assert.rejects(start(room), /workspace tasks/);
+  await hub.interrupt(worker.id);
+  await start(room);
+  const entries = room.page().entries;
+  assert.equal(entries.length, 1);
+  const trigger = entries[0];
+  assert.ok(trigger.kind === 'user');
+  for (const term of ['Offline notes', 'Create a note', 'permissions', 'claude', 'existing docs']) assert.ok(trigger.payload.text.includes(term));
+  assert.doesNotMatch(trigger.payload.text, /Stage|room_dispatch/);
+  const prompt = live.get(room.state().members.codex!.id)!.sent[0].text;
+  for (const stage of [0, 1, 2, 3, 4, 5]) assert.match(prompt, new RegExp('Stage ' + stage + ' ·'));
+  for (const term of ['先派 room_dispatch(mode: scout)', 'Plan review 选择 claude', '用户确认 PRD 后才进入选型', '此前严禁建库或写数据库迁移', '待定实体不得进入骨架']) assert.ok(prompt.includes(term));
+  assert.deepEqual(room.state().tasks, []);
+});

@@ -178,7 +178,7 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
           <input ref={picker} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
           <button className={composer.attach} title="Attach files" aria-label="Attach files" disabled={sending || files.length >= maxAttachmentsPerMessage} onClick={() => picker.current?.click()}><Paperclip size={15} /></button>
           <button type="button" className={composer.attach} title="Use a skill" aria-label="Use a skill" disabled={sending} onClick={openSkills}><Sparkles size={15} /></button>
-          <RoomWorkflows roomId={roomId} project={!!workspace} available={available} config={config} hasConversation={hasConversation}
+          <RoomWorkflows running={running} roomId={roomId} project={!!workspace} available={available} config={config} hasConversation={hasConversation}
             disabled={!connected || !config.lead || sending || configuring || resetting}
             onClarify={() => { setClarifying(true); input.current?.focus() }} onStarted={() => { setClarifying(false); onSent() }} />
           {desktop && workspace && <>

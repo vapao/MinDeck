@@ -259,6 +259,32 @@ WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, afterSeq }`。省�
 
 ---
 
+### Room Workflows
+
+输入框的 Workflows 菜单在 Global Room 有三项，在项目 Room 有六项。
+
+| 分组 | 入口 | 行为 |
+|---|---|---|
+| Think & Decide | Clarify | 在输入框显示模式标签，先提问、等用户回答。 |
+| Think & Decide | Make a decision | 填问题、候选项和约束，选择讨论深度与可选反方。支持空话题。 |
+| Think & Decide | Plan review | 由所选参谋审视当前话题已有方案。 |
+| Think & Decide | New project | 仅项目 Room。填写目标即可启动，也可在第二步补充边界、原型、部署约束和评审模型。 |
+| Code & Verify | Review changes | 仅项目 Room。显示 Git 变更数，派只读 scout 审核改动。 |
+| Code & Verify | Simplify | 仅项目 Room。可限定目录、模块或阶段，派只读 scout 给出精简建议。 |
+
+**决策首评。** Quick explore 由 Lead 梳理决策地图与待验证项。Standard 和 High-stakes 选择其他可用模型时，服务端先以全新的参谋会话投递原始问题、候选、约束和反证指令。首评没有历史检索工具，也不接收 Room 消息增量、长期记忆或 Lead 意见。首评完成后，Lead 自动收到反证并给出对比表、异议、至少一个低承诺选项及推翻推荐所需的证据。High-stakes 另列不可逆步骤和止损条件。未选择独立反方时，由 Lead 自行反证。反方失败或空回复时提示降级并由 Lead 接续；用户中断则停止，可重新发起。最后等待用户裁决，只有用户明确要求才记录 ADR。
+
+**项目启动。** 已注册的空项目和空话题可以直接启动。工作区忙碌时等待已有任务结束。用户气泡只显示表单摘要，Lead 按阶段主持，每轮标进度与待确认事项。选择续接时先派 scout 核对已有文档与实跑证据。
+
+| 阶段 | 交付与确认 |
+|---|---|
+| 0 · Requirements | 每轮最多四问，只补缺口。PRD 记录可观察验收标准和首版范围外；用户确认后才进入选型。 |
+| 1 · Tech Stack | 记录版本、理由、弃选项。解决质疑并经用户确认后标记 Reviewed。 |
+| 2 · Data & Invariants | 核对归属、权限、状态与金额等表示，经反例检查和用户确认后标记 Confirmed。此前禁止建库或写迁移；待定实体排除在骨架之外。可选参谋通过 Plan review 在阶段 1、2 提出质疑。 |
+| 3 · Vertical Skeleton | Lead 派 execute 打通一个实体的页面、接口、真实库读写和 E2E 测试。有原型时先确认设计变量，再截图比对。 |
+| 4 · Engineering Handoff | 写入 AGENTS.md，CLAUDE.md 引用它，记录实际版本、实跑命令和分层边界。 |
+| 5 · Handoff Report | 汇报实测结果、待定项和按依赖排序的前三个切片，停止派工。 |
+
 ## 9. 分阶段实施切片
 
 按最小闭环优先切分，**第一片即完整验证「能否替代找项目、找会话」的核心假设**：

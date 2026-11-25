@@ -1,3 +1,4 @@
+import { isIndependentChallenger } from './room-workflows';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -116,7 +117,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     inputSchema: { name: z.string() },
   }, ({ name }) => json(hub.skills!.get(name)));
 
-  if (caller?.roomKind === 'lead' || caller?.roomKind === 'advisor') tool('search_room_history', {
+  if (caller?.roomKind === 'lead' || (caller?.roomKind === 'advisor' && !isIndependentChallenger(store, caller))) tool('search_room_history', {
     description: 'Search this Room’s history across topics by literal text for matching excerpts and seq, or supply aroundSeq for original entries around that seq. aroundSeq takes precedence. limit caps the total entries returned.',
     inputSchema: { query: z.string().trim().min(1).refine((s) => !s.includes('\0'), 'Query contains a null character').optional(), aroundSeq: z.number().int().positive().optional(), limit: z.number().int().min(1).max(100).optional() },
   }, ({ query, aroundSeq, limit }) => {

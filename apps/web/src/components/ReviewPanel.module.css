@@ -106,3 +106,9 @@
   .choice, .options button { min-height: 44px; }
   .chip span, .roleMode button { min-height: 44px; }
 }
+.workflowChoice { min-height: 46px; gap: 10px; }
+.workflowChoice > svg:first-child { margin: 0; flex-shrink: 0; }
+.workflowChoice strong, .workflowChoice small { display: block; }
+.workflowChoice strong { font-size: 13px; font-weight: 500; }
+.workflowChoice small { margin-top: 2px; font-size: 12px; color: var(--text-3); }
+.workflowChoice:disabled { opacity: .5; cursor: default; }
