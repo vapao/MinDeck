@@ -108,14 +108,14 @@ export function useNotifications(locked: boolean) {
       dismissActive()
       if (isForeground()) for (const n of shown.current) n.close()
     }
-    window.addEventListener('popstate', dismissActive)
+    window.addEventListener('mindeck:navigation', dismissActive)
     window.addEventListener('focus', changed)
     window.addEventListener('blur', changed)
     window.addEventListener('online', changed)
     document.addEventListener('visibilitychange', changed)
     return () => {
       report.current = () => {}
-      window.removeEventListener('popstate', dismissActive)
+      window.removeEventListener('mindeck:navigation', dismissActive)
       window.removeEventListener('focus', changed)
       window.removeEventListener('blur', changed)
       window.removeEventListener('online', changed)

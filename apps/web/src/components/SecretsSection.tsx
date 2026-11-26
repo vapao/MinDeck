@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useModal } from './useOverlay'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Eye, EyeOff, KeyRound, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { secretNamePattern, type Secret } from '@mindeck/shared'
@@ -69,10 +70,7 @@ export function SecretsSection() {
 }
 
 function SecretDialog({ secret, onClose, onSaved }: { secret: Secret | null; onClose: () => void; onSaved: (id: string) => void }) {
-  const el = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    if (!el.current!.open) el.current!.showModal()
-  }, [])
+  const el = useModal(onClose)
   const queryClient = useQueryClient()
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
   const [name, setName] = useState(secret?.name ?? '')
@@ -87,18 +85,18 @@ function SecretDialog({ secret, onClose, onSaved }: { secret: Secret | null; onC
     onSuccess: (s) => {
       queryClient.invalidateQueries({ queryKey: ['secrets'] })
       onSaved(s.id)
-      el.current!.close()
+      onClose()
     },
   })
   const scopes = [{ value: '', label: 'Shared', hint: 'Every project' }, ...(workspaces.data ?? []).map((w) => ({ value: w.id, label: w.alias, hint: w.path }))]
   const valid = secret ? true : new RegExp(secretNamePattern).test(name) && value.length > 0
 
   return (
-    <dialog ref={el} className={modal.dialog} style={{ overflow: 'visible', width: 'min(calc(100vw - 32px), 520px)' }} onClose={onClose} onClick={(e) => e.target === el.current && el.current.close()}>
+    <dialog ref={el} className={modal.dialog} style={{ overflow: 'visible', width: 'min(calc(100vw - 32px), 520px)' }} onClick={(e) => e.target === el.current && onClose()}>
       <div className={modal.box}>
         <div className={modal.head}>
           <div className={modal.title}>{secret ? `Edit ${secret.name}` : 'Add secret'}</div>
-          <button type="button" className={modal.close} onClick={() => el.current!.close()} aria-label="Close">
+          <button type="button" className={modal.close} onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
         </div>
@@ -129,7 +127,7 @@ function SecretDialog({ secret, onClose, onSaved }: { secret: Secret | null; onC
           {save.error && <div className={form.error}>{save.error.message}</div>}
         </div>
         <div className={modal.actions}>
-          <button type="button" className={modal.secondary} onClick={() => el.current!.close()}>Cancel</button>
+          <button type="button" className={modal.secondary} onClick={onClose}>Cancel</button>
           <button type="button" className={modal.primary} disabled={!valid || save.isPending} onClick={() => save.mutate()}>Save</button>
         </div>
       </div>

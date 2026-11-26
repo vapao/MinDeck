@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useModal } from '../components/useOverlay'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil, Play, Plus, Power, Trash2, X } from 'lucide-react'
 import { availableProviders, getEffortOptions, modelOptions, permissionModeOptions, type PermissionMode, type ProviderId, type Schedule, type ScheduleConfig, type ScheduleKind } from '@mindeck/shared'
@@ -161,10 +162,7 @@ const tomorrowNine = () => {
 }
 
 function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: () => void }) {
-  const el = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    if (!el.current!.open) el.current!.showModal()
-  }, [])
+  const el = useModal(onClose)
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
   const [input, setDraft] = useState<Omit<ScheduleConfig, 'model' | 'effort'> & { model?: string; effort?: string }>(() => schedule ? { ...config(schedule), allowChildSessions: schedule.allowChildSessions } : {
@@ -182,17 +180,17 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
     mutationFn: (body: ScheduleConfig) => (schedule ? api.updateSchedule(schedule.id, body) : api.createSchedule(body)),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['schedules'] })
-      el.current!.close()
+      onClose()
     },
   })
   const set = (patch: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...patch }))
 
   return (
-    <dialog ref={el} className={modal.dialog} style={{ overflow: 'visible', width: 'min(calc(100vw - 32px), 520px)' }} onClose={onClose} onClick={(e) => e.target === el.current && el.current.close()}>
+    <dialog ref={el} className={modal.dialog} style={{ overflow: 'visible', width: 'min(calc(100vw - 32px), 520px)' }} onClick={(e) => e.target === el.current && onClose()}>
       <div className={modal.box}>
         <div className={modal.head}>
           <div className={modal.title}>{schedule ? 'Edit scheduled task' : 'New scheduled task'}</div>
-          <button type="button" className={modal.close} onClick={() => el.current!.close()} aria-label="Close">
+          <button type="button" className={modal.close} onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
         </div>
@@ -246,7 +244,7 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
           {save.error && <div className={form.error}>{save.error.message}</div>}
         </div>
         <div className={modal.actions}>
-          <button type="button" className={modal.secondary} onClick={() => el.current!.close()}>
+          <button type="button" className={modal.secondary} onClick={onClose}>
             Cancel
           </button>
           <button

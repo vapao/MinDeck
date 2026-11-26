@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
+import { useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
+import { useModal } from './useOverlay'
 import { X } from 'lucide-react'
 import styles from './Dialog.module.css'
 
@@ -42,12 +43,8 @@ export function DialogHost() {
 }
 
 function Modal({ request }: { request: Request }) {
-  const el = useRef<HTMLDialogElement>(null)
   const [text, setText] = useState(request.kind === 'prompt' ? (request.initial ?? '') : '')
   const settled = useRef(false)
-  useEffect(() => {
-    if (!el.current!.open) el.current!.showModal()
-  }, [])
 
   const finish = (value: boolean | string | null | undefined) => {
     if (settled.current) return
@@ -56,11 +53,10 @@ function Modal({ request }: { request: Request }) {
     queue = queue.filter((r) => r !== request)
     emit()
   }
-  // 关闭（×、Escape、遮罩）统一走 onClose；按钮先 finish 再 close，onClose 再来时已 settled 不会覆盖
   const dismiss = () => finish(request.kind === 'alert' ? undefined : null)
+  const el = useModal(dismiss)
   const cancel = () => {
     finish(request.kind === 'confirm' ? false : null)
-    el.current!.close()
   }
   const onSubmit = (e: FormEvent) => {
     e.preventDefault()
@@ -71,14 +67,13 @@ function Modal({ request }: { request: Request }) {
     <dialog
       ref={el}
       className={styles.dialog}
-      onClose={dismiss}
       // 遮罩区域就是 dialog 自身（内容在 .box 里），点到它等于关闭
-      onClick={(e) => e.target === el.current && el.current.close()}
+      onClick={(e) => e.target === el.current && dismiss()}
     >
       <form className={styles.box} onSubmit={onSubmit}>
         <div className={styles.head}>
           <div className={styles.title}>{request.title}</div>
-          <button type="button" className={styles.close} onClick={() => el.current!.close()} aria-label="Close">
+          <button type="button" className={styles.close} onClick={dismiss} aria-label="Close">
             <X size={16} />
           </button>
         </div>
@@ -109,11 +104,10 @@ function Modal({ request }: { request: Request }) {
 }
 
 export function ContentDialog({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => { if (!ref.current!.open) ref.current!.showModal() }, [])
-  return <dialog ref={ref} className={styles.dialog} aria-label={title} onClose={onClose} onClick={(e) => { if (e.target === ref.current) ref.current.close() }}>
+  const ref = useModal(onClose)
+  return <dialog ref={ref} className={styles.dialog} aria-label={title} onClick={(e) => { if (e.target === ref.current) onClose() }}>
     <div className={styles.box}>
-      <div className={styles.head}><span className={styles.title}>{title}</span><button type="button" className={styles.close} aria-label="Close" onClick={() => ref.current?.close()}><X size={16} /></button></div>
+      <div className={styles.head}><span className={styles.title}>{title}</span><button type="button" className={styles.close} aria-label="Close" onClick={onClose}><X size={16} /></button></div>
       {children}
     </div>
   </dialog>

@@ -6,7 +6,7 @@ import { Loading } from '../components/Loading'
 import { skillToken, type PendingRequest, type ProviderId, type Resolution, type SendMessageBody, type Session } from '@mindeck/shared'
 import { api } from '../api'
 import { formatEffort, formatModel, formatTokens, providerName } from '../format'
-import { backToTab, navigate } from '../router'
+import { goBack, navigate } from '../router'
 import { useSessionStream, type StreamItem } from '../session/useSessionStream'
 import { saveDraft } from '../session/drafts'
 import { groupTools, layout, type Entry } from '../session/layout'
@@ -367,7 +367,7 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
   return (
     <div ref={page} className={styles.page}>
       <header className={styles.topbar}>
-        <button type="button" className={styles.back} onClick={() => backToTab()} aria-label="Back">
+        <button type="button" className={styles.back} onClick={() => goBack('/')} aria-label="Back">
           <ChevronLeft size={20} />
         </button>
         <span className={styles.title} title={session?.cwd}>{title}</span>

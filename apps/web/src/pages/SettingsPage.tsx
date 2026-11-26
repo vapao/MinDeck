@@ -4,7 +4,7 @@ import { Check, ChevronLeft, Eye, EyeOff } from 'lucide-react'
 import { availableProviders, providerIds, getEffortOptions, modelOptions, permissionModeOptions, type ProviderId, type Settings, type UpdateSettingsBody } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
-import { backToTab } from '../router'
+import { goBack } from '../router'
 import { isLocalConnection, openProjectFinder, openProjectTerminal, readLocalSettings, saveLocalSettings, type LocalSettings } from '../components/FilePreview'
 import { Select } from '../components/Select'
 import { TtsSettings } from '../components/TtsSettings'
@@ -112,10 +112,10 @@ export function SettingsPage() {
       if (location.hash === '#read-aloud') setTab('features')
     }
     window.addEventListener('hashchange', onLocation)
-    window.addEventListener('popstate', onLocation)
+    window.addEventListener('mindeck:navigation', onLocation)
     return () => {
       window.removeEventListener('hashchange', onLocation)
-      window.removeEventListener('popstate', onLocation)
+      window.removeEventListener('mindeck:navigation', onLocation)
     }
   }, [])
 
@@ -412,7 +412,7 @@ export function SettingsPage() {
   const selectTab = (next: SettingsTab) => {
     setTab(next)
     if (next !== 'mac' && location.hash === '#desktop-helper') {
-      history.replaceState(null, '', location.pathname + location.search)
+      history.replaceState(history.state, '', location.pathname + location.search)
     }
     scrollRef.current?.scrollTo({ top: 0 })
   }
@@ -424,7 +424,7 @@ export function SettingsPage() {
       <div className={`${styles.card} ${layout.card}`}>
         <div className={layout.top}>
           <div className={styles.head}>
-            <button type="button" className={styles.back} onClick={() => backToTab()} aria-label="Back">
+            <button type="button" className={styles.back} onClick={() => goBack('/')} aria-label="Back">
               <ChevronLeft size={18} />
             </button>
             <h1 className={styles.title}>Settings</h1>

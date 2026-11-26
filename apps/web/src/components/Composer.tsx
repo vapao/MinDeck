@@ -1,3 +1,4 @@
+import { useOverlay } from './useOverlay'
 import { useEffect, useImperativeHandle, useRef, useState, type Ref, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, ChevronUp, Workflow, DollarSign, File, Folder, FoldVertical, FolderOpen, Hash, Paperclip, LoaderCircle, MessageSquare, MessageSquarePlus, Sparkles, Square, SquareSlash, SquareTerminal, X } from 'lucide-react'
@@ -166,6 +167,10 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
   // @ 补全：光标位置变化时重新判定；选中目录后保持打开继续往里敲
   const [mention, setMention] = useState<Mention | null>(null)
   const [cursor, setCursor] = useState(0)
+  useOverlay(!!reviewing, () => setReviewing(null))
+  useOverlay(commanding, () => setCommanding(false))
+  useOverlay(switchable && switching, () => setSwitching(false))
+  useOverlay(!!mention, () => setMention(null))
   const mentionList = useRef<HTMLDivElement>(null)
   // 键盘上下选项时把选中项滚进可视区
   useEffect(() => {

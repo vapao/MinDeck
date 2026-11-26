@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useModal } from './useOverlay'
+import { useState, useSyncExternalStore } from 'react'
 import { X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Todo } from '@mindeck/shared'
@@ -45,10 +46,7 @@ export const localDay = (offset = 0) => {
 }
 
 function TodoDialog({ init }: { init: Init }) {
-  const el = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    if (!el.current!.open) el.current!.showModal()
-  }, [])
+  const el = useModal(closeTodo)
   const todo = init.todo
   const [title, setTitle] = useState(todo?.title ?? '')
   const [note, setNote] = useState(todo?.note ?? '')
@@ -60,7 +58,7 @@ function TodoDialog({ init }: { init: Init }) {
   const done = () => {
     queryClient.invalidateQueries({ queryKey: ['todos'] })
     queryClient.invalidateQueries({ queryKey: ['inbox'] })
-    el.current!.close()
+    closeTodo()
   }
   const save = useMutation({
     mutationFn: () => {
@@ -81,11 +79,11 @@ function TodoDialog({ init }: { init: Init }) {
   ]
 
   return (
-    <dialog ref={el} className={modal.dialog} style={{ overflow: 'visible', width: 'min(calc(100vw - 32px), 520px)' }} onClose={closeTodo} onClick={(e) => e.target === el.current && el.current.close()}>
+    <dialog ref={el} className={modal.dialog} style={{ overflow: 'visible', width: 'min(calc(100vw - 32px), 520px)' }} onClick={(e) => e.target === el.current && closeTodo()}>
       <div className={modal.box}>
         <div className={modal.head}>
           <div className={modal.title}>{todo ? 'Edit todo' : 'New todo'}</div>
-          <button type="button" className={modal.close} onClick={() => el.current!.close()} aria-label="Close">
+          <button type="button" className={modal.close} onClick={closeTodo} aria-label="Close">
             <X size={16} />
           </button>
         </div>
@@ -129,7 +127,7 @@ function TodoDialog({ init }: { init: Init }) {
               Delete
             </button>
           )}
-          <button type="button" className={modal.secondary} onClick={() => el.current!.close()}>
+          <button type="button" className={modal.secondary} onClick={closeTodo}>
             Cancel
           </button>
           <button type="button" className={modal.primary} disabled={!title.trim() || save.isPending} onClick={() => save.mutate()}>

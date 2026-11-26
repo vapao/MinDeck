@@ -1,3 +1,4 @@
+import { useOverlay } from './useOverlay'
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, File, Folder, FolderOpen, SquareTerminal, LoaderCircle, MessageSquarePlus, Paperclip, Square, Sparkles, Star, Users, X } from 'lucide-react'
@@ -102,6 +103,8 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
     ? skills.filter((s) => s.name.includes(mention.query.toLowerCase())).map((s) => ({ kind: 'skill', ...s }))
     : [...memberOptions, ...fileOptions]
   const loading = projectMention && entries.isPending
+  useOverlay(!!panel && panel !== 'decision' && panel !== 'new-project', () => setPanel(null))
+  useOverlay(!!mention && (options.length > 0 || loading || mention.kind === '$'), () => setMention(null))
   const selectedIndex = Math.min(index, Math.max(0, options.length - 1))
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => {

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import type { Session } from '@mindeck/shared'
 import { api, readRetry } from '../api'
-import { backToTab, navigate } from '../router'
+import { navigation, navigate } from '../router'
 import { dialog } from '../components/Dialog'
 
 // 会话列表没有走 WS：单用户场景下 5s 轮询足够，也避免为侧栏再开一路订阅
@@ -11,7 +11,7 @@ export const useSessions = () => useQuery({ queryKey: ['sessions'], queryFn: api
 // 同项目最近活跃的 Active 会话优先，其次任意 Active 会话；没别的才回首页。sessions 已按 updatedAt 倒序
 export function leaveSession(sessions: Session[] | undefined, id: string) {
   if (!window.matchMedia('(min-width: 1024px)').matches) {
-    backToTab({ replace: true })
+    navigate(navigation.state().root, { replace: true })
     return
   }
   const cwd = sessions?.find((s) => s.id === id)?.cwd

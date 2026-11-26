@@ -7,6 +7,7 @@ import Markdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { api, fileTargetUrl, type FileTarget, type OutputFile } from '../api'
 import { navigate } from '../router'
+import { overlayEscape, useModal } from './useOverlay'
 import { dialog } from './Dialog'
 import { PreviewCode } from './PreviewCode'
 import { CodeDiff, CodeView } from './CodeView'
@@ -149,7 +150,6 @@ function formatJson(text: string): string | null {
   }).join('')
 }
 function Preview({ target, path, line, attachmentId, image, discard, onDismiss, navigation }: Selected & { onDismiss?: () => void; navigation?: ImageNavigation }) {
-  const ref = useRef<HTMLDialogElement>(null)
   const [selectedMode, setMode] = useState<'diff' | 'file'>()
   const [source, setSource] = useState(!!line)
   const [gallery, setGallery] = useState<{ images: NonNullable<Selected['image']>[]; index: number } | null>(null)
@@ -202,7 +202,6 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
   })
   const writeDisabled = 'workspaceId' in target ? projectFiles.data?.writeDisabled : undefined
   const mode = selectedMode ?? (discard && !q.isPending && (q.isError || q.data?.kind !== 'image') ? 'diff' : 'file')
-  useEffect(() => { ref.current!.showModal() }, [])
   useEffect(() => {
     if (!copied) return
     const timer = setTimeout(() => setCopied(false), 2000)
@@ -322,7 +321,7 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
       surface.removeEventListener('touchcancel', touchEnd, true)
     }
   }, [natural, mode, imageError])
-  const dismiss = () => ref.current!.close()
+  const dismiss = () => onDismiss ? onDismiss() : update({ selected: null })
   const content = q.data?.content?.replace(/\r\n/g, '\n')
   const dirty = draft !== null
   const edit = (value: string) => {
@@ -339,6 +338,11 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
     return () => { confirmLeave = null }
   }, [onDismiss])
   const requestClose = async () => { if (await confirmDiscard()) dismiss() }
+  const ref = useModal(dismiss, () => {
+    if (!dirty) return false
+    void requestClose()
+    return true
+  })
   const save = async () => {
     if (draft === null || saving || writeDisabled) return
     setSaving(true)
@@ -372,6 +376,7 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
   const bindHtmlImages = (frame: HTMLIFrameElement) => {
     const doc = frame.contentDocument
     if (!doc) return
+    doc.addEventListener('keydown', overlayEscape)
     const isImageLink = (link: HTMLAnchorElement) => /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i.test(new URL(link.href).pathname)
     const imageUrl = (img: HTMLImageElement) => {
       const link = img.closest<HTMLAnchorElement>('a[href]')
@@ -455,7 +460,7 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
     </footer>}
     </>}
   </>
-  const preview = <dialog ref={ref} className={`${modal.dialog} ${styles.preview} ${mode === 'file' && file?.kind === 'image' ? styles.imagePreview : ''}`} onClose={() => onDismiss ? onDismiss() : update({ selected: null })} onCancel={(e) => { if (dirty) { e.preventDefault(); void requestClose() } }} onClick={(e) => { if (e.target === ref.current) void requestClose() }} onKeyDown={(e) => {
+  const preview = <dialog ref={ref} className={`${modal.dialog} ${styles.preview} ${mode === 'file' && file?.kind === 'image' ? styles.imagePreview : ''}`} onClick={(e) => { if (e.target === ref.current) void requestClose() }} onKeyDown={(e) => {
       if (!navigation || e.altKey || e.ctrlKey || e.metaKey || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return
       e.preventDefault()
       navigation.step(e.key === 'ArrowLeft' ? -1 : 1)

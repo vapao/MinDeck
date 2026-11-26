@@ -1,9 +1,10 @@
+import { useModal } from '../components/useOverlay'
 import { RoomDraftBadge } from '../components/RoomDraftBadge'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight, CornerLeftUp, Folder, FolderOpen, FolderPlus, MessagesSquare, MessageSquarePlus, Pencil, SquareTerminal, Trash2, X } from 'lucide-react'
 import { api } from '../api'
-import { backToTab, navigate, roomPath } from '../router'
+import { goBack, navigate, roomPath } from '../router'
 import { dialog } from '../components/Dialog'
 import { openProjectFinder, openProjectTerminal } from '../components/FilePreview'
 import { openNewSession } from '../components/NewSessionDialog'
@@ -36,7 +37,7 @@ export function WorkspacesPage() {
     <div className={styles.page}>
       <div className={`${styles.card} ${layout.card}`}>
         <div className={styles.head}>
-          <button type="button" className={styles.back} onClick={() => backToTab()} aria-label="Back">
+          <button type="button" className={styles.back} onClick={() => goBack('/')} aria-label="Back">
             <ChevronLeft size={18} />
           </button>
           <h1 className={styles.title}>Projects</h1>
@@ -91,10 +92,7 @@ export function WorkspacesPage() {
 
 // 目录浏览弹窗：一层一层进，选中当前目录后填别名（默认目录名）。加完大概率要开工，直接去新建会话并选中它
 function DirPicker({ onClose }: { onClose: () => void }) {
-  const el = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    if (!el.current!.open) el.current!.showModal()
-  }, [])
+  const el = useModal(onClose)
   const queryClient = useQueryClient()
   const [path, setPath] = useState<string | undefined>(undefined)
   const [alias, setAlias] = useState('')
@@ -104,7 +102,7 @@ function DirPicker({ onClose }: { onClose: () => void }) {
     onSuccess: (workspace) => {
       queryClient.invalidateQueries({ queryKey: ['workspaces'] })
       queryClient.invalidateQueries({ queryKey: ['rooms'] })
-      el.current!.close()
+      onClose()
       openNewSession(workspace.path)
     },
   })
@@ -115,11 +113,11 @@ function DirPicker({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <dialog ref={el} className={modal.dialog} style={{ width: 'min(calc(100vw - 32px), 560px)' }} onClose={onClose} onClick={(e) => e.target === el.current && el.current.close()}>
+    <dialog ref={el} className={modal.dialog} style={{ width: 'min(calc(100vw - 32px), 560px)' }} onClick={(e) => e.target === el.current && onClose()}>
       <div className={modal.box}>
         <div className={modal.head}>
           <div className={modal.title}>Add project</div>
-          <button type="button" className={modal.close} onClick={() => el.current!.close()} aria-label="Close">
+          <button type="button" className={modal.close} onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
         </div>
@@ -150,7 +148,7 @@ function DirPicker({ onClose }: { onClose: () => void }) {
           {(dirs.error ?? create.error) && <div className={styles.error}>{(dirs.error ?? create.error)!.message}</div>}
         </div>
         <div className={modal.actions}>
-          <button type="button" className={modal.secondary} onClick={() => el.current!.close()}>
+          <button type="button" className={modal.secondary} onClick={onClose}>
             Cancel
           </button>
           <button

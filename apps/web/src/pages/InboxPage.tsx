@@ -4,7 +4,7 @@ import { AlarmClock, ArrowUpRight, ChevronLeft, CircleHelp, FileText, Folder, In
 import type { InboxResponse, PendingRequest, Report, Resolution, Session, Todo } from '@mindeck/shared'
 import { api, readRetry } from '../api'
 import { formatModel } from '../format'
-import { navigate, usePathname } from '../router'
+import { goBack, navigate, usePathname } from '../router'
 import { useSessions } from '../session/useSessions'
 import { useInbox } from '../session/useInbox'
 import { useMediaQuery } from '../session/useMediaQuery'
@@ -72,15 +72,19 @@ function headline(item: Item): { kind: string; title: string; line: string } {
 export function InboxPage() {
   const pathname = usePathname()
   const desktop = useMediaQuery('(min-width: 1024px)')
-  const [filter, setFilter] = useState<Filter>('all')
+  const selectedKey = pathname.match(/^\/inbox\/((?:request|report|todo)\/[^/]+)$/)?.[1]
+  const client = useQueryClient()
+  const [filter, setFilter] = useState<Filter>(() =>
+    selectedKey && toItems(client.getQueryData<InboxResponse>(['inbox', true])).some(item => item.key === selectedKey) ? 'done' : 'all')
   const [previousPath, setPreviousPath] = useState(pathname)
   const inbox = useInbox()
-  const done = useQuery({ queryKey: ['inbox', true], queryFn: ({ signal }) => api.inbox(true, { signal }), ...readRetry, enabled: filter === 'done' })
+  const open = toItems(inbox.data)
+  const findHandled = !desktop && !!selectedKey && inbox.isSuccess && !open.some(item => item.key === selectedKey)
+  const done = useQuery({ queryKey: ['inbox', true], queryFn: ({ signal }) => api.inbox(true, { signal }), ...readRetry, enabled: filter === 'done' || findHandled })
   const sessions = useSessions()
   const list = useRef<HTMLDivElement>(null)
   useAutoHideScrollbar(list)
 
-  const open = toItems(inbox.data)
   const counts = { blocking: 0, decide: 0, report: 0, todo: 0 }
   for (const item of open) counts[item.type]++
   const shown = filter === 'done'
@@ -88,18 +92,18 @@ export function InboxPage() {
     : open.filter((item) => filter === 'all' || item.type === filter)
   const ordered = filter === 'done' ? shown : sections.flatMap((s) => shown.filter((item) => item.type === s.type))
 
-  const selectedKey = pathname.match(/^\/inbox\/((?:request|report|todo)\/[^/]+)$/)?.[1]
   if (pathname !== previousPath) {
     setPreviousPath(pathname)
     // 通知链接可以跨过当前筛选；从列表点选仍保留原筛选。
     if (selectedKey && filter !== 'all' && !ordered.some((item) => item.key === selectedKey)) setFilter('all')
   }
   // 桌面没选时默认看第一条；选中的那条处理掉后从列表消失，顺延到下一条
-  const selected = ordered.find((item) => item.key === selectedKey) ?? (desktop ? ordered[0] : undefined)
+  const selected = ordered.find((item) => item.key === selectedKey) ?? (desktop ? ordered[0] : toItems(done.data).find(item => item.key === selectedKey))
   const next = () => {
     const i = ordered.findIndex((item) => item.key === selected?.key)
     const after = ordered[i + 1] ?? ordered[i - 1]
-    navigate(desktop && after ? `/inbox/${after.key}` : '/', { replace: true })
+    if (desktop && after) navigate(`/inbox/${after.key}`, { replace: true })
+    else if (selectedKey) goBack('/')
   }
   const sessionOf = (id: string | null) => (id ? sessions.data?.find((s) => s.id === id) : undefined)
 
@@ -142,18 +146,20 @@ export function InboxPage() {
     })
   )
 
-  if (!desktop && selected) {
+  if (!desktop && selectedKey) {
     return (
       <div className={styles.mobileDetail}>
         <header className={styles.mobileTop}>
-          <button type="button" className={styles.back} onClick={() => navigate('/')} aria-label="Back">
+          <button type="button" className={styles.back} onClick={() => goBack('/')} aria-label="Back">
             <ChevronLeft size={30} />
           </button>
-          <span className={styles.mobileTitle}>{headline(selected).kind}</span>
-          {sessionIdOf(selected) && <OpenSession id={sessionIdOf(selected)!} />}
+          <span className={styles.mobileTitle}>{selected ? headline(selected).kind : 'Inbox'}</span>
+          {selected && sessionIdOf(selected) && <OpenSession id={sessionIdOf(selected)!} />}
         </header>
         <div className={styles.mobileBody}>
-          <Detail item={selected} session={sessionOf(sessionIdOf(selected))} onHandled={next} />
+          {selected ? <Detail item={selected} session={sessionOf(sessionIdOf(selected))} onHandled={next} />
+            : inbox.isPending || (findHandled && done.isPending) ? <Loading label="Loading item…" />
+            : <div className={styles.empty}>{inbox.error?.message ?? done.error?.message ?? 'This item is no longer available.'}</div>}
         </div>
       </div>
     )

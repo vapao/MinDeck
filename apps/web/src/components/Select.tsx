@@ -1,3 +1,4 @@
+import { useOverlay } from './useOverlay'
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import styles from './Select.module.css'
@@ -20,6 +21,7 @@ type Props = {
 // 原生 <select> 的弹层不跟随主题，这里用按钮 + 自绘列表替代；键盘：上下 / Enter / Escape，与 Composer 的 @ 弹层一致
 export function Select({ value, options, onChange, disabled, ariaLabel, variant = 'default', placeholder = 'Select', searchable }: Props) {
   const [open, setOpen] = useState(false)
+  useOverlay(open, () => { setOpen(false); trigger.current?.focus() })
   const [active, setActive] = useState(0)
   const [query, setQuery] = useState('')
   const root = useRef<HTMLDivElement>(null)
@@ -73,6 +75,7 @@ export function Select({ value, options, onChange, disabled, ariaLabel, variant 
         if (shown[active]) pick(shown[active].value)
         break
       case 'Escape':
+        e.stopPropagation()
         // 在弹窗里时，Escape 只收起下拉，不关外层 <dialog>
         e.preventDefault()
         setOpen(false)
