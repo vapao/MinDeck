@@ -104,7 +104,7 @@ export function useDiscardChange(target: FileTarget, files: ChangedFile[], busy:
       await dialog.alert({ title: 'Could not discard changes', message: (err as Error).message })
       return false
     } finally {
-      await Promise.all(['changes', 'diff', 'file', 'projectFiles', 'output'].map((key) => client.invalidateQueries({ queryKey: [key] })))
+      await Promise.all(['changes', 'diff', 'projectFiles', 'output'].map((key) => client.invalidateQueries({ queryKey: [key] })))
     }
   }
 }

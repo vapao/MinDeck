@@ -9,8 +9,9 @@ import type { OutgoingMessage } from '../providers/types';
 import { createPush } from '../push';
 import { createAttachmentStore } from '../store/attachments';
 import { openStore } from '../store/db';
+import { uploadStream } from './upload-stream';
 
-test('dispatch and steer pass file paths only to the provider and keep native images separate', (t) => {
+test('dispatch and steer pass file paths only to the provider and keep native images separate', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'mindeck-message-files-'));
   const store = openStore(':memory:');
   const files = createAttachmentStore(store, join(root, 'uploads'));
@@ -22,8 +23,8 @@ test('dispatch and steer pass file paths only to the provider and keep native im
   store.setDeepseekApiKey('test');
   for (const provider of ['codex', 'deepseek'] as const) {
     const session = hub.createSession(provider, root, provider === 'deepseek' ? { model: 'deepseek-v4-pro' } : {});
-    const file = files.save(session.id, 'notes.txt', 'text/plain', Buffer.from('notes'));
-    const image = files.save(session.id, 'photo.jpg', 'image/jpeg', Buffer.from('jpg'));
+    const file = await files.saveStream(session.id, 'notes.txt', 'text/plain', uploadStream('notes'));
+    const image = await files.saveStream(session.id, 'photo.jpg', 'image/jpeg', uploadStream('jpg'));
     const result = hub.sendMessage(session.id, '', [file.id]);
     assert.equal(result.steered, false);
     const plain = sent.at(-1)!;

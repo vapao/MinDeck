@@ -14,6 +14,7 @@ import { createServices } from '../services';
 import { createScheduler } from '../schedules';
 import { mindeckMcpFor, createMcpServer } from '../mcp';
 import type { MessageSource } from '@mindeck/shared';
+import { uploadStream } from './upload-stream';
 
 // Agent 补读历史时不能把其他会话的消息当成用户授权；来源使用发送时快照，旧记录不补猜。
 test('get_session preserves message origins and leaves legacy origins unknown', async () => {
@@ -100,7 +101,7 @@ test('get_session pages backwards without gaps or messages after the review cuto
     store.createWorkspace({ id: 'workspace', path: dir, alias: 'test', createdAt: new Date().toISOString() });
     const source = hub.createSession('codex', dir);
     const reviewer = hub.createSession('codex', dir);
-    const attachment = attachments.save(source.id, 'decision.png', 'image/png', Buffer.from('image'));
+    const attachment = await attachments.saveStream(source.id, 'decision.png', 'image/png', uploadStream('image'));
     const expected = [];
     for (let i = 0; i < 95; i++) {
       expected.push(store.appendEvent(source.id, i % 2 === 0

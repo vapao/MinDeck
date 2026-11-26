@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -15,7 +15,7 @@ function extension(name: string, mime: string) {
   return /^\.[a-z0-9]{1,12}$/i.test(suffix) ? suffix.toLowerCase() : '';
 }
 
-function checkSize(size: number, truncated = false) {
+function checkSize(size: number, truncated: boolean) {
   if (truncated || size > maxAttachmentBytes) throw new HubError(413, 'Attachment exceeds the 50 MiB limit');
 }
 
@@ -34,19 +34,6 @@ export function createAttachmentStore(store: Store, root: string) {
   }
 
   return {
-    save(sessionId: string, name: string, mime: string, bytes: Buffer) {
-      checkSize(bytes.length);
-      const { attachment, ext, path, mode } = prepare(sessionId, name, mime);
-      try {
-        writeFileSync(path, bytes, { mode });
-        attachment.size = bytes.length;
-        store.createAttachment(attachment, ext);
-        return attachment;
-      } catch (error) {
-        rmSync(path, { force: true });
-        throw error;
-      }
-    },
     async saveStream(sessionId: string, name: string, mime: string, stream: Readable & { truncated: boolean }) {
       const { attachment, ext, path, mode } = prepare(sessionId, name, mime);
       const output = createWriteStream(path, { mode });

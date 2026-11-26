@@ -38,7 +38,7 @@ export function FilesPanel({ target, active, version, busy, activity }: Props) {
     enabled: active && !!query,
   })
   const searching = !!search.trim()
-  const invalidate = () => Promise.all(['projectFiles', 'changes', 'diff', 'file', 'output'].map((key) => client.invalidateQueries({ queryKey: [key] })))
+  const invalidate = () => Promise.all(['projectFiles', 'changes', 'diff', 'output'].map((key) => client.invalidateQueries({ queryKey: [key] })))
   const create = async (parent: string, dir: boolean) => {
     if (disabled) return
     setWriting(true)

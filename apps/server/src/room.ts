@@ -1,6 +1,6 @@
 import { mkdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { defaultRoomReviewer, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomActivity, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type MemoryScope, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomDecision, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared';
+import { defaultRoomReviewer, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomActivity, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type MemoryScope, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomDecision, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session, type Settings } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import type { Store } from './store/db';
 import { listChanges, listEntries, scoutChangesContext } from './changes';
@@ -62,8 +62,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
   }
   const deliveredMemory = new Map<RoomProvider, string>();
   const requireAvailable = hub.requireAvailable;
-  function roomOptions() {
-    const settings = hub.settings();
+  function roomOptions(settings = hub.settings()) {
     const available = roomProviders.filter((p) => !getProviderUnavailableReason(settings, p));
     const lead = store.getState<RoomProvider>(stateKey('lead')) ?? settings.room.defaultLead;
     const enabled = store.getState<RoomProvider[]>(stateKey('enabled')) ?? [lead];
@@ -71,7 +70,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const speakers = enabled.length === 1 && enabled[0] === lead && current ? [current] : enabled.filter((p) => available.includes(p));
     return { available, config: { lead: current, enabled: speakers } };
   }
-  const config = (): RoomConfig => roomOptions().config;
+  const config = (settings?: Settings): RoomConfig => roomOptions(settings).config;
   const currentLead = () => {
     const provider = config().lead;
     return store.roomMembers(roomId).find((m) => m.provider === provider);
@@ -379,7 +378,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     forget(id: string) {
       if (!store.deleteMemory(projectId, id)) throw new HubError(404, 'Memory not found');
     },
-    activity: () => roomActivity({ config: config(), ...participants() }),
+    activity: (settings: Settings) => roomActivity({ config: config(settings), ...participants() }),
     isQuiet() {
       const floor = store.topicFloorSeq(roomId);
       return !deferred.size && ![...tasks.values()].some((start) => start.seq > floor)
@@ -585,9 +584,10 @@ export function createRooms(store: Store, hub: Hub, attachments: AttachmentStore
   return {
     get,
     list(): RoomSummary[] {
+      const settings = hub.settings();
       const summary = (workspace: Workspace | null): RoomSummary => {
         const roomId = workspace?.id ?? globalRoomId;
-        return { roomId, workspace, ...get(roomId).activity(), ...store.roomHistorySummary(roomId) };
+        return { roomId, workspace, ...get(roomId).activity(settings), ...store.roomHistorySummary(roomId) };
       };
       const projects = store.listWorkspaces().map(summary);
       return [summary(null), ...projects.sort((a, b) => (b.lastEntryAt ?? '').localeCompare(a.lastEntryAt ?? ''))];

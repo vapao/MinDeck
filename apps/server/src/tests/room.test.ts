@@ -24,6 +24,7 @@ import { createScheduler } from '../schedules';
 import { createServices } from '../services';
 import { createAttachmentStore } from '../store/attachments';
 import { openStore } from '../store/db';
+import { uploadStream } from './upload-stream';
 
 function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async () => []) {
   const root = mkdtempSync(join(tmpdir(), 'mindeck-room-'));
@@ -312,7 +313,7 @@ test('a pre-upgrade Gemini advisor with an empty last turn rotates without a pri
 
 test('advisor receives new task result after speaking during the scout, including on replay and across pages', async (t) => {
   const { room, hub, live, project, reply, store, attachments } = fixture(t);
-  const file = attachments.save('room', 'capture.png', 'image/png', Buffer.from('capture'));
+  const file = await attachments.saveStream('room', 'capture.png', 'image/png', uploadStream('capture'));
   assert.deepEqual((await room.send({ text: 'find the call site' })).speakers, ['codex']);
   const lead = room.state().members.codex!;
   assert.equal(lead.spawnGranted, true);
@@ -766,7 +767,7 @@ test('DeepSeek availability and image constraints are enforced before appending 
   const settings = hub.settings();
   hub.updateSettings({ ...settings, deepseek: { ...settings.deepseek, apiKey: 'test', model: 'deepseek-v4-pro' } });
   room.configure({ lead: 'deepseek', enabled: ['deepseek', 'claude'] });
-  const file = attachments.save('room', 'photo.png', 'image/png', Buffer.from('test'));
+  const file = await attachments.saveStream('room', 'photo.png', 'image/png', uploadStream('test'));
   await assert.rejects(room.send({ text: '@all', attachmentIds: [file.id] }), { statusCode: 400, message: /Remove the image or deselect/ });
   assert.deepEqual(room.page().entries, before);
   assert.deepEqual((await room.send({ text: '@gemini', attachmentIds: [file.id] })).speakers, ['gemini']);
@@ -1064,6 +1065,24 @@ test('existing global and project Rooms follow the default until a lead is selec
   assert.deepEqual(project.config(), { lead: 'claude', enabled: ['claude'] });
 });
 
+test('each Room list reads settings once and applies the current default and each project lead', (t) => {
+  const { rooms, hub, store, project } = fixture(t);
+  store.createWorkspace({ id: 'other', path: join(project, 'other'), alias: 'Other', createdAt: new Date().toISOString() });
+  rooms.get('w').configure({ lead: 'claude' });
+  rooms.get('other').configure({ lead: 'gemini' });
+  const settings = hub.settings();
+  const reads = t.mock.method(hub, 'settings');
+  function listLeads() {
+    reads.mock.resetCalls();
+    const leads = Object.fromEntries(rooms.list().map(({ roomId, lead }) => [roomId, lead]));
+    assert.equal(reads.mock.callCount(), 1);
+    return leads;
+  }
+  assert.deepEqual(listLeads(), { global: 'codex', w: 'claude', other: 'gemini' });
+  hub.updateSettings({ ...settings, room: { defaultLead: 'agy-claude' }, claude: { ...settings.claude, enabled: false } });
+  assert.deepEqual(listLeads(), { global: 'agy-claude', w: 'codex', other: 'gemini' });
+});
+
 test('Rooms follow the available fallback and return to the preferred lead when it recovers', (t) => {
   const { room, rooms, hub } = fixture(t);
   const project = rooms.get('w');
@@ -1186,7 +1205,7 @@ test('Room Clarify accepts attachments or current-topic context and Plan review 
   const clarify = () => room.send({ text: '', workflow: 'clarify' });
   const plan = () => room.review({ kind: 'plan', provider: 'claude', focus: 'Check @all assumptions' });
   await assert.rejects(clarify, /Message or attachments required/);
-  const file = attachments.save('room', 'idea.txt', 'text/plain', Buffer.from('first idea'));
+  const file = await attachments.saveStream('room', 'idea.txt', 'text/plain', uploadStream('first idea'));
   await room.send({ text: '', workflow: 'clarify', attachmentIds: [file.id] });
   const lead = room.state().members.codex!;
   const prompt = live.get(lead.id)!.sent[0].text;

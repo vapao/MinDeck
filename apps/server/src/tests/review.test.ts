@@ -15,6 +15,7 @@ import { createScheduler } from '../schedules';
 import { createMcpServer, mindeckMcpFor } from '../mcp';
 import type { OutgoingMessage, StartOptions } from '../providers/types';
 import { reviewContext, reviewResponseInstructions } from '../review';
+import { uploadStream } from './upload-stream';
 
 // 旧版设置仍可读写，旧客户端省略 reviewer 时保留原值。
 test('review provider persists and omitted settings preserve the saved choice', () => {
@@ -115,12 +116,12 @@ function fixture(t: TestContext) {
   return { store, hub, files, root, sent, restart };
 }
 
-test('inline workflows inject instructions only into provider input and retain attachments and source on replay', (t) => {
+test('inline workflows inject instructions only into provider input and retain attachments and source on replay', async (t) => {
   const { hub, store, files, root, sent } = fixture(t);
   const session = hub.createSession('claude', root);
   const workflow = { kind: 'clarify' } as const;
   assert.throws(() => hub.sendUserMessage(session.id, { text: '', workflow }), /idea or attachment/);
-  const image = files.save(session.id, 'idea.png', 'image/png', Buffer.from('image'));
+  const image = await files.saveStream(session.id, 'idea.png', 'image/png', uploadStream('image'));
   const text = 'Could the inbox be easier to use?';
   hub.sendUserMessage(session.id, { text, attachmentIds: [image.id], workflow });
   assert.deepEqual(store.eventsAfter(session.id, 0)[0].payload, { text, attachments: [image], source: { kind: 'user' }, workflow });
@@ -151,7 +152,7 @@ test('coordinate rejects invalid configuration and requires a goal in an empty c
     assert.throws(() => start(config), { statusCode: 400 });
   }
   const plan = { stopAt: 'plan' };
-  const attachment = files.save(id, 'goal.txt', 'text/plain', Buffer.from('goal'));
+  const attachment = await files.saveStream(id, 'goal.txt', 'text/plain', uploadStream('goal'));
   assert.throws(() => start(plan, ' ', [attachment.id]), /goal/);
   assert.throws(() => start(plan, 'Investigate', ['missing']), { statusCode: 400 });
   await hub.withIdleRepository(root, async () => { assert.throws(() => start(plan), { statusCode: 409 }); });
@@ -203,7 +204,7 @@ test('coordinate grants only the coordinator, normalizes metadata and keeps inst
   assert.equal(hub.canSpawn(id), true);
 });
 
-test('separate workflows use the requested reviewer or cross-provider default and deliver only requested callbacks', (t) => {
+test('separate workflows use the requested reviewer or cross-provider default and deliver only requested callbacks', async (t) => {
   const { hub, store, files, root, sent } = fixture(t);
   store.setDeepseekApiKey('test');
   hub.updateSettings({ ...hub.settings(), reviewer: { provider: 'deepseek' } });
@@ -216,7 +217,7 @@ test('separate workflows use the requested reviewer or cross-provider default an
   ] as const) {
     const parent = hub.createSession(parentProvider, root);
     store.setSessionTitle(parent.id, 'Architecture discussion');
-    const file = files.save(parent.id, 'scope.txt', 'text/plain', Buffer.from('scope'));
+    const file = await files.saveStream(parent.id, 'scope.txt', 'text/plain', uploadStream('scope'));
     store.appendEvent(parent.id, { type: 'message.user', payload: { text: 'Parent scope', source: { kind: 'user' }, attachments: [file] } });
     store.appendEvent(parent.id, { type: 'message.completed', payload: { messageId: 'idea', text: 'Assistant proposal' } });
     store.setSessionStatus(parent.id, 'error');

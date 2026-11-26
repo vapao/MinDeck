@@ -356,7 +356,7 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
         if (!await dialog.confirm({ title: 'File changed on disk', message: 'It was modified after you started editing, possibly by the agent. Overwrite it with your version?', ok: 'Overwrite', danger: true })) return
         await api.saveProjectFile(target, body)
       }
-      await Promise.all(['projectFiles', 'changes', 'diff', 'file', 'output'].map((key) => client.invalidateQueries({ queryKey: [key] })))
+      await Promise.all(['projectFiles', 'changes', 'diff', 'output'].map((key) => client.invalidateQueries({ queryKey: [key] })))
       setDraft(null)
     } catch (err) {
       await dialog.alert({ title: 'Could not save file', message: (err as Error).message })
