@@ -220,6 +220,7 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 - 「Auto-approve child sessions for future runs」默认关闭，已有任务按关闭读取。打开并确认后，定时触发和 Run now 都在发送首条消息前给新主会话授予派生权限；主会话可多次调用 `create_session` 并接收不限次数的自动结果回调。子会话使用所选 Provider 的默认权限模式，派生授权只给主会话。修改任务开关从下次运行生效，已启动的主会话可在会话顶栏单独撤销授权。MCP 新建任务默认关闭，修改任务保留现有授权，开关由用户在 Automations 编辑。
 - Run now 立即执行一次，不影响下次执行时间。
 - MCP（`src/mcp.ts`）：`list_schedules` / `create_schedule(name, provider, prompt, kind, time, workspace?, model?, effort?)` / `update_schedule(id, …)`（只改传入字段）/ `delete_schedule(id)`。写操作先校验再由 Hub 在调用方会话弹审批卡，**每次都弹，不提供"本会话允许"**（任务会无人值守执行）；Provider 侧免审。model / effort 省略取设置默认值并存成具体值；权限模式创建时取该 Provider 设置里的默认值，卡上展示，MCP 不能改（换 Provider 也保留原值），要改只能在页面上。不暴露 Run now。
+- Room 中，当前 Lead 可直接调用这四个工具。项目 Room 仅列出和管理绑定项目的任务，创建时可省略 `workspace`。Global Room 可管理所有已注册项目的任务，创建时必须指定项目路径。创建、修改、删除均在发起调用的 Room 输入框上方逐次审批，可批准一次或拒绝；跨项目请求在弹卡前驳回。如果等待期间切换了 Lead，或待修改、删除的任务配置已变化，需要重新发起。参谋与 Scout 无这些工具。
 - 未做：任意 cron 表达式、自选星期、完成推送。
 
 ## Inbox（2026-11-04）

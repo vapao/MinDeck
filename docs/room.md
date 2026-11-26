@@ -40,6 +40,7 @@
 - **允许的工具**：
   - Room 专属 MCP：`room_dispatch`（派发后台探路/执行任务）；R2 增加 `search_room_history`（检索远期讨论）与 `remember` / `forget`（共享长期记忆）；
   - 既有编排与全局只读 MCP：`list_workspaces`、`get_session`、`send_message`、`interrupt`、`list_services`、`get_service_log`、`add_todo`。
+  - Automations MCP：当前 Lead 可用 `list_schedules`、`create_schedule`、`update_schedule`、`delete_schedule`。项目 Room 只管理绑定项目，Global Room 管理已注册项目，创建时需显式指定 `workspace`。三项写操作都在本 Room 输入框上方请求单次审批，拒绝结果直接返回 Lead。立即运行、修改权限模式和自动批准子会话开关仅在 Automations 页面操作。
 - **限制**：禁止在 `data/room/` 内直接写业务代码；凡涉及具体项目的代码调查与修改，均通过 `room_dispatch` 派往对应 `workspace` 执行，确保目标仓库的 `AGENTS.md` / `CLAUDE.md` 与技能正常加载，且不污染群聊上下文。
 
 ### 3.2 参谋成员（Advisors）

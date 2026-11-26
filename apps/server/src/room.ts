@@ -72,6 +72,10 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     return { available, config: { lead: current, enabled: speakers } };
   }
   const config = (): RoomConfig => roomOptions().config;
+  const currentLead = () => {
+    const provider = config().lead;
+    return store.roomMembers(roomId).find((m) => m.provider === provider);
+  };
   const broadcast = (msg: RoomServerMessage) => { for (const listener of listeners) listener(msg); };
   const publish = (entry: RoomEntry) => broadcast({ type: 'room.entry', entry });
   const projectId = roomId === globalRoomId ? null : roomId;
@@ -365,7 +369,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       if (challenge) finishChallenge(hub.getSession(challenge.sessionId));
       wakeLead(latestResult());
     },
-    state, config, listMemories,
+    state, config, currentLead, listMemories,
     remember(text: string, scope?: MemoryScope) {
       return store.createMemory(scope === 'global' ? null : projectId, memoryText(text));
     },
@@ -531,8 +535,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     },
     dispatch(caller: string, { workspace, mode, goal, title, skills, provider = 'codex' }: RoomDispatchBody) {
       awaitChallenge();
-      const current = config().lead;
-      const lead = store.roomMembers(roomId).find((m) => m.provider === current);
+      const lead = currentLead();
       if (lead?.sessionId !== caller || store.getSession(caller)?.roomKind !== 'lead') throw new HubError(403, 'Only the current Room lead can dispatch');
       const project = workspace === undefined ? boundWorkspace() : store.getWorkspaceByPath(workspace);
       if (!project) throw new HubError(400, 'Select a registered workspace');

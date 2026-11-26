@@ -1,14 +1,15 @@
 import { isIndependentChallenger } from './room-workflows';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { FastifyInstance } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { globalRoomId, providerIds, effortOptions, modelOptions, secretNamePattern, skillNamePattern, type ScheduleConfig } from '@mindeck/shared';
+import { globalRoomId, providerIds, effortOptions, modelOptions, secretNamePattern, skillNamePattern, type Schedule, type ScheduleConfig } from '@mindeck/shared';
 import { toEntry } from './conversation';
 import { HubError, type createHub } from './hub';
-import type { Store } from './store/db';
+import { scheduleConfig, type Store } from './store/db';
 import type { Services } from './services';
 import type { createScheduler } from './schedules';
 import type { MindeckMcp } from './providers/types';
@@ -80,13 +81,6 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     if (!workspace) throw new HubError(400, `${cwd} is not a MinDeck project; see list_workspaces`);
     return workspace;
   };
-  // 定时任务会在无人值守时执行，写操作每次都由 Hub 弹卡，不提供"本会话允许"
-  const approve = async (toolName: string, input: Record<string, unknown>, description: string) => {
-    const resolution = await hub.createPending(callerId, { kind: 'approval', toolName, toolUseId: randomUUID(), input, description, sessionAllowPatterns: [], suggestions: [] }, signal);
-    if (resolution?.kind !== 'approval' || resolution.decision === 'deny') throw new HubError(403, 'The user did not approve this change');
-    signal.throwIfAborted();
-  };
-  const scheduleView = ({ workspaceId, ...s }: ScheduleConfig & Record<string, unknown>) => ({ ...s, workspace: store.getWorkspace(workspaceId)?.path ?? null, model: s.model || 'Default', effort: s.effort || 'Default' });
 
   if (hub.isWorkflowSession(callerId)) {
     tool('submit_review_result', {
@@ -395,12 +389,52 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     return json({ ...log, text: parts.slice(-lines).join('\n') + (trailingNewline ? '\n' : ''), truncated });
   });
 
+  const leadRoomId = caller?.roomKind === 'lead' ? caller.roomId ?? globalRoomId : undefined;
+  function checkScheduleLead() {
+    if (leadRoomId !== undefined && rooms?.get(leadRoomId).currentLead()?.sessionId !== callerId) {
+      throw new HubError(403, 'Only the current Room lead can manage scheduled tasks');
+    }
+  }
+  function scheduleWorkspaceId(path?: string) {
+    if (leadRoomId === undefined) return project(path).id;
+    if (leadRoomId === globalRoomId) {
+      if (path === undefined) throw new HubError(400, 'Specify a registered workspace in the Global Room');
+      return project(path).id;
+    }
+    if (path !== undefined && project(path).id !== leadRoomId) throw new HubError(403, 'Workspace is outside this Room');
+    return leadRoomId;
+  }
+  const visibleSchedule = ({ workspaceId }: Schedule) => leadRoomId === undefined ||
+    (leadRoomId === globalRoomId ? !!store.getWorkspace(workspaceId) : workspaceId === leadRoomId);
+  function getSchedule(id: string) {
+    const current = store.getSchedule(id);
+    if (!current || !visibleSchedule(current)) throw new HubError(404, 'Scheduled task not found');
+    return current;
+  }
+  // 定时任务会在无人值守时执行，写操作每次都由 Hub 弹卡，不提供"本会话允许"
+  const approve = async (toolName: string, input: Record<string, unknown>, description: string, current?: Schedule) => {
+    const resolution = await hub.createPending(callerId, { kind: 'approval', toolName, toolUseId: randomUUID(), input, description, sessionAllowPatterns: [], suggestions: [] }, signal);
+    if (resolution?.kind !== 'approval' || resolution.decision === 'deny') throw new HubError(403, 'The user did not approve this change');
+    signal.throwIfAborted();
+    if (leadRoomId === undefined) return;
+    if (resolution.decision !== 'allow_once') throw new HubError(403, 'This change requires one-time approval');
+    checkScheduleLead();
+    // 等人审批时，Automations 页面仍可移动任务或修改它的执行权限。
+    if (current && !isDeepStrictEqual(scheduleConfig(current), scheduleConfig(getSchedule(current.id)))) {
+      throw new HubError(409, 'Scheduled task changed while awaiting approval; review the updated task');
+    }
+  };
+  const scheduleView = ({ workspaceId, ...s }: ScheduleConfig & Record<string, unknown>) => ({ ...s, workspace: store.getWorkspace(workspaceId)?.path ?? null, model: s.model || 'Default', effort: s.effort || 'Default' });
+
   const timeDesc = "once: YYYY-MM-DDTHH:mm; daily / weekdays (Mon–Fri, public holidays not skipped): HH:mm. Local time of the MinDeck host";
 
   tool('list_schedules', {
     description: 'List scheduled tasks. Each run starts a new session in the project and sends the prompt.',
     inputSchema: {},
-  }, () => json(scheduler.list().map(scheduleView)));
+  }, () => {
+    checkScheduleLead();
+    return json(scheduler.list().filter(visibleSchedule).map(scheduleView));
+  });
 
   tool('create_schedule', {
     description: 'Create a scheduled task that, at each run, starts a new session in a project and sends the prompt. Only when the user asked for it. Write the prompt as a self-contained brief: the run has no access to this conversation. The user must approve in MinDeck. Model and effort default to MinDeck settings; permission mode always does.',
@@ -410,13 +444,14 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       prompt: z.string().min(1).describe('First message of each run'),
       kind: z.enum(['once', 'daily', 'weekdays']),
       time: z.string().describe(timeDesc),
-      workspace: z.string().optional().describe('Project path from list_workspaces; defaults to your own project'),
+      workspace: z.string().optional().describe('Registered project path. Required in the Global Room. A project Room uses its bound project. Other sessions default to their own project.'),
       model: z.string().optional().describe(`Only when the user asked for a specific model. ${Object.entries(modelOptions).map(([p, options]) => `${p}: ${options.map((o) => o.value).join(', ')}`).join('; ')}`),
       effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')}; deepseek: none; gemini and agy-claude: ${effortOptions.gemini.map((o) => o.value).join(', ')}`),
     },
   }, async ({ name, provider, prompt, kind, time, workspace, model, effort }) => {
+    checkScheduleLead();
     const resolved = hub.resolveSessionConfig(provider, { model, effort });
-    const config: ScheduleConfig = { name, provider, workspaceId: project(workspace).id, model: resolved.model ?? '', effort: resolved.effort ?? '', permissionMode: resolved.permissionMode, prompt, kind, time, enabled: true, allowChildSessions: false };
+    const config: ScheduleConfig = { name, provider, workspaceId: scheduleWorkspaceId(workspace), model: resolved.model ?? '', effort: resolved.effort ?? '', permissionMode: resolved.permissionMode, prompt, kind, time, enabled: true, allowChildSessions: false };
     scheduler.validate(config);
     await approve('MinDeck: create scheduled task', scheduleView(config), 'Create a scheduled task that runs unattended with the permission mode shown');
     return json(scheduleView(scheduler.create(config)));
@@ -431,23 +466,23 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       prompt: z.string().min(1).optional(),
       kind: z.enum(['once', 'daily', 'weekdays']).optional(),
       time: z.string().optional().describe(`Required when kind changes. ${timeDesc}`),
-      workspace: z.string().optional().describe('Project path from list_workspaces'),
+      workspace: (leadRoomId === undefined ? z.string() : z.string().min(1)).optional().describe('Project path from list_workspaces'),
       model: z.string().optional(),
       effort: z.string().optional(),
       enabled: z.boolean().optional(),
     },
   }, async ({ id, workspace, provider, model, effort, ...rest }) => {
-    const current = scheduler.list().find((s) => s.id === id);
-    if (!current) throw new HubError(404, 'Scheduled task not found');
+    checkScheduleLead();
+    const current = getSchedule(id);
     const switched = provider !== undefined && provider !== current.provider;
     const resolved = hub.resolveSessionConfig(provider ?? current.provider, { model: model ?? (switched ? undefined : current.model), effort: effort ?? (switched ? undefined : current.effort) });
     const config: ScheduleConfig = {
-      name: rest.name ?? current.name, provider: provider ?? current.provider, workspaceId: workspace ? project(workspace).id : current.workspaceId,
+      name: rest.name ?? current.name, provider: provider ?? current.provider, workspaceId: workspace ? scheduleWorkspaceId(workspace) : current.workspaceId,
       model: resolved.model ?? '', effort: resolved.effort ?? '', permissionMode: current.permissionMode,
       prompt: rest.prompt ?? current.prompt, kind: rest.kind ?? current.kind, time: rest.time ?? current.time, enabled: rest.enabled ?? current.enabled,
     };
     scheduler.validate(config);
-    await approve('MinDeck: update scheduled task', scheduleView({ ...config, allowChildSessions: current.allowChildSessions }), `Update scheduled task "${current.name}"`);
+    await approve('MinDeck: update scheduled task', scheduleView({ ...config, allowChildSessions: current.allowChildSessions }), `Update scheduled task "${current.name}"`, current);
     return json(scheduleView(scheduler.update(id, config)));
   });
 
@@ -455,9 +490,9 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     description: 'Delete a scheduled task. The user must approve in MinDeck.',
     inputSchema: { id: z.string() },
   }, async ({ id }) => {
-    const current = scheduler.list().find((s) => s.id === id);
-    if (!current) throw new HubError(404, 'Scheduled task not found');
-    await approve('MinDeck: delete scheduled task', scheduleView(current), `Delete scheduled task "${current.name}"`);
+    checkScheduleLead();
+    const current = getSchedule(id);
+    await approve('MinDeck: delete scheduled task', scheduleView(current), `Delete scheduled task "${current.name}"`, current);
     scheduler.remove(id);
     return json({ ok: true });
   });

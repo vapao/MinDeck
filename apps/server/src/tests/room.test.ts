@@ -10,6 +10,7 @@ import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { providerIds, roomMention, type UsageInfo, type RoomPayloads, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
+import { geminiRoomPermission } from '../providers/gemini';
 import { quotaWindows } from '../providers/gemini/quota';
 import { createSkillLibrary } from '../skills';
 import { createHub } from '../hub';
@@ -365,7 +366,7 @@ test('Room sessions are hidden from ordinary MCP but retained for idle updates a
   assert.ok(autoApprove.includes('send_message'));
   assert.ok(autoApprove.includes('interrupt'));
   assert.deepEqual((await leadClient.listTools()).tools.map((t) => t.name).sort(),
-    ['add_todo', 'forget', 'get_service_log', 'get_session', 'get_skill', 'interrupt', 'list_services', 'list_workspaces', 'remember', 'room_dispatch', 'search_room_history', 'send_message']);
+    ['add_todo', 'create_schedule', 'delete_schedule', 'forget', 'get_service_log', 'get_session', 'get_skill', 'interrupt', 'list_schedules', 'list_services', 'list_workspaces', 'remember', 'room_dispatch', 'search_room_history', 'send_message', 'update_schedule']);
   reply(worker.sessionId, 'done');
   reply(lead.id, 'verified');
 });
@@ -567,6 +568,129 @@ test('advisor MCP exposes only literal history search and verbatim seq neighborh
   const worker = room.dispatch(codex!.id, { workspace: project, mode: 'scout', goal: 'inspect' });
   const scout = await connect(worker.sessionId);
   assert.deepEqual((await scout.listTools()).tools.map((tool) => tool.name), ['get_skill']);
+});
+
+test('all Room provider adapters authorize schedule tools only for the lead', () => {
+  const mcp = mindeckMcpFor('http://localhost:0/mcp', 'id');
+  for (const kind of ['lead', 'advisor', 'scout'] as const) {
+    const codex = codexToolConfig(kind, mcp, [])['mcp_servers.mindeck'] as { enabled_tools: string[]; tools: Record<string, { approval_mode: string }> };
+    for (const name of ['list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule']) {
+      assert.equal(codex.enabled_tools.includes(name), kind === 'lead');
+      assert.equal(codex.tools[name]?.approval_mode === 'approve', kind === 'lead');
+      assert.equal(claudeRoomPermission(kind, 'mcp__mindeck__' + name), kind === 'lead');
+      assert.equal(geminiRoomPermission(kind, 'mcp_mindeck_' + name), kind === 'lead');
+    }
+  }
+});
+
+test('Room lead schedules respect registered project ownership before requesting approval', async (t) => {
+  const { store, hub, rooms, root, room: global, connect } = fixture(t);
+  const other = join(root, 'other');
+  store.createWorkspace({ id: 'other', path: other, alias: 'Other', createdAt: new Date().toISOString() });
+  const local = rooms.get('w');
+  await local.send({ text: 'Manage schedules' });
+  await global.send({ text: 'Manage schedules' });
+  const projectLead = await connect(local.state().members.codex!.id);
+  const globalLead = await connect(global.state().members.codex!.id);
+  const scheduler = createScheduler(store, hub);
+  const fields = { name: 'Daily', kind: 'daily' as const, time: '10:20', provider: 'codex' as const, prompt: 'Report' };
+  const config = { ...fields, enabled: true, model: '', effort: '', permissionMode: 'approval' as const };
+  const own = scheduler.create({ ...config, workspaceId: 'w' });
+  const foreign = scheduler.create({ ...config, workspaceId: 'other' });
+  const list = async (client: Client) => {
+    const response = await client.callTool({ name: 'list_schedules', arguments: {} });
+    const text = (response.content as { text: string }[])[0].text;
+    assert.ok(!response.isError, text);
+    return JSON.parse(text).map((s: { id: string }) => s.id).sort();
+  };
+  assert.deepEqual(await list(projectLead), [own.id]);
+  assert.deepEqual(await list(globalLead), [own.id, foreign.id].sort());
+
+  const reject = async (client: Client, name: string, args: Record<string, unknown>, error: RegExp) => {
+    const response = await client.callTool({ name, arguments: args }, undefined, { timeout: 2000 });
+    assert.equal(response.isError, true);
+    assert.match((response.content as { text: string }[])[0].text, error);
+  };
+  await reject(projectLead, 'create_schedule', { ...fields, workspace: other }, /outside this Room/);
+  await reject(projectLead, 'update_schedule', { id: own.id, workspace: other }, /outside this Room/);
+  await reject(projectLead, 'update_schedule', { id: foreign.id, name: 'Changed' }, /not found/);
+  await reject(projectLead, 'delete_schedule', { id: foreign.id }, /not found/);
+  await reject(globalLead, 'create_schedule', fields, /Specify a registered workspace/);
+  await reject(globalLead, 'create_schedule', { ...fields, workspace: root }, /not a MinDeck project/);
+  const create = globalLead.callTool({ name: 'create_schedule', arguments: { ...fields, workspace: other } });
+  await setImmediate();
+  const card = global.state().pendingRequests[0];
+  assert.ok(card?.kind === 'approval');
+  hub.resolvePending(card.id, { kind: 'approval', decision: 'allow_once' });
+  const created = await create;
+  assert.ok(!created.isError);
+  const { id } = JSON.parse((created.content as { text: string }[])[0].text);
+  assert.equal(store.getSchedule(id)?.workspaceId, 'other');
+  store.deleteWorkspace('other');
+  assert.deepEqual(await list(globalLead), [own.id]);
+  await reject(globalLead, 'update_schedule', { id: foreign.id, name: 'Changed' }, /not found/);
+  await reject(globalLead, 'delete_schedule', { id: foreign.id }, /not found/);
+  assert.deepEqual(local.state().pendingRequests, []);
+  assert.deepEqual(global.state().pendingRequests, []);
+});
+
+test('Room broadcasts its own lead schedule approvals and only commits a current one-time approval', async (t) => {
+  const { rooms, room: global, hub, store, project, root, connect } = fixture(t);
+  const room = rooms.get('w');
+  await room.send({ text: 'Manage schedules' });
+  const lead = room.state().members.codex!;
+  const client = await connect(lead.id);
+  const frames: RoomServerMessage[] = [];
+  room.subscribe(0, (m) => frames.push(m));
+  const decide = async (name: string, args: Record<string, unknown>, decision: 'allow_once' | 'deny' | 'allow_session', beforeDecision?: () => void) => {
+    frames.length = 0;
+    const call = client.callTool({ name, arguments: args });
+    await setImmediate();
+    const frame = frames.at(-1);
+    assert.ok(frame?.type === 'room.state');
+    const [card] = frame.state.pendingRequests;
+    assert.ok(card?.kind === 'approval');
+    assert.equal(card.sessionId, lead.id);
+    assert.deepEqual(card.sessionAllowPatterns, []);
+    assert.equal(frame.state.members.codex?.status, 'waiting_user');
+    assert.deepEqual(global.state().pendingRequests, []);
+    assert.deepEqual(room.state().pendingRequests, [card]);
+    assert.equal((card.input as { workspace: string }).workspace, project);
+    beforeDecision?.();
+    hub.resolvePending(card.id, { kind: 'approval', decision });
+    const result = await call;
+    assert.deepEqual(room.state().pendingRequests, []);
+    assert.equal(hub.getSession(lead.id).status, 'running');
+    return result;
+  };
+  const fields = { name: 'Daily', kind: 'daily', time: '10:20', provider: 'codex', prompt: 'Report' };
+  const created = await decide('create_schedule', fields, 'allow_once', () => assert.deepEqual(store.listSchedules(), []));
+  assert.ok(!created.isError);
+  const [task] = store.listSchedules();
+  assert.equal(task.workspaceId, 'w');
+  const change = { id: task.id, name: 'Renamed' };
+  const denied = await decide('update_schedule', change, 'deny');
+  assert.equal(denied.isError, true);
+  assert.match((denied.content as { text: string }[])[0].text, /did not approve/);
+  assert.equal((await decide('update_schedule', change, 'allow_session')).isError, true);
+  assert.deepEqual(store.getSchedule(task.id), task);
+  assert.ok(!(await decide('update_schedule', change, 'allow_once')).isError);
+  assert.equal(store.getSchedule(task.id)?.name, 'Renamed');
+  assert.ok(!(await decide('delete_schedule', { id: task.id }, 'allow_once')).isError);
+  assert.equal(store.getSchedule(task.id), undefined);
+
+  const scheduler = createScheduler(store, hub);
+  const moved = scheduler.create(task);
+  store.createWorkspace({ id: 'other', path: root, alias: 'Other', createdAt: new Date().toISOString() });
+  const stale = await decide('delete_schedule', { id: moved.id }, 'allow_once', () => {
+    scheduler.update(moved.id, { ...moved, workspaceId: 'other' });
+  });
+  assert.equal(stale.isError, true);
+  assert.equal(store.getSchedule(moved.id)?.workspaceId, 'other');
+  const rotated = await decide('create_schedule', fields, 'allow_once', () => room.configure({ lead: 'claude' }));
+  assert.equal(rotated.isError, true);
+  assert.equal(store.listSchedules().length, 1);
+  assert.equal((await client.callTool({ name: 'list_schedules', arguments: {} })).isError, true);
 });
 
 test('changing lead rotates both roles and routes outstanding scout results to the new lead', async (t) => {
