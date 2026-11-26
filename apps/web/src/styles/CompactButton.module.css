@@ -1,0 +1,46 @@
+@media (max-width: 1023px) {
+  .target,
+  button.text,
+  button.icon,
+  .group > button {
+    position: relative;
+  }
+
+  /* 外边距为透明热区留位，按钮换行后也不会截走相邻控件的点击。 */
+  .target::after,
+  .text::after,
+  .icon::after,
+  .group > button::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+
+  button.text,
+  .group > button {
+    min-width: 44px;
+    height: 30px;
+    margin-block: 7px;
+  }
+
+  button.text {
+    padding: 0 11px;
+    font-size: 13px;
+  }
+
+  :is(.target, .text, .icon, .group > button):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  button.icon {
+    min-width: 30px;
+    width: 30px;
+    height: 30px;
+    margin: 7px;
+  }
+}

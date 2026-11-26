@@ -267,9 +267,9 @@ function Detail({ item, session, onHandled }: { item: Item; session: Session | u
         <div className={styles.meta}>{t.cwd ? `${projectName(t.cwd)} · ` : ''}reminder for {formatDay(t.remindOn!)}</div>
         <div className={styles.actions}>
           <button type="button" className={styles.primary} disabled={updateTodo.isPending} onClick={() => updateTodo.mutate({ id: t.id, body: { done: true } })}>Done</button>
-          <button type="button" className={styles.ghost} disabled={updateTodo.isPending} onClick={() => updateTodo.mutate({ id: t.id, body: { remindOn: localDay(1) } })}>Tomorrow</button>
-          <button type="button" className={styles.ghost} disabled={updateTodo.isPending} onClick={() => updateTodo.mutate({ id: t.id, body: { remindOn: localDay(7) } })}>Next week</button>
-          <button type="button" className={styles.ghost} onClick={() => openTodo({ todo: t })}>Edit…</button>
+          <button type="button" className={styles.compactGhost} disabled={updateTodo.isPending} onClick={() => updateTodo.mutate({ id: t.id, body: { remindOn: localDay(1) } })}>Tomorrow</button>
+          <button type="button" className={styles.compactGhost} disabled={updateTodo.isPending} onClick={() => updateTodo.mutate({ id: t.id, body: { remindOn: localDay(7) } })}>Next week</button>
+          <button type="button" className={styles.compactGhost} onClick={() => openTodo({ todo: t })}>Edit…</button>
           {updateTodo.error && <span className={styles.errorText}>{updateTodo.error.message}</span>}
         </div>
       </>

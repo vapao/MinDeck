@@ -28,5 +28,9 @@
 .chip[data-severity='high'] { background: var(--danger-bg); color: var(--danger); }
 .chip[data-severity='medium'] { background: var(--accent-bg); color: var(--accent); }
 .chip[data-severity='question'] { background: var(--ref-bg); color: var(--ref); }
-.actions { padding-top: 10px; border-top: 1px solid var(--border); }
+.actions {
+  composes: group from '../styles/CompactButton.module.css';
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
 .error { color: var(--danger); }

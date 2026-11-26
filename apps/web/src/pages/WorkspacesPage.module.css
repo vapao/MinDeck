@@ -8,6 +8,7 @@
   border: 0;
 }
 .add {
+  composes: text from '../styles/CompactButton.module.css';
   margin-left: auto;
   display: inline-flex;
   align-items: center;
@@ -80,3 +81,6 @@
   }
 }
 .actions .roomButton { width: auto; min-width: 28px; }
+@media (max-width: 1023px) {
+  .actions .roomButton { min-width: 30px; }
+}

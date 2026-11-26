@@ -50,13 +50,13 @@ export function SecretsSection() {
             </span>
           </div>
           <div className={rows.actions}>
-            <button type="button" className={manage.rowButton} disabled={reveal.isPending} onClick={() => toggle(s.id)} aria-label={s.id in revealed ? 'Hide value' : 'Show value'} title={s.id in revealed ? 'Hide value' : 'Show value'}>
+            <button type="button" className={manage.compactRowButton} disabled={reveal.isPending} onClick={() => toggle(s.id)} aria-label={s.id in revealed ? 'Hide value' : 'Show value'} title={s.id in revealed ? 'Hide value' : 'Show value'}>
               {s.id in revealed ? <EyeOff size={14} /> : <Eye size={14} />}
             </button>
-            <button type="button" className={manage.rowButton} onClick={() => setEditing(s)} aria-label="Edit" title="Edit">
+            <button type="button" className={manage.compactRowButton} onClick={() => setEditing(s)} aria-label="Edit" title="Edit">
               <Pencil size={14} />
             </button>
-            <button type="button" className={manage.rowButton} data-danger disabled={remove.isPending} onClick={() => onRemove(s)} aria-label="Delete" title="Delete">
+            <button type="button" className={manage.compactRowButton} data-danger disabled={remove.isPending} onClick={() => onRemove(s)} aria-label="Delete" title="Delete">
               <Trash2 size={14} />
             </button>
           </div>

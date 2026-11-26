@@ -308,6 +308,10 @@
     color: var(--text-strong);
   }
 }
+.compactGhost {
+  composes: ghost;
+  composes: text from '../styles/CompactButton.module.css';
+}
 .primary:disabled,
 .ghost:disabled {
   opacity: 0.42;
@@ -410,7 +414,7 @@
     flex: 1;
     height: 46px;
   }
-  .actions .ghost {
+  .ghost {
     height: 44px;
   }
 }

@@ -28,6 +28,7 @@
   color: var(--text-strong);
 }
 .newTask {
+  composes: text from '../styles/CompactButton.module.css';
   display: flex;
   align-items: center;
   gap: 6px;

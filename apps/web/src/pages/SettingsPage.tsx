@@ -463,7 +463,7 @@ export function SettingsPage() {
                   {p === 'deepseek' && settings.deepseek.apiKeyConfigured && (
                     <button
                       type="button"
-                      className={styles.secondary}
+                      className={styles.compactSecondary}
                       disabled={settings.deepseek.enabled === false || savingCount > 0 || testConnection.isPending || keyDirty || Boolean(sectionErrors.deepseekBaseUrl)}
                       onClick={() => void onTestDeepseek()}
                     >
@@ -533,7 +533,7 @@ export function SettingsPage() {
                       />
                       <button
                         type="button"
-                        className={styles.rowButton}
+                        className={styles.compactRowButton}
                         disabled={revealing}
                         onClick={() => void toggleKey()}
                         aria-label={showKey ? 'Hide API key' : 'Show API key'}
@@ -667,7 +667,7 @@ export function SettingsPage() {
                 {helperCommand ? <>
                   <p className={layout.connectionInfo}>Paste this command into that Mac’s terminal to install or update the helper. No Xcode or source download needed.</p>
                   <textarea className={`${styles.input} ${layout.installCommand}`} aria-label="Helper install command" readOnly rows={3} value={helperCommand} onFocus={(e) => e.currentTarget.select()} />
-                  <button type="button" className={styles.secondary} onClick={async () => {
+                  <button type="button" className={styles.compactSecondary} onClick={async () => {
                     try {
                       await navigator.clipboard.writeText(helperCommand)
                       setCopyStatus('Copied. Run it in the terminal on this Mac.')
@@ -717,7 +717,7 @@ export function SettingsPage() {
                   <h2 id="finder-heading">Finder on this Mac</h2>
                   <button
                     type="button"
-                    className={styles.secondary}
+                    className={styles.compactSecondary}
                     disabled={!localSettings.remote.trim() || !localSettings.local.trim() || Boolean(finderError)}
                     onClick={() => {
                       if (saveFinder()) openProjectFinder(savedLocalRef.current.remote)
@@ -773,7 +773,7 @@ export function SettingsPage() {
                   <h2 id="terminal-heading">iTerm2 on this Mac</h2>
                   <button
                     type="button"
-                    className={styles.secondary}
+                    className={styles.compactSecondary}
                     disabled={!localSettings.sshHost.trim() || Boolean(sshError)}
                     onClick={() => {
                       if (saveSsh()) openProjectTerminal(savedLocalRef.current.remote || '/')

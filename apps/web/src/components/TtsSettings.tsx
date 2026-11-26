@@ -55,7 +55,7 @@ export function TtsSettings({ settings, save, error }: {
         placeholder={settings.apiKeyConfigured ? '••••••••••••••••' : 'Enter MiniMax API key'} disabled={busy}
         value={draft || revealed} onChange={e => { setRevealed(''); setDraft(e.target.value) }}
         onKeyDown={e => { if (e.key === 'Enter' && draft.trim()) void saveKey(draft.trim()) }} />
-      <button type="button" className={styles.rowButton} disabled={busy} onClick={() => void toggleKey()} aria-label={visible ? 'Hide API key' : 'Show API key'} aria-pressed={visible}>
+      <button type="button" className={styles.compactRowButton} disabled={busy} onClick={() => void toggleKey()} aria-label={visible ? 'Hide API key' : 'Show API key'} aria-pressed={visible}>
         {visible ? <EyeOff size={16} /> : <Eye size={16} />}</button>
       <button type="button" className={styles.secondary + ' ' + layout.inlineSave} disabled={!draft.trim() || busy} onClick={() => void saveKey(draft.trim())}>Save</button>
     </div><div className={layout.keyMeta}><span>{settings.apiKeyConfigured ? 'Saved. Enter a new key to replace.' : 'Stored on this Hub.'}</span>

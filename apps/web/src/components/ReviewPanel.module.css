@@ -71,10 +71,15 @@
 .choice .count { margin-left: auto; }
 .count + svg { margin-left: 0; }
 .count { font: 11px var(--font-mono); color: var(--text-2); }
-.options { display: flex; flex-wrap: wrap; gap: 6px; }
+.options {
+  composes: group from '../styles/CompactButton.module.css';
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .options button { min-height: 28px; padding: 2px 8px; border: 1px solid var(--border-2); font-size: 12px; }
 @media (hover: hover) {
-  .choice:hover, .options button:hover { background: var(--hover); }
+  .choice:hover:enabled, .options button:hover:enabled { background: var(--hover); }
 }
 .options button[aria-pressed='true'] { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-border); }
 .coordinate .body { gap: 10px; }
@@ -105,8 +110,16 @@
 .permissions { display: grid; gap: 4px; padding: 10px; background: var(--surface-2); border-radius: var(--radius-control); }
 .permissions p { margin: 0; font-size: 12px; line-height: 1.4; color: var(--text-2); }
 @media (max-width: 1023px) {
-  .choice, .options button { min-height: 44px; }
-  .chip span, .roleMode button { min-height: 44px; }
+  .choice, .roleMode button { min-height: 44px; }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .chip span { min-height: 30px; }
+  .options button:disabled, .chip:has(input:disabled) { opacity: .42; cursor: default; }
 }
 .workflowChoice { min-height: 46px; gap: 10px; }
 .workflowChoice > svg:first-child { margin: 0; flex-shrink: 0; }

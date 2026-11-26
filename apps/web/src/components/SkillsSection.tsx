@@ -31,8 +31,8 @@ export function SkillsSection() {
   return <section className={settings.section} aria-labelledby="skills-heading">
     <div className={settings.sectionHead}><h2 id="skills-heading">Skills</h2>
       <div className={styles.actions}>
-        <button className={manage.secondary} onClick={() => setImporting(true)}><Download size={14} /> Import from local</button>
-        <button className={manage.secondary} onClick={() => setEditing('new')}><Plus size={14} /> New skill</button>
+        <button className={manage.compactSecondary} onClick={() => setImporting(true)}><Download size={14} /> Import from local</button>
+        <button className={manage.compactSecondary} onClick={() => setEditing('new')}><Plus size={14} /> New skill</button>
       </div>
     </div>
     {list.isPending && <p className={manage.empty}>Loading skills…</p>}
@@ -42,8 +42,8 @@ export function SkillsSection() {
         {s.description && <span>{s.description}</span>}
         {s.extraFileCount > 0 && <small>{extras(s.extraFileCount)}</small>}
       </div>
-      <button className={manage.rowButton} aria-label={'Edit ' + s.name} disabled={detail.isPending} onClick={() => detail.mutate(s.name)}><Pencil size={14} /></button>
-      <button className={manage.rowButton} data-danger aria-label={'Delete ' + s.name} disabled={remove.isPending} onClick={() => void confirmRemove(s)}><Trash2 size={14} /></button>
+      <button className={manage.compactRowButton} aria-label={'Edit ' + s.name} disabled={detail.isPending} onClick={() => detail.mutate(s.name)}><Pencil size={14} /></button>
+      <button className={manage.compactRowButton} data-danger aria-label={'Delete ' + s.name} disabled={remove.isPending} onClick={() => void confirmRemove(s)}><Trash2 size={14} /></button>
     </div>)}
     {error && <p className={manage.error} role="alert">{error.message}</p>}
     {editing && <SkillEditor skill={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} onSaved={refresh} />}

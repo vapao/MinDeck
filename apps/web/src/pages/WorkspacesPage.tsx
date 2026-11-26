@@ -58,10 +58,10 @@ export function WorkspacesPage() {
                 <code className={layout.path} title={w.path}>{w.path}</code>
               </div>
               <div className={layout.actions}>
-                <button type="button" className={styles.rowButton} onClick={() => openNewSession(w.path)} aria-label="New session" title="New session">
+                <button type="button" className={styles.compactRowButton} onClick={() => openNewSession(w.path)} aria-label="New session" title="New session">
                   <MessageSquarePlus size={14} />
                 </button>
-                <button type="button" className={`${styles.rowButton} ${layout.roomButton}`} onClick={() => navigate(roomPath(w.id))} aria-label={`Open ${w.alias} Room`} title="Open project Room">
+                <button type="button" className={`${styles.compactRowButton} ${layout.roomButton}`} onClick={() => navigate(roomPath(w.id))} aria-label={`Open ${w.alias} Room`} title="Open project Room">
                   <MessagesSquare size={14} /><RoomDraftBadge roomId={w.id} />
                 </button>
                 {desktop && (
@@ -74,10 +74,10 @@ export function WorkspacesPage() {
                     </button>
                   </>
                 )}
-                <button type="button" className={styles.rowButton} onClick={() => onRename(w.id, w.alias)} aria-label="Rename" title="Rename">
+                <button type="button" className={styles.compactRowButton} onClick={() => onRename(w.id, w.alias)} aria-label="Rename" title="Rename">
                   <Pencil size={14} />
                 </button>
-                <button type="button" className={styles.rowButton} data-danger onClick={() => onRemove(w.id, w.alias)} disabled={remove.isPending} aria-label="Remove" title="Remove">
+                <button type="button" className={styles.compactRowButton} data-danger onClick={() => onRemove(w.id, w.alias)} disabled={remove.isPending} aria-label="Remove" title="Remove">
                   <Trash2 size={14} />
                 </button>
               </div>

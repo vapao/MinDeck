@@ -206,7 +206,7 @@
   color: var(--text-2);
 }
 @media (hover: hover) {
-  .secondary:hover {
+  .secondary:hover:enabled {
     border-color: var(--border-3);
     background: var(--surface-2);
     color: var(--text-strong);
@@ -221,6 +221,14 @@
   .input {
     height: 40px;
   }
+}
+.compactSecondary {
+  composes: secondary;
+  composes: text from '../styles/CompactButton.module.css';
+}
+.compactRowButton {
+  composes: rowButton;
+  composes: icon from '../styles/CompactButton.module.css';
 }
 .empty {
   padding: 16px;

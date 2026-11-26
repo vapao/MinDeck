@@ -152,6 +152,7 @@
 }
 
 .inlineSave {
+  composes: target from '../styles/CompactButton.module.css';
   flex: none;
   height: 32px;
 }
@@ -162,6 +163,7 @@
 }
 
 .clearKey {
+  composes: target from '../styles/CompactButton.module.css';
   padding: 4px 0;
   border: 0;
   background: none;
@@ -243,6 +245,27 @@
   font-family: var(--font-mono);
 }
 
+@media (max-width: 1023px) {
+  .sectionHead {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  button.inlineSave {
+    height: 40px;
+    margin-block: 2px;
+    padding-inline: 11px;
+    font-size: 13px;
+  }
+
+  .clearKey {
+    min-width: 44px;
+    line-height: 18px;
+    text-align: right;
+    margin-block-start: 5px;
+  }
+}
+
 @media (max-width: 600px) {
   .card {
     gap: 12px;
@@ -270,13 +293,5 @@
   .section input {
     min-width: 0;
     font-size: 16px;
-  }
-
-  .section button {
-    min-height: 44px;
-  }
-
-  .section input + button {
-    min-width: 44px;
   }
 }
