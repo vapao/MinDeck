@@ -186,7 +186,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   function finishWorkflow(childId: string, outcome: EventPayloads['workflow.completed']['outcome']) {
     const workflow = workflows.get(childId)!;
     const result = store.getState<WorkflowResult>(resultKey(childId));
-    const fallbackReply = result ? undefined : store.eventsAfter(childId, 0).findLast((e) => e.type === 'message.completed')?.payload.text;
+    const fallbackReply = result ? undefined : store.latestEvent(childId, 'message.completed')?.payload.text;
     emit(workflow.parentId, { type: 'workflow.completed', payload: { childSessionId: childId, outcome, ...(result ?? { fallbackReply }) } });
     workflows.delete(childId);
     if (result) store.deleteState(resultKey(childId));
@@ -935,7 +935,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       // 用户要的是"停下来"：Provider 连同还没被读到的插入消息一起丢弃
       await provider.interrupt();
       // 这一轮提交到 Inbox 的待决定事项随之作废：答案会唤醒一段用户已经叫停的工作。之前几轮留下的不动
-      const turnStartedAt = store.eventsAfter(sessionId, 0).findLast((e) => e.type === 'turn.started')?.createdAt ?? '';
+      const turnStartedAt = store.latestEvent(sessionId, 'turn.started')?.createdAt ?? '';
       for (const p of store.pendingBySession(sessionId)) {
         if (p.kind === 'question' && p.filed && p.createdAt >= turnStartedAt) settle(p.id, null);
       }
