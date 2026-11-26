@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronLeft, Eye, EyeOff } from 'lucide-react'
-import { availableProviders, providerIds, getEffortOptions, modelOptions, permissionModeOptions, type ProviderId, type Settings, type UpdateSettingsBody } from '@mindeck/shared'
+import { availableProviders, defaultRoomWorker, mergeSettingsPatch, roomLeadRole, type RoleConfig, providerIds, getEffortOptions, modelOptions, permissionModeOptions, type ProviderId, type PatchSettingsBody, type Settings } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
 import { goBack } from '../router'
@@ -43,6 +43,35 @@ const tabs: readonly { id: SettingsTab; label: string }[] = [
 function initialTab(): SettingsTab {
   if (location.hash === '#read-aloud') return 'features'
   return location.hash === '#desktop-helper' ? 'mac' : 'providers'
+}
+
+function RoleFields({ title, role, settings, onChange }: {
+  title: string; role: RoleConfig; settings: Settings; onChange: (patch: NonNullable<PatchSettingsBody['reviewer']>) => void
+}) {
+  const { provider, model, effort } = role
+  const providers = availableProviders(settings)
+  const defaultOption = { value: '', label: 'Provider default' }
+  const efforts = getEffortOptions(provider, model || settings[provider].model)
+  return <div role="group" aria-label={title} className={layout.role}>
+    <h3>{title}</h3>
+    <div className={`${styles.field} ${layout.field}`}>
+      <span>Provider</span>
+      <Select ariaLabel={`${title} provider`} value={provider} disabled={!providers.length}
+        placeholder={`${providerName[provider]} (unavailable)`}
+        options={providers.map(value => ({ value, label: providerName[value] }))}
+        onChange={value => { if (value !== provider) onChange({ provider: value as ProviderId }) }} />
+    </div>
+    <div className={`${styles.field} ${layout.field}`}>
+      <span>Model</span>
+      <Select ariaLabel={`${title} model`} value={model ?? ''} options={[defaultOption, ...modelOptions[provider]]}
+        onChange={value => onChange({ model: value })} />
+    </div>
+    {provider !== 'deepseek' && <div className={`${styles.field} ${layout.field}`}>
+      <span>Reasoning effort</span>
+      <Select ariaLabel={`${title} reasoning effort`} value={effort ?? ''} options={[defaultOption, ...efforts]}
+        onChange={value => onChange({ effort: value })} />
+    </div>}
+  </div>
 }
 
 export function SettingsPage() {
@@ -141,36 +170,20 @@ export function SettingsPage() {
   // 串行提交服务端修改：始终基于最新已确认配置合并，避免快速连点竞态或非法草稿跨分组阻塞
   const commitServer = (
     errorKey: ErrorKey,
-    apply: (base: Settings) => UpdateSettingsBody,
+    patch: PatchSettingsBody,
     opts?: { optimistic?: boolean; onSuccess?: (s: Settings) => void },
   ): Promise<boolean> => {
     if (!serverRef.current) return Promise.resolve(false)
     setSectionErrors((prev) => (prev[errorKey] ? { ...prev, [errorKey]: undefined } : prev))
     if (opts?.optimistic !== false) {
-      setSettings((prev) => {
-        if (!prev) return prev
-        const next = apply(prev)
-        const { apiKey: _k, ...deepseek } = next.deepseek
-        return {
-          ...prev,
-          ...next,
-          tts: prev.tts,
-          deepseek: { ...prev.deepseek, ...deepseek },
-        }
-      })
+      setSettings(prev => prev && mergeSettingsPatch(prev, patch))
     }
     pendingRef.current += 1
     if (mountedRef.current) setSavingCount((n) => n + 1)
 
     const run = async (): Promise<boolean> => {
-      const base = serverRef.current
-      if (!base) return false
       try {
-        const body = apply(base)
-        // 只提交正在编辑的指令，其他页面或设备刚保存的指令由服务端保留。
-        if (errorKey !== 'sessionInstructions') delete body.sessionInstructions
-        if (errorKey !== 'roomInstructions') delete body.roomInstructions
-        const updated = await api.updateSettings(body)
+        const updated = await api.patchSettings(patch)
         serverRef.current = updated
         queryClient.setQueryData(['settings'], updated)
         if (mountedRef.current) {
@@ -216,7 +229,7 @@ export function SettingsPage() {
       if (!focusedRef.current.has(key) && raw !== trimmed) setInstructionDraft(key, trimmed)
       return
     }
-    void commitServer(key, (cur) => ({ ...cur, [key]: trimmed }), {
+    void commitServer(key, { [key]: trimmed }, {
       optimistic: false,
       onSuccess: (updated) => {
         if (mountedRef.current && instructionsValueRef.current[key] === raw && !focusedRef.current.has(key)) {
@@ -248,14 +261,10 @@ export function SettingsPage() {
       })
       if (!ok) return
     }
-    void commitServer(p, (base) => ({
-      ...base,
-      [p]: {
-        ...base[p],
-        [field]: value,
-        ...(field === 'model' && !getEffortOptions(p, value).some((option) => option.value === base[p].effort) ? { effort: '' } : {}),
-      },
-    }))
+    void commitServer(p, { [p]: {
+      [field]: value,
+      ...(field === 'model' && !getEffortOptions(p, value).some(option => option.value === settings[p].effort) && { effort: '' }),
+    } })
   }
 
   const saveDeepseekBaseUrl = async (raw = deepseekBaseUrl): Promise<boolean> => {
@@ -270,7 +279,7 @@ export function SettingsPage() {
     }
     return commitServer(
       'deepseekBaseUrl',
-      (cur) => ({ ...cur, deepseek: { ...cur.deepseek, baseUrl: trimmed } }),
+      { deepseek: { baseUrl: trimmed } },
       {
         optimistic: false,
         onSuccess: (updated) => {
@@ -287,7 +296,7 @@ export function SettingsPage() {
     try {
       await commitServer(
         'deepseekKey',
-        (cur) => ({ ...cur, deepseek: { ...cur.deepseek, apiKey: trimmed } }),
+        { deepseek: { apiKey: trimmed } },
         {
           optimistic: false,
           onSuccess: () => {
@@ -316,7 +325,7 @@ export function SettingsPage() {
     try {
       await commitServer(
         'deepseekKey',
-        (cur) => ({ ...cur, deepseek: { ...cur.deepseek, apiKey: '' } }),
+        { deepseek: { apiKey: '' } },
         {
           optimistic: false,
           onSuccess: () => {
@@ -478,7 +487,7 @@ export function SettingsPage() {
                   <input type="checkbox" aria-label={providerName[p] + ' enabled'} checked={settings[p].enabled !== false}
                     onChange={(e) => {
                       const enabled = e.currentTarget.checked
-                      void commitServer(p, (base) => ({ ...base, [p]: { ...base[p], enabled } }))
+                      void commitServer(p, { [p]: { enabled } })
                     }} />
                 </label>
                 {p === 'deepseek' && <>
@@ -634,29 +643,32 @@ export function SettingsPage() {
                 </div>
               ))}
             </section>
-            <TtsSettings settings={settings.tts} error={sectionErrors.tts} save={patch => commitServer('tts', base => ({ ...base, tts: { ...base.tts, ...patch } }), { optimistic: false })} />
+            <TtsSettings settings={settings.tts} error={sectionErrors.tts} save={patch => commitServer('tts', { tts: patch }, { optimistic: false })} />
             <section className={layout.section} aria-labelledby="reviewer-heading">
               <div className={layout.sectionHead}><h2 id="reviewer-heading">Reviews</h2></div>
-              <div className={`${styles.field} ${layout.field}`}>
-                <span>Preferred reviewer</span>
-                <Select ariaLabel="Default reviewer" value={settings.reviewer.provider}
-                  options={availableProviders(settings).map((value) => ({ value, label: providerName[value] }))}
-                  onChange={(value) => void commitServer('reviewer', (base) => ({ ...base, reviewer: { provider: value as ProviderId } }))} />
-              </div>
+              <RoleFields title="Reviewer" settings={settings} role={settings.reviewer}
+                onChange={reviewer => void commitServer('reviewer', { reviewer })} />
+              <label className={`${styles.field} ${layout.field}`}>
+                <span>Auto-review high-risk Room changes</span>
+                <input type="checkbox" checked={settings.reviewer.autoReview ?? true} aria-describedby="auto-review-help"
+                  onChange={e => {
+                    const reviewer = { autoReview: e.currentTarget.checked }
+                    void commitServer('reviewer', { reviewer })
+                  }} />
+              </label>
+              <p id="auto-review-help" className={layout.connectionInfo}>The Room lead sends high-risk changes for an independent, read-only review without asking each time.</p>
               {sectionErrors.reviewer && <div className={styles.error}>{sectionErrors.reviewer}</div>}
             </section>
             {settings.room && (
               <section className={layout.section} aria-labelledby="room-heading">
                 <div className={layout.sectionHead}><h2 id="room-heading">Room</h2></div>
-                <div className={`${styles.field} ${layout.field}`}>
-                  <span>Default lead</span>
-                  <Select ariaLabel="Default lead" value={settings.room.defaultLead}
-                    placeholder={`${providerName[settings.room.defaultLead]} (unavailable)`}
-                    disabled={!availableProviders(settings).length}
-                    options={availableProviders(settings).map((value) => ({ value, label: providerName[value] }))}
-                    onChange={(value) => void commitServer('room', (base) => ({ ...base, room: { defaultLead: value as ProviderId } }))} />
-                </div>
+                <RoleFields title="Lead" settings={settings} role={roomLeadRole(settings.room)}
+                  onChange={({ provider, model, effort }) => void commitServer('room', {
+                    room: { defaultLead: provider, leadModel: model, leadEffort: effort },
+                  })} />
                 <p className={layout.connectionInfo}>Rooms follow this default until you choose a lead in the Room.</p>
+                <RoleFields title="Worker (Scout &amp; Execute)" settings={settings} role={settings.room.worker ?? defaultRoomWorker}
+                  onChange={worker => void commitServer('room', { room: { worker } })} />
                 {sectionErrors.room && <div className={styles.error}>{sectionErrors.room}</div>}
               </section>
             )}

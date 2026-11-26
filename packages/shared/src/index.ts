@@ -75,6 +75,8 @@ export const defaultTts: TtsPreferences = {
 export type TtsReference = { source: 'session'; sessionId: string; eventSeq: number } | { source: 'room'; roomId: string; entrySeq: number };
 export type TtsRequest = TtsReference & { mode?: TtsMode };
 export type TtsResponse = { id: string; mode: TtsMode; canSummarize: boolean; summarized: boolean; fallback: boolean };
+export type RoleConfig = { provider: ProviderId; model?: string; effort?: string };
+export const defaultRoomWorker: RoleConfig = { provider: 'codex' };
 export type Settings = {
   tts: TtsPreferences & { apiKeyConfigured: boolean };
   'agy-claude': ProviderDefaults;
@@ -83,10 +85,23 @@ export type Settings = {
   codex: ProviderDefaults;
   sessionInstructions: string;
   roomInstructions: string;
-  reviewer: { provider: ProviderId };
-  room: { defaultLead: RoomProvider };
+  reviewer: RoleConfig & { autoReview?: boolean };
+  room: { defaultLead: RoomProvider; leadModel?: string; leadEffort?: string; worker?: RoleConfig };
   deepseek: ProviderDefaults & { baseUrl: string; apiKeyConfigured: boolean };
 };
+
+export function roomLeadRole(room: Settings['room']): RoleConfig {
+  return { provider: room.defaultLead, model: room.leadModel, effort: room.leadEffort };
+}
+
+export function roleOverrides(settings: Settings, role: RoleConfig, provider: ProviderId) {
+  if (role.provider !== provider) return {};
+  const { model, effort } = role;
+  // 角色选用了更小的模型时，Provider 的默认 effort 可能不适用（例如 Luna + Ultra）。
+  const inherited = settings[provider].effort;
+  const incompatible = model && inherited && !getEffortOptions(provider, model).some((o) => o.value === inherited);
+  return { model, effort: effort ?? (incompatible ? '' : undefined) };
+}
 
 export function getProviderUnavailableReason(settings: Settings, provider: ProviderId): string | undefined {
   if (settings[provider].enabled === false) return `${provider} is disabled in Settings`;
@@ -352,8 +367,6 @@ export type CoordinateRole = typeof coordinateRoles[number];
 export const maxCoordinateConstraints = 2000;
 export type CoordinateConfig = { stopAt: CoordinateStopAt; gitPolicy?: CoordinateGitPolicy; roles?: CoordinateRole[]; constraints?: string };
 export type InlineWorkflow = { kind: 'clarify' } | { kind: 'simplify' } | { kind: 'coordinate'; config: CoordinateConfig };
-export const defaultReviewer = (provider: ProviderId, preferred?: ProviderId): ProviderId =>
-  preferred && preferred !== provider ? preferred : provider === 'codex' ? 'claude' : 'codex';
 
 export type StartReviewBody = { kind: 'clarify' | 'plan' | 'code' | 'simplify'; focus?: string; provider?: ProviderId; autoNotify?: boolean; includeContext?: boolean };
 export type StartReviewResponse = Session;
@@ -535,7 +548,50 @@ export type SecretValueResponse = { value: string };
 
 export type RoomMemory = { id: string; text: string; createdAt: string; updatedAt: string };
 
-/** GET / PUT /api/settings */
+/** GET / PUT / PATCH /api/settings */
+type RoleUpdate = { provider?: ProviderId; model?: string | null; effort?: string | null };
+type RoomUpdate = { defaultLead?: RoomProvider; leadModel?: string | null; leadEffort?: string | null; worker?: RoleUpdate };
+export type PatchSettingsBody = Partial<Record<ProviderId, Partial<ProviderDefaults>>> & {
+  deepseek?: Partial<ProviderDefaults> & { baseUrl?: string; apiKey?: string };
+  tts?: Partial<TtsPreferences> & { apiKey?: string };
+  sessionInstructions?: string;
+  roomInstructions?: string;
+  reviewer?: RoleUpdate & { autoReview?: boolean };
+  room?: RoomUpdate;
+};
+
+/** 服务端与乐观更新共用。省略字段沿用当前值，角色换 Provider 时仅继承新传入的覆写。 */
+export function mergeSettingsPatch(current: Settings, patch: PatchSettingsBody): Settings {
+  function mergeRole(previous: RoleConfig, update?: RoleUpdate): RoleConfig {
+    const provider = update?.provider ?? previous.provider;
+    const same = provider === previous.provider;
+    const model = update?.model === undefined && same ? previous.model : update?.model?.trim();
+    let effort = update?.effort === undefined && same ? previous.effort : update?.effort?.trim();
+    if (same && update?.model !== undefined && update.effort === undefined && effort) {
+      const effectiveModel = model || (patch[provider]?.model ?? current[provider].model).trim();
+      if (!getEffortOptions(provider, effectiveModel).some(option => option.value === effort)) effort = undefined;
+    }
+    return { provider, model: model || undefined, effort: provider === 'deepseek' ? undefined : effort || undefined };
+  }
+  const lead = mergeRole(roomLeadRole(current.room), {
+    provider: patch.room?.defaultLead, model: patch.room?.leadModel, effort: patch.room?.leadEffort,
+  });
+  const { apiKey: _deepseekKey, ...deepseek } = patch.deepseek ?? {};
+  const { apiKey: _ttsKey, ...tts } = patch.tts ?? {};
+  return {
+    claude: { ...current.claude, ...patch.claude },
+    codex: { ...current.codex, ...patch.codex },
+    gemini: { ...current.gemini, ...patch.gemini },
+    'agy-claude': { ...current['agy-claude'], ...patch['agy-claude'] },
+    deepseek: { ...current.deepseek, ...deepseek },
+    tts: { ...current.tts, ...tts },
+    sessionInstructions: patch.sessionInstructions ?? current.sessionInstructions,
+    roomInstructions: patch.roomInstructions ?? current.roomInstructions,
+    reviewer: { ...mergeRole(current.reviewer, patch.reviewer), autoReview: patch.reviewer?.autoReview ?? current.reviewer.autoReview },
+    room: { defaultLead: lead.provider, leadModel: lead.model, leadEffort: lead.effort,
+      worker: mergeRole(current.room.worker ?? defaultRoomWorker, patch.room?.worker) },
+  };
+}
 export type SettingsResponse = Settings;
 export type UpdateSettingsBody = Omit<Settings, 'agy-claude' | 'gemini' | 'sessionInstructions' | 'roomInstructions' | 'deepseek' | 'reviewer' | 'room' | 'tts'> & {
   tts?: Omit<TtsPreferences, 'mode'> & { mode?: TtsMode; apiKey?: string };
@@ -543,8 +599,8 @@ export type UpdateSettingsBody = Omit<Settings, 'agy-claude' | 'gemini' | 'sessi
   gemini?: ProviderDefaults;
   sessionInstructions?: string;
   roomInstructions?: string;
-  reviewer?: Settings['reviewer'];
-  room?: Settings['room'];
+  reviewer?: RoleUpdate & { provider: ProviderId; autoReview?: boolean };
+  room?: Omit<RoomUpdate, 'worker'> & { defaultLead: RoomProvider; worker?: RoleUpdate & { provider: ProviderId } };
   /** apiKey 省略保留原值；空字符串清除。普通设置响应不含密钥。 */
   deepseek: Omit<Settings['deepseek'], 'apiKeyConfigured'> & { apiKey?: string };
 };
@@ -574,8 +630,9 @@ export function roomSpeakers(mentions: string[], enabled: RoomProvider[], availa
   }
   return selected;
 }
-export type RoomTaskMode = 'scout' | 'execute';
-export type RoomKind = 'lead' | 'advisor' | RoomTaskMode;
+export type RoomTaskMode = 'scout' | 'execute' | 'review';
+// 会话保存工具权限类型。review 与 scout 共用只读策略，任务模式保存在 Room 事件中。
+export type RoomKind = 'lead' | 'advisor' | 'scout' | 'execute';
 export type RoomConfig = { lead: RoomProvider | null; enabled: RoomProvider[] };
 export type RoomTask = { mode: RoomTaskMode; workspace: string; alias: string };
 export type RoomPayloads = {
@@ -601,7 +658,7 @@ export type RoomState = {
   available: RoomProvider[];
   config: RoomConfig;
   members: Partial<Record<RoomProvider, Session & { turnStartedAt?: string }>>;
-  tasks: Session[];
+  tasks: (Session & { taskMode: RoomTaskMode })[];
   pendingRequests: PendingRequest[];
 };
 export function roomActivity({ config, members, tasks, pendingRequests }: Pick<RoomState, 'config' | 'members' | 'tasks' | 'pendingRequests'>) {
@@ -614,8 +671,8 @@ export function roomActivity({ config, members, tasks, pendingRequests }: Pick<R
     running: active.length > 0 || Object.values(members).some(busy),
     lead: config.lead, leadReplying: !!config.lead && members[config.lead]?.status === 'running',
     taskCount: active.length,
-    firstTask: first && (first.roomKind === 'scout' || first.roomKind === 'execute')
-      ? { mode: first.roomKind, title: first.title, status: first.status } : null,
+    firstTask: first
+      ? { mode: first.taskMode, title: first.title, status: first.status } : null,
     pendingCount: pendingRequests.length, approvals, questions: pendingRequests.length - approvals,
     pendingTaskTitle: tasks.find((s) => s.id === firstRequest?.sessionId)?.title ?? null,
   };
@@ -641,7 +698,7 @@ export function defaultRoomReviewer(kind: 'plan' | 'code' | 'simplify', config: 
   if (kind === 'plan') return config.enabled.find((p) => p !== config.lead && available.includes(p)) ?? available.find((p) => p !== config.lead) ?? available[0];
   return available.includes('codex') ? 'codex' : available[0];
 }
-export type RoomReviewStatus = { files: number; busy: boolean };
+export type RoomReviewStatus = { files: number; busy: boolean; busyReason?: string };
 export type RoomMessageResponse = { seq: number; speakers: RoomProvider[] };
 export type RoomDispatchBody = { skills?: string[]; mode: RoomTaskMode; workspace?: string; goal: string; title?: string; provider?: ProviderId };
 export type RoomServerMessage =

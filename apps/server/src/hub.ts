@@ -2,7 +2,7 @@ import type { SkillLibrary } from './skills';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
-import { defaultTts, acpDefaults, globalRoomId, getProviderUnavailableReason, isAcpProvider, defaultReviewer, providerIds, roomProviders, isImageMime, skillToken, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type Notice, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type UpdateSettingsBody, type UsageInfo } from '@mindeck/shared';
+import { defaultTts, acpDefaults, globalRoomId, getProviderUnavailableReason, isAcpProvider, defaultRoomWorker, mergeSettingsPatch, roomLeadRole, roleOverrides, type RoleConfig, providerIds, isImageMime, skillToken, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type Notice, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type PatchSettingsBody, type UsageInfo } from '@mindeck/shared';
 import { isIndependentChallenger } from './room-workflows';
 import type { Store } from './store/db';
 import type { AttachmentStore } from './store/attachments';
@@ -76,10 +76,22 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   const background = new Map<string, number>();
   const repositoryWrites = new Map<string, string>();
   const writeBlocked = (cwd: string) => [...repositoryWrites].find(([root]) => overlaps(root, workspacePath(cwd)))?.[1];
-  function repositoryBusyReason(root: string): string | undefined {
+  const preparingRoomReviews = new Set<string>();
+  function repositoryBusyReason(root: string, operation: 'write' | 'review' = 'write', dispatchingLead?: string): string | undefined {
     if (writeBlocked(root)) return 'A file operation is already in progress';
-    return store.listSessions().some((s) => (s.status === 'running' || s.status === 'waiting_user' || (background.get(s.id) ?? 0) > 0) && overlaps(workspacePath(root), workspacePath(s.cwd)))
-      ? 'Wait for all tasks in this workspace to finish before changing files' : undefined;
+    const path = workspacePath(root);
+    const active = store.listSessions().filter(s =>
+      // Hub 数据目录可能在项目内；正在发起派审的 Lead 只讨论，不会修改文件。
+      s.id !== dispatchingLead &&
+      (s.status === 'running' || s.status === 'waiting_user' || (background.get(s.id) ?? 0) > 0) &&
+      overlaps(path, workspacePath(s.cwd)));
+    if (operation === 'review' && (active.some(s => s.roomKind === 'execute') ||
+        store.openRoomTaskPaths('execute').some(cwd => overlaps(path, workspacePath(cwd))))) {
+      return 'Wait for the current execute task in this workspace to finish before reviewing code';
+    }
+    if (active.length) return operation === 'write'
+      ? 'Wait for all tasks in this workspace to finish before changing files'
+      : 'Wait for workspace tasks to finish before reviewing code';
   }
   let closing = false;
 
@@ -259,8 +271,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     sessionInstructions: '',
     roomInstructions: '',
     deepseek: { model: 'deepseek-flash', effort: '', permissionMode: 'approval', baseUrl: 'https://api.deepseek.com/anthropic', apiKeyConfigured: false },
-    reviewer: { provider: 'codex' },
-    room: { defaultLead: 'codex' },
+    reviewer: { provider: 'codex', autoReview: true },
+    room: { defaultLead: 'codex', worker: defaultRoomWorker },
   };
   function settings(): Settings {
     const stored = store.getSettings();
@@ -269,7 +281,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       sessionInstructions: stored?.sessionInstructions?.trim() ?? '',
       roomInstructions: stored?.roomInstructions?.trim() ?? '',
       tts: { ...defaultTts, ...stored?.tts, apiKeyConfigured: !!store.getTtsKey() },
-      reviewer: stored?.reviewer ?? emptyDefaults.reviewer,
+      reviewer: { ...emptyDefaults.reviewer, ...stored?.reviewer },
       room: { ...emptyDefaults.room, ...stored?.room },
       'agy-claude': { enabled: true, ...emptyDefaults['agy-claude'], ...stored?.['agy-claude'] },
       gemini: { enabled: true, ...emptyDefaults.gemini, ...stored?.gemini },
@@ -481,6 +493,10 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   // Provider 进程在首条消息时才惰性启动，之前会话配置只是几列
   const isEmptySession = (session: Session) => !session.providerSessionId && !live.has(session.id) && !store.hasNonWorkflowEvents(session.id);
 
+  function validateEffort(provider: Session['provider'], model: string | null, effort?: string | null) {
+    if (effort && !getEffortOptions(provider, model).some((o) => o.value === effort)) throw new HubError(400, `${provider} model ${model || 'Default'} does not support effort ${effort}`);
+  }
+
   /** 空字符串 = 交给 Provider 默认，落库为 null；DeepSeek 没有 Provider 默认，回到 Flash */
   function normalizeModel(provider: Session['provider'], model: string): string | null {
     const fallback = isAcpProvider(provider) ? acpDefaults[provider].model : provider === 'deepseek' ? 'deepseek-flash' : null;
@@ -491,7 +507,10 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
 
   function requireIdleWorkflow(session: Session, kind: StartReviewBody['kind'] | InlineWorkflow['kind']) {
     if ((session.status !== 'idle' && session.status !== 'error') || background.get(session.id)) throw new HubError(409, 'Wait for this session to be idle before starting a workflow');
-    if ((kind === 'simplify' || kind === 'code') && repositoryBusyReason(session.cwd)) throw new HubError(409, 'Wait for workspace tasks to finish before reviewing code');
+    if (kind === 'simplify' || kind === 'code') {
+      const reason = repositoryBusyReason(session.cwd, 'review');
+      if (reason) throw new HubError(409, reason);
+    }
   }
 
   function sendUserMessage(sessionId: string, { text, attachmentIds = [], workflow }: SendMessageBody) {
@@ -618,7 +637,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     const model = normalizeModel(provider, override.model ?? defaults.model);
     const effort = (override.effort ?? defaults.effort).trim() || (isAcpProvider(provider) ? acpDefaults[provider].effort : null);
     const permissionMode = override.permissionMode ?? defaults.permissionMode;
-    if (effort && !getEffortOptions(provider, model).some((o) => o.value === effort)) throw new HubError(400, `${provider} model ${model ?? 'Default'} does not support effort ${effort}`);
+    validateEffort(provider, model, effort);
     if (!permissionModeOptions.some((o) => o.value === permissionMode)) throw new HubError(400, `Unsupported permission mode ${permissionMode}`);
     return { model, effort, permissionMode };
   }
@@ -660,31 +679,32 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     },
 
     settings,
-    updateSettings(next: UpdateSettingsBody) {
+    updateSettings(next: PatchSettingsBody) {
       const previous = settings();
-      const defaults = { ...next, gemini: next.gemini ?? previous.gemini, 'agy-claude': next['agy-claude'] ?? previous['agy-claude'] };
+      const defaults = mergeSettingsPatch(previous, next);
       for (const provider of providerIds) {
         const model = defaults[provider].model.trim();
         const effort = defaults[provider].effort.trim();
         const permissionMode = defaults[provider].permissionMode;
-        if (model && !modelOptions[provider].some((o) => o.value === model)) throw new HubError(400, `${provider} does not support model ${model}`);
-        if (effort && !getEffortOptions(provider, model).some((o) => o.value === effort)) throw new HubError(400, `${provider} model ${model ?? 'Default'} does not support effort ${effort}`);
+        normalizeModel(provider, model);
+        validateEffort(provider, model, effort);
         if (!permissionModeOptions.some((o) => o.value === permissionMode)) throw new HubError(400, `Unsupported permission mode ${permissionMode}`);
       }
-      function withEnabled<P extends Session['provider']>(provider: P) {
-        return { ...defaults[provider], enabled: defaults[provider].enabled ?? previous[provider].enabled ?? true };
+      function validateRole({ provider, model, effort }: RoleConfig) {
+        if (!providerIds.includes(provider)) throw new HubError(400, 'Invalid role provider');
+        validateEffort(provider, normalizeModel(provider, model ?? defaults[provider].model), effort);
       }
-      const room = next.room ?? previous.room;
-      if (!roomProviders.includes(room.defaultLead)) throw new HubError(400, 'Invalid default Room lead');
-      const reviewer = next.reviewer ?? previous.reviewer;
-      if (!Object.hasOwn(modelOptions, reviewer.provider)) throw new HubError(400, 'Invalid review provider');
-      const baseUrl = next.deepseek.baseUrl.trim().replace(/\/+$/, '');
+      validateRole(roomLeadRole(defaults.room));
+      validateRole(defaults.room.worker ?? defaultRoomWorker);
+      validateRole(defaults.reviewer);
+      if (next.reviewer?.autoReview !== undefined && typeof next.reviewer.autoReview !== 'boolean') throw new HubError(400, 'reviewer.autoReview must be a boolean');
+      const baseUrl = defaults.deepseek.baseUrl.trim().replace(/\/+$/, '');
       let url: URL;
       try { url = new URL(baseUrl); } catch { throw new HubError(400, 'DeepSeek API 地址不是有效 URL'); }
       if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new HubError(400, 'DeepSeek API 地址必须是无凭据、查询参数或片段的 HTTP(S) URL');
-      const { provider, region, model, voiceId } = next.tts ?? previous.tts;
+      const { provider, region, model, voiceId } = defaults.tts;
       if (!voiceId.trim()) throw new HubError(400, 'Enter a voice ID');
-      const { apiKey, ...deepseek } = withEnabled('deepseek');
+      const apiKey = next.deepseek?.apiKey;
       // 在原始 JSON 值上校验，避免 HTTP schema 把 null 或数字自动转成指令。
       function instructions(key: 'sessionInstructions' | 'roomInstructions') {
         const value = next[key];
@@ -698,9 +718,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         if (next.tts?.apiKey !== undefined) store.setTtsKey(next.tts.apiKey.trim());
         if (apiKey !== undefined) store.setDeepseekApiKey(apiKey.trim());
         store.setSettings({
-          reviewer, room, sessionInstructions, roomInstructions, codex: withEnabled('codex'), tts: { provider, region, model, voiceId: voiceId.trim(), mode: next.tts?.mode ?? previous.tts.mode },
-          claude: withEnabled('claude'), gemini: withEnabled('gemini'), 'agy-claude': withEnabled('agy-claude'),
-          deepseek: { ...deepseek, baseUrl, model: deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() },
+          ...defaults, sessionInstructions, roomInstructions, tts: { provider, region, model, voiceId: voiceId.trim(), mode: defaults.tts.mode },
+          deepseek: { ...defaults.deepseek, baseUrl, model: defaults.deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() },
         });
       });
     },
@@ -717,6 +736,19 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     },
     contextTokens: (sessionId: string) => contextTokens.get(sessionId),
     repositoryBusyReason,
+    reserveRoomReview(cwd: string) {
+      const path = workspacePath(cwd);
+      if ([...preparingRoomReviews].some(root => overlaps(path, root))) throw new HubError(409, 'A review is already being prepared in this workspace');
+      preparingRoomReviews.add(path);
+      return () => preparingRoomReviews.delete(path);
+    },
+    requireRoomExecuteIdle(cwd: string) {
+      const path = workspacePath(cwd);
+      if ([...preparingRoomReviews].some(root => overlaps(path, root)) ||
+          store.openRoomTaskPaths('review').some(root => overlaps(path, workspacePath(root)))) {
+        throw new HubError(409, 'Wait for the current review in this workspace to finish before starting an execute task');
+      }
+    },
     async withIdleRepository(root: string, write: () => Promise<void>, operation = 'Discarding changes'): Promise<void> {
       root = workspacePath(root);
       const reason = repositoryBusyReason(root);
@@ -870,7 +902,10 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       if (includeContext !== undefined && kind !== 'simplify') throw new HubError(400, 'Only project simplification has optional conversation context');
       const cutoff = store.lastSeq(sessionId);
       const context = includeContext === false ? '' : reviewContext(sessionId, cutoff, store.conversationBefore(sessionId, cutoff), attachments.pathOf);
-      const child = this.createSession(provider ?? defaultReviewer(source.provider), source.cwd, { parentId: sessionId });
+      const current = settings();
+      const role = current.reviewer;
+      const reviewProvider = provider ?? role.provider;
+      const child = this.createSession(reviewProvider, source.cwd, { ...roleOverrides(current, role, reviewProvider), parentId: sessionId });
       store.setSessionTitle(child.id, reviewTitles[kind]);
       autoWakes.delete(sessionId);
       const notify = autoNotify ?? kind !== 'simplify';

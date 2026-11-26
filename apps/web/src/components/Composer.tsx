@@ -407,7 +407,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
       )}
       <div className={styles.boxWrap}>
         {reviewing && <div ref={reviewPanel}>
-          <ReviewPanel key={`${reviewing}:${provider}`} page={reviewing} sessionId={draftKey} provider={provider} empty={emptyConversation} spawnGranted={spawnGranted} disabledReason={workflowDisabledReason ?? ''}
+          <ReviewPanel key={`${reviewing}:${provider}`} page={reviewing} sessionId={draftKey} empty={emptyConversation} spawnGranted={spawnGranted} disabledReason={workflowDisabledReason ?? ''}
             onSelect={openWorkflow} onClose={() => setReviewing(null)} onStarted={() => { setClarifying(false); setReviewing(null) }} />
         </div>}
         {switchable && switching && (

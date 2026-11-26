@@ -73,13 +73,13 @@ function PendingCard({ request, session, alias }: { request: PendingRequest; ses
   </section>
 }
 
-function ActiveTaskRow({ worker, waiting, connected }: { worker: Session; waiting: boolean; connected: boolean }) {
+function ActiveTaskRow({ worker, waiting, connected }: { worker: RoomState['tasks'][number]; waiting: boolean; connected: boolean }) {
   const seconds = useElapsed(worker.createdAt, true)
   const title = worker.title || 'Room task'
   return <button type="button" className={styles.activeTask} data-waiting={waiting || undefined}
     title={title} disabled={!connected || !worker.id} onClick={() => navigate('/s/' + worker.id)}>
     <span className={styles.taskDot} role="img" aria-label={waiting ? 'Waiting for you' : 'Running'} />
-    <code>{worker.roomKind}</code><span className={styles.taskTitle}>{title}</span>
+    <code>{worker.taskMode}</code><span className={styles.taskTitle}>{title}</span>
     <span className={styles.taskElapsed}>{formatElapsed(seconds)}</span>
   </button>
 }
@@ -229,7 +229,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
       {configure.error && <div role="alert" className={styles.error}>{configure.error.message}</div>}
       {settings.error && <div role="alert" className={styles.error}>{settings.error.message}</div>}
       <ReadAloudBar />
-      <RoomComposer skills={skills.data?.skills ?? []} workspace={room.workspace} desktop={desktop} hasConversation={room.hasConversation} roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} deepseek={settings.data?.deepseek} configuring={configure.isPending}
+      <RoomComposer skills={skills.data?.skills ?? []} workspace={room.workspace} desktop={desktop} hasConversation={room.hasConversation} roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} settings={settings.data} configuring={configure.isPending}
         onToggle={(p) => configure.mutate({ enabled: room.config.enabled.includes(p) ? room.config.enabled.filter((m) => m !== p) : [...room.config.enabled, p] })}
         connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
         onNewTopic={() => reset.mutate()} resetting={reset.isPending}

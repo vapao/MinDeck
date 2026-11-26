@@ -18,13 +18,13 @@ type Props = { draftKey: string; start?: RoomEntry<'task.started'>; end?: RoomEn
 export function RoomTaskCard({ draftKey, start, end, worker, pending }: Props) {
   const entry = start ?? end!
   const id = entry.sessionId!
-  const scout = entry.payload.mode === 'scout'
+  const execute = entry.payload.mode === 'execute'
   const [open, setOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const target = { sessionId: id }
-  const changes = useQuery({ enabled: !scout, queryKey: ['changes', target], queryFn: () => api.listChanges(target), refetchInterval: roomBusy(worker) ? 10_000 : false })
+  const changes = useQuery({ enabled: execute, queryKey: ['changes', target], queryFn: () => api.listChanges(target), refetchInterval: roomBusy(worker) ? 10_000 : false })
   const { refetch } = changes
-  useEffect(() => { if (end && !scout) void refetch() }, [end, scout, refetch])
+  useEffect(() => { if (end && execute) void refetch() }, [end, execute, refetch])
   const files = changes.data?.files ?? []
   const discard = useDiscardChange(target, files, roomBusy(worker))
   const status = end?.payload.outcome ?? (pending || worker?.status === 'waiting_user' ? 'waiting' : 'running')
@@ -37,8 +37,8 @@ export function RoomTaskCard({ draftKey, start, end, worker, pending }: Props) {
   const reason = status === 'failed' || status === 'interrupted' ? summary?.trim().split('\n', 1)[0] : undefined
   return <article className={styles.task} data-status={status}>
     <header className={styles.cardHead}>
-      {scout ? <Search size={14} /> : <Terminal size={14} />}
-      <strong>{scout ? 'Scout' : 'Execute'}</strong><span className={styles.alias}>{entry.payload.alias}</span>
+      {execute ? <Terminal size={14} /> : <Search size={14} />}
+      <strong>{{ scout: 'Scout', execute: 'Execute', review: 'Review' }[entry.payload.mode]}</strong><span className={styles.alias}>{entry.payload.alias}</span>
       <code className={styles.identity}>{entry.provider}</code>
       <span className={styles.status} data-status={status}>
         <span className={status === 'running' ? styles.shimmer : undefined}>
@@ -58,7 +58,7 @@ export function RoomTaskCard({ draftKey, start, end, worker, pending }: Props) {
       {(summary || detailGoal) && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {summary ? (expanded ? 'Hide report' : 'Report') : (expanded ? 'Hide details' : 'Details')}
       </button>}
-      {!scout && files.length > 0 && <button onClick={() => setOpen(true)}><FileDiff size={14} />Changes ({files.length})</button>}
+      {execute && files.length > 0 && <button onClick={() => setOpen(true)}><FileDiff size={14} />Changes ({files.length})</button>}
       <button onClick={() => navigate('/s/' + id)}>Open session <ArrowUpRight size={14} /></button>
     </div>
     {open && <ContentDialog title={`Changes · ${entry.payload.alias}`} onClose={() => setOpen(false)}>

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ChevronRight, X } from 'lucide-react'
-import { availableProviders, defaultReviewer, type ProviderId, type SendMessageBody } from '@mindeck/shared'
+import { availableProviders, type ProviderId, type SendMessageBody } from '@mindeck/shared'
 import { CoordinateForm } from './CoordinateForm'
 import { api } from '../api'
 import { providerName } from '../format'
@@ -18,7 +18,6 @@ export type ReviewPage = 'menu' | keyof typeof scenarios | 'inline-simplify' | '
 type Props = {
   page: ReviewPage
   sessionId: string
-  provider: ProviderId
   empty: boolean
   spawnGranted: boolean
   disabledReason: string
@@ -27,18 +26,16 @@ type Props = {
   onStarted: () => void
 }
 
-export function ReviewPanel({ page, sessionId, provider, empty, spawnGranted, disabledReason, onSelect, onClose, onStarted }: Props) {
+export function ReviewPanel({ page, sessionId, empty, spawnGranted, disabledReason, onSelect, onClose, onStarted }: Props) {
   const client = useQueryClient()
   const changes = useQuery({ queryKey: ['changes', { sessionId }], queryFn: () => api.listChanges({ sessionId }), enabled: page === 'menu' })
   const count = changes.data?.files.length ?? 0
   const inline = page === 'inline-simplify'
   const kind = page === 'inline-simplify' ? 'simplify' : page
-  const preference = `workflow:reviewer:${provider}`
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
   const available = availableProviders(settings.data)
-  const [preferred, setReviewer] = useState<string | null>(() => localStorage.getItem(preference))
-  const recommended = defaultReviewer(provider, settings.data?.reviewer.provider)
-  const reviewer = available.find((p) => p === preferred) ?? available.find((p) => p === recommended) ?? available[0]
+  const [selected, chooseReviewer] = useState<ProviderId>()
+  const reviewer = available.find(p => p === (selected ?? settings.data?.reviewer.provider))
   const [focus, setFocus] = useState('')
   const [autoNotify, setAutoNotify] = useState(kind !== 'simplify')
   const [includeContext, setIncludeContext] = useState(true)
@@ -57,10 +54,6 @@ export function ReviewPanel({ page, sessionId, provider, empty, spawnGranted, di
       onStarted()
     },
   })
-  const chooseReviewer = (p: ProviderId) => {
-    setReviewer(p)
-    if (p !== provider) localStorage.setItem(preference, p)
-  }
   const choice = (value: keyof typeof scenarios | 'clarify' | 'coordinate', label: string, files?: number) => (
     <button type="button" className={styles.choice} disabled={!!disabledReason} onClick={() => onSelect(value)}>
       {label}{!!files && <span className={styles.count}>{files}</span>}<ChevronRight size={14} />

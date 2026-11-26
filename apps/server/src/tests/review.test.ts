@@ -29,11 +29,14 @@ test('review provider persists and omitted settings preserve the saved choice', 
         if (pass === 0) {
           const { reviewer: _reviewer, ...legacy } = hub.settings();
           // 模拟升级前保存的设置 JSON。
-          store.setState('defaults', legacy);
+          store.setState('defaults', { ...legacy, room: { defaultLead: 'claude' }, sessionInstructions: 'Build carefully', roomInstructions: 'Discuss first' });
+          assert.deepEqual(hub.settings().room, { defaultLead: 'claude', worker: { provider: 'codex' } });
           assert.equal(hub.settings().reviewer.provider, 'codex');
-          hub.updateSettings({ ...hub.settings(), reviewer: { provider: 'deepseek' } });
+          hub.updateSettings({ ...hub.settings(), reviewer: { provider: 'deepseek', model: 'deepseek-v4-pro', effort: 'ignored' } });
         } else {
-          assert.equal(hub.settings().reviewer.provider, 'deepseek');
+          assert.deepEqual(hub.settings().reviewer, { provider: 'deepseek', model: 'deepseek-v4-pro', autoReview: true });
+          assert.equal(hub.settings().sessionInstructions, 'Build carefully');
+          assert.equal(hub.settings().roomInstructions, 'Discuss first');
           const { reviewer: _reviewer, ...otherSettings } = hub.settings();
           hub.updateSettings(otherSettings);
           assert.equal(hub.settings().reviewer.provider, 'deepseek');
@@ -204,15 +207,15 @@ test('coordinate grants only the coordinator, normalizes metadata and keeps inst
   assert.equal(hub.canSpawn(id), true);
 });
 
-test('separate workflows use the requested reviewer or cross-provider default and deliver only requested callbacks', async (t) => {
+test('separate workflows use the requested or configured reviewer and deliver only requested callbacks', async (t) => {
   const { hub, store, files, root, sent } = fixture(t);
   store.setDeepseekApiKey('test');
-  hub.updateSettings({ ...hub.settings(), reviewer: { provider: 'deepseek' } });
+  hub.updateSettings({ ...hub.settings(), reviewer: { provider: 'claude', model: 'claude-sonnet-5-5', effort: 'high' } });
   for (const [parentProvider, kind, options, expectedProvider, callback] of [
-    ['claude', 'plan', {}, 'codex', true],
+    ['claude', 'plan', {}, 'claude', true],
     ['codex', 'code', { autoNotify: false }, 'claude', false],
-    ['codex', 'code', {}, 'claude', true],
-    ['gemini', 'simplify', {}, 'codex', false],
+    ['codex', 'code', { provider: 'codex' }, 'codex', true],
+    ['gemini', 'simplify', {}, 'claude', false],
     ['deepseek', 'simplify', { provider: 'deepseek', includeContext: false, autoNotify: true }, 'deepseek', true],
   ] as const) {
     const parent = hub.createSession(parentProvider, root);
@@ -224,6 +227,8 @@ test('separate workflows use the requested reviewer or cross-provider default an
     const child = hub.startReview(parent.id, { kind, focus: 'Focus text', ...options });
     assert.equal(child.parentId, parent.id);
     assert.equal(child.provider, expectedProvider);
+    assert.equal(child.model, expectedProvider === 'claude' ? 'claude-sonnet-5-5' : hub.resolveSessionConfig(expectedProvider, {}).model);
+    assert.equal(child.effort, expectedProvider === 'claude' ? 'high' : hub.resolveSessionConfig(expectedProvider, {}).effort);
     assert.deepEqual(store.eventsAfter(parent.id, 0).at(-1)?.payload, { childSessionId: child.id, kind, provider: expectedProvider, autoNotify: callback });
     const { options: { onEvent }, message } = sent.at(-1)!;
     assert.match(message.text, /只读/);

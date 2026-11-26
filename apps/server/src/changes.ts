@@ -50,7 +50,9 @@ export async function listChanges(cwd: string, busyReason: (root: string) => str
 // 没有终端的 scout 只能读工作树，需由 Hub 补上 index 与工作树各自的差异。
 export async function scoutChangesContext(cwd: string) {
   const roots = new Set<string>();
-  const { files } = await listChanges(cwd, undefined, roots);
+  const { files, git: isRepo } = await listChanges(cwd, undefined, roots);
+  if (!isRepo) return '此工作区没有 Git 仓库。';
+  if (!files.length) return 'Git 工作区干净，没有待审核的变更。';
   const paths = files.map((f) => f.status + ' ' + JSON.stringify(f.path)).join('\n');
   const sections = ['Git 变更路径：\n' + (paths.length > 8000 ? paths.slice(0, 8000) + '\n[… truncated]' : paths)];
   let remaining = 20_000;

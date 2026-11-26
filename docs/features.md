@@ -28,9 +28,9 @@
 
 `workspaces` 表 + 目录浏览（限家目录内，弹窗内选）添加、别名、移除，源码运行首次启动种入本仓库；安装版初始为空，由用户添加项目（见 `installer.md`）。添加成功直接弹出新建会话并选中该项目；项目行可新建会话，桌面另有 Finder / iTerm2。新建会话是全局弹窗（不占路由）：项目页、侧栏分组头 hover 的 `+`、侧栏 New session（带上当前会话的项目）都可打开并预选项目，没带时用上次新建所选；项目选择框可按别名 / 路径搜索。设置页：各 Provider 默认模型与 effort，创建会话时传给 Provider，靠 init 回包校验。
 
-Settings → Features 顶部可分别编辑两项多行指令。停止输入或离开输入框时自动保存，清空后同样生效。
+Settings → Features 顶部可分别编辑两项多行指令。停止输入或离开输入框时自动保存，清空后同样生效。设置页按修改字段保存，在另一标签页修改角色配置后仍可独立保存指令。
 
-- **Session Instructions** 用于所有 Provider 的工程会话。普通会话、Automation、Room execute / scout、Review 与 Agent 派生的项目子会话在创建时保存快照。修改或清空只影响之后创建的会话，恢复、切换 Provider、分叉和回退沿用原快照。升级后自动沿用旧的 `globalInstructions`，下次保存设置时写入 `sessionInstructions`。已有会话的指令快照保留。
+- **Session Instructions** 用于所有 Provider 的工程会话。普通会话、Automation、Room execute / scout / review、普通会话 Review 与 Agent 派生的项目子会话在创建时保存快照。修改或清空只影响之后创建的会话，恢复、切换 Provider、分叉和回退沿用原快照。升级后自动沿用旧的 `globalInstructions`，下次保存设置时写入 `sessionInstructions`。已有会话的指令快照保留。
 - **Room Instructions** 为所有 Room（含 Global Room）的 Lead 和参谋提供跨项目个人背景，约定讨论与派工风格。成员冷启动时收到当前指令，活跃成员在修改后的下一次发言收到完整新指令，仅曾收到非空指令的原生会话在清空后收到一次提示，重启后也按投递记录判断。独立反方盲审排除两项自定义指令。
 
 Claude / DeepSeek 把快照追加到现有 Markdown 文件展示规则之后；Codex 使用原生 developerInstructions；Gemini / AGY-Claude 使用 ACP 的 systemPrompt.append。配置非空时，缺少该能力的 Antigravity CLI 会提示升级。
@@ -118,7 +118,7 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 
 - 空闲、已连接的空会话有三张起手卡：Clarify an idea、Coordinate a task、Simplify project。Clarify 在输入框上方显示可取消的模式标签，支持附件。已有对话也可就地澄清，直接发送即可沿用当前话题。Simplify 在空会话就地梳理整个项目，可用 Focus 限定目录或里程碑。
 - Workflows 菜单按当前会话与独立子会话分组。Review plan 审视当前方案；Review changes 审核未提交改动及未忽略的新文件，桌面 Changes 栏的 Review 直接打开其配置。有对话时 Simplify project 派生子会话，默认带入背景，可关闭。运行中、等待用户或有后台任务时不可发起；代码审核和项目梳理还要求同工作区任务已结束。
-- 子会话启动时选择 Reviewer，并沿用该 Provider 的模型、思考等级和权限默认值。Codex 原会话默认推荐 Claude，其余默认推荐 Codex；浏览器按原 Provider 记住交叉选择。Settings 可选择偏好的 Reviewer，浏览器优先用上次选择的可用成员；直接调用 API 省略 Reviewer 时沿用跨 Provider 推荐。
+- 独立工作流默认使用 Settings → Features → Reviews 中的 Reviewer，包括与原会话使用同一个 Provider 的情况。面板可为本次审核另选 Provider。只有选中的 Provider 与 Reviewer 配置相同时才应用其模型和思考等级覆写，普通会话的审核沿用目标 Provider 的默认权限。
 - Coordinate 在当前会话启动。空会话必填一句 Goal，附件不能代替目标。已有对话默认沿用讨论，也能另填目标。默认推进到实施与验证（`execute`）并保留未提交改动（`keep`），可选分阶段本地提交（`local_commits`）。只做方案（`plan`）时传 Git 策略会返回 400。角色默认自动决定，显式选择时至少一项，可选 Implement、Verify、UI、Research、Review，服务端去重。补充约束最多 2000 字符。
 - Coordinate 面板列出 Settings 中四个 Provider 的默认执行权限。Start & allow 一次授权当前会话自动派生及接收不限次数的结果回调。已授权时显示 Start coordinating。Hub 检查会话状态、后台任务、配置、目标、工作区写锁、附件及 Provider 可用配置，接受消息后写入授权。可随时用顶栏开关撤销，子会话仍使用各自 Provider 的 Settings 默认权限。
 - 调度指令要求当前会话区分用户已确认事项与助手提议，通过 `ask_user` 补齐关键决策，用 `create_session` 和 `send_message` 分工、协调共享文件或设备。统筹者核对交付依据，执行会话负责具体调查、实现与验收。只做方案时止于调研和方案，执行时遵循本次提交策略。两种模式均禁止 push 和对外发布。每项交付最多自动返工三轮，之后报告阻塞或提问。这些行为由 Provider 指令约束。
@@ -198,7 +198,7 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 - Import from local 可以从本机 Claude、Agents 和 Gemini 的全局目录批量导入。整目录导入保留脚本、参考资料和可执行位，单文件 command 包装成 `SKILL.md`。导入忽略 `.git`、`node_modules`、`.DS_Store` 及子树内的软链。正文上限 512 KiB，附加文件单个上限 8 MiB，每个目录合计上限 32 MiB。重名默认跳过，失败会逐项显示。编辑只更新正文文件，删除会连同附加文件一起删除。
 - Room 和普通会话的补全均列出托管库。输入开头的 `$name` 命中时，Hub 将正文附到投递给模型的消息，有附件时带上目录绝对路径。事件流和消息气泡保留原文；未命中时普通会话仍可使用 Provider 原生技能调用。
 - Auto + Manual 在手动调用的基础上，把名称和描述列入普通会话、Room Lead 和 worker 的提示词。模型按需调用 `get_skill({ name })` 读取正文。没有自动技能时省略清单。
-- Room 参谋只接收显式指定的技能。Lead 可用 `room_dispatch({ ..., skills: ['name'] })` 为 scout 或 execute 指定技能，正文随首条派工消息送达。
+- Room 参谋只接收显式指定的技能。Lead 可用 `room_dispatch({ ..., skills: ['name'] })` 为 scout、execute 或 review 指定技能，正文随首条派工消息送达。
 
 ## Claude 后台任务
 
@@ -279,7 +279,17 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 
 ## Room 派工
 
-项目 Room 和 Global Room 都在消息滚动区之后、输入区正上方显示未结算任务。每行显示状态、scout / execute、标题与耗时，点击进入子会话。任务结算时该行立即移除，结果保留在时间线卡片中。桌面项目右栏只显示 Changes、Files、Services，Global Room 和手机使用单列聊天。
+Settings → Features → Room 可分别设置 Lead 和 Worker（Scout & Execute）的 Provider、模型和思考等级。每个字段选中即保存，切换角色的 Provider 会清空该角色的模型和思考等级。Provider default 沿用该 Provider 的设置。若角色模型不支持继承的思考等级，则交给模型自行决定。旧客户端保存同一角色 Provider 时，省略的模型和思考等级保留；显式传空可清除单项覆写。DeepSeek 仅配置模型。已有设置升级时保留默认 Lead、Reviewer 和两类 Instructions，缺省 Worker 为 Codex。
+
+Room 实际 Lead 与设置中的默认 Lead 相同时使用 Lead 覆写。切换到其他 Lead 或作为参谋发言时使用对应 Provider 的默认值。下次发言时若有效模型或思考等级变化，该成员会换用新线程。
+
+`room_dispatch` 的 scout / execute 默认使用 Worker，review 与项目 Room 的 **Review changes** 默认使用 Reviewer。显式指定其他 Provider 时使用该 Provider 的默认模型和思考等级。review 创建独立只读子会话，首条消息包含审核目标，完成后将结果送回原 Room。派审和手动审核均须等待同工作区的 execute 等任务结束。超过 6000 字符的任务结果会保留开头和结尾，并附截断提示及供查阅全文的会话 ID。无终端的 Reviewer 同时收到 Git 变更文件清单以及有界的暂存、未暂存 diff；工作区干净时收到明确提示。Gemini / Claude (AGY) 可读文件、列目录、按内容或文件名检索；Claude / DeepSeek 可用 Read、Glob、Grep。以上工具均在只读任务中免审批，写文件、终端与联网被禁用。Codex 沿用 scout 的只读沙箱。
+
+Settings → Features → Reviews 的 **Auto-review high-risk Room changes** 默认开启，旧设置自动沿用开启状态。它是项目和 Global Room 的 Lead 派工指令：涉及数据库 schema、迁移或数据删除、权限或安全边界、Provider 协议或核心状态机，以及横跨 shared、server、web 的中大型功能，Lead 要求执行者先验证并保留未提交改动，再自动派独立只读 review。未命中红线的样式、文案、配置、单点小修和提交清理，验证后直接收尾。
+
+派审简报写明目标、已确认取舍、不做项、兼容边界和风险重点。审核员独立核对需求与 diff，给出文件行号证据。明确缺陷由 Lead 派修，必要时复审；无阻断时按用户授权上线或收尾并一次性汇报，仅业务或设计取舍需要用户拍板。切换开关后，活跃 Lead 在下次发言时同步；重启沿用投递记录。关闭后仍可手动发起审核。参谋和独立反方盲审不接收该协议。
+
+项目 Room 和 Global Room 都在消息滚动区之后、输入区正上方显示未结算任务。每行显示状态、scout / execute / review、标题与耗时，点击进入子会话。任务结算时该行立即移除，结果保留在时间线卡片中。桌面项目右栏只显示 Changes、Files、Services，Global Room 和手机使用单列聊天。
 
 ## Room 记忆
 

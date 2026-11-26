@@ -214,7 +214,11 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
         last_synced_seq INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY(room_id,provider)
       );
     `);
-    if (!db.prepare('PRAGMA table_info(room_members)').all().some((c) => c.name === 'instructions_hash')) {
+    const memberColumns = db.prepare('PRAGMA table_info(room_members)').all();
+    if (!memberColumns.some((c) => c.name === 'auto_review_sent')) {
+      db.exec('ALTER TABLE room_members ADD COLUMN auto_review_sent INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!memberColumns.some((c) => c.name === 'instructions_hash')) {
       db.exec('ALTER TABLE room_members ADD COLUMN instructions_hash TEXT');
     }
     if (oldEntries) db.exec(`
@@ -557,20 +561,26 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       for (const row of rows.iterate(roomId, Math.max(after, topicFloorSeq), through, topicFloorSeq)) yield roomEntry(row);
     },
     roomMembers(roomId?: string) {
-      const sql = 'SELECT room_id AS roomId,provider,session_id AS sessionId,last_synced_seq AS lastSyncedSeq,instructions_hash AS instructionsHash FROM room_members WHERE session_id IS NOT NULL';
+      const sql = 'SELECT room_id AS roomId,provider,session_id AS sessionId,last_synced_seq AS lastSyncedSeq,instructions_hash AS instructionsHash,auto_review_sent AS autoReviewSent FROM room_members WHERE session_id IS NOT NULL';
       return (roomId === undefined ? db.prepare(sql).all() : db.prepare(sql + ' AND room_id=?').all(roomId)) as
-        { roomId: string; provider: RoomProvider; sessionId: string; lastSyncedSeq: number; instructionsHash: string | null }[];
+        { roomId: string; provider: RoomProvider; sessionId: string; lastSyncedSeq: number; instructionsHash: string | null; autoReviewSent: number }[];
     },
-    syncRoomMember(roomId: string, provider: RoomProvider, id: string, seq: number, instructionsHash: string | null = null) {
-      db.prepare(`INSERT INTO room_members (room_id,provider,session_id,last_synced_seq,updated_at,instructions_hash) VALUES (?,?,?,?,?,?)
-        ON CONFLICT(room_id,provider) DO UPDATE SET session_id=excluded.session_id,last_synced_seq=excluded.last_synced_seq,updated_at=excluded.updated_at,instructions_hash=excluded.instructions_hash`)
-        .run(roomId, provider, id, seq, new Date().toISOString(), instructionsHash);
+    syncRoomMember(roomId: string, provider: RoomProvider, id: string, seq: number, instructionsHash: string | null = null, autoReviewSent = false) {
+      db.prepare(`INSERT INTO room_members (room_id,provider,session_id,last_synced_seq,updated_at,instructions_hash,auto_review_sent) VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT(room_id,provider) DO UPDATE SET session_id=excluded.session_id,last_synced_seq=excluded.last_synced_seq,updated_at=excluded.updated_at,instructions_hash=excluded.instructions_hash,auto_review_sent=excluded.auto_review_sent`)
+        .run(roomId, provider, id, seq, new Date().toISOString(), instructionsHash, Number(autoReviewSent));
     },
     openRoomTasks(roomId: string) {
       // startedSeq 写入 JSON 时是整数。+ 保留 seq 的整数值，去掉列亲和性，让 SQLite 能按 room_task_end 点查。
       return db.prepare(`SELECT s.* FROM room_entries s WHERE s.room_id=? AND s.kind='task.started' AND NOT EXISTS
         (SELECT 1 FROM room_entries e WHERE e.kind='task.completed' AND json_extract(e.payload,'$.startedSeq') = +s.seq) ORDER BY s.seq`)
         .all(roomId).map((r) => roomEntry(r) as RoomEntry<'task.started'>);
+    },
+    openRoomTaskPaths(mode: 'review' | 'execute'): string[] {
+      return db.prepare(`SELECT DISTINCT s.cwd FROM sessions s JOIN room_entries r ON r.seq=s.room_started_seq
+        WHERE json_extract(r.payload,'$.mode')=? AND NOT EXISTS
+        (SELECT 1 FROM room_entries e WHERE e.kind='task.completed' AND json_extract(e.payload,'$.startedSeq') = +r.seq)`)
+        .all(mode).map(row => row.cwd as string);
     },
     recentRoomTasks(roomId: string) {
       const ends = db.prepare("SELECT * FROM room_entries WHERE room_id=? AND kind='task.completed' ORDER BY seq DESC LIMIT 20").all(roomId);

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { defaultRoomReviewer, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomActivity, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomDecision, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session, type Settings } from '@mindeck/shared';
+import { defaultRoomReviewer, defaultRoomWorker, roomLeadRole, roleOverrides, type RoleConfig, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomActivity, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomDecision, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session, type Settings } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import type { Store } from './store/db';
 import { listChanges, listEntries, scoutChangesContext } from './changes';
@@ -14,6 +14,11 @@ type Hub = ReturnType<typeof createHub>;
 export type Rooms = ReturnType<typeof createRooms>;
 const busy = (s: Session) => s.status === 'running' || s.status === 'waiting_user';
 const noRepeat = '以自己的身份独立发言。已有其他模型发言时，跳过共识，只补充遗漏、反例或替代方案。';
+const autoReviewProtocol = [
+  '高风险 Room 改动自动审核：涉及数据库 schema、迁移或数据删除，权限或安全边界，Provider 协议或核心状态机，或横跨 shared、server、web 的中大型功能，均须审核。派 execute 时写明验证后暂不提交或上线；完成后直接调用 room_dispatch({ mode: "review", ... })，无需询问要不要审。未命中上述红线的样式或文案微调、配置改动、单点小修、提交或清理，验证后直接按用户授权收尾或上线。',
+  '派审 goal 写清需求目标、用户已确认的取舍、不做项与兼容边界、命中的红线和重点核查项。要求审核员独立对照需求与 diff，附文件行号证据，跳过无关风格问题。不要把执行者的自证总结当作既定事实转发。',
+  '审核无阻断缺陷时，按用户授权推进上线或收尾并一次性汇报；有明确缺陷直接派修，必要时复审。仅遇到需要用户拍板的业务或设计取舍时才打断用户。',
+].join('\n');
 const providerName = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', 'agy-claude': 'Claude (AGY)', deepseek: 'DeepSeek' };
 export type RoomNoticeResolver = (session: Session, kind: Notice['kind']) => Pick<Notice, 'key' | 'path' | 'roomId' | 'title'> | undefined;
 
@@ -22,7 +27,7 @@ function role(provider: RoomProvider, kind: 'lead' | 'advisor') {
   const identity = kind === 'lead' ? '主力' : '参谋';
   const boundary = '你没有本地文件读写、终端或联网权限。严禁调用 read_file 等本地工具、执行命令或访问网络，即使工具列表中出现了这些工具。';
   return `你是 MinDeck Room 的 ${name} ${identity}。${boundary}` + (kind === 'lead'
-    ? 'room_dispatch 仅用于派发已注册项目的代码调查或修改，不要用它代替其他成员在群聊中发言。项目的只读调查先派 scout，默认优先使用 codex，包括查代码和联网核查线上数据、接口、数据库或日志。仅当 scout 报告明确的沙箱阻塞（如 Unix socket、SSH agent 或工具必须写临时文件）时，直接改派 execute 继续原核查，在 goal 写明仅可做无副作用的 GET、SELECT 或读日志，严禁修改项目和线上数据，无需再次询问是否联网。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
+    ? 'room_dispatch 仅用于派发已注册项目的代码调查、修改或审核，不要用它代替其他成员在群聊中发言。scout 和 execute 默认使用 Settings 的 Worker。只读调查先派 scout；需要联网核查线上数据、接口、数据库或日志时选 codex。独立审核工作区改动派 review，默认使用 Reviewer，任务只读、无需用户审批。仅当 scout 报告明确的沙箱阻塞（如 Unix socket、SSH agent 或工具必须写临时文件）时，直接改派 execute 继续原核查，在 goal 写明仅可做无副作用的 GET、SELECT 或读日志，严禁修改项目和线上数据，无需再次询问是否联网。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
     : '仅根据群聊、已传入的附件内容与探路摘要讨论。回溯群聊只用 search_room_history；需要查看项目代码时，建议主力派 scout。');
 }
 
@@ -92,7 +97,10 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const cursors = store.roomMembers(roomId);
     const members: RoomState['members'] = {};
     for (const m of cursors) members[m.provider] = hub.getSession(m.sessionId);
-    const workers = [...tasks.keys()].map((id) => store.getSession(id)).filter((s): s is Session => !!s);
+    const workers = [...tasks].flatMap(([id, start]) => {
+      const session = store.getSession(id);
+      return session ? [{ ...session, taskMode: start.payload.mode }] : [];
+    });
     const pendingRequests = [...cursors.map((m) => m.sessionId), ...tasks.keys()].flatMap(store.pendingBySession);
     return { members, tasks: workers, pendingRequests };
   }
@@ -134,8 +142,13 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     return emptyReplySummary(events);
   }
 
+  function memberOverrides(provider: RoomProvider, kind: 'lead' | 'advisor') {
+    const current = hub.settings();
+    return kind === 'lead' ? roleOverrides(current, roomLeadRole(current.room), provider) : {};
+  }
+
   function shouldRotate(s: Session, overflow: boolean, kind: 'lead' | 'advisor', lastSyncedSeq: number, topicFloorSeq: number) {
-    const defaults = hub.resolveSessionConfig(s.provider, {});
+    const defaults = hub.resolveSessionConfig(s.provider, memberOverrides(s.provider, kind));
     return s.roomKind !== kind || !s.providerSessionId || s.status === 'error' || overflow || s.model !== defaults.model || s.effort !== defaults.effort ||
       Date.now() - Date.parse(s.updatedAt) > 6 * 3600_000 || lastSyncedSeq < topicFloorSeq ||
       (hub.contextTokens(s.id) ?? store.latestEvent(s.id, 'context.updated')?.payload.tokens ?? 0) >= 80_000 ||
@@ -147,7 +160,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     if (previous) { unwatch(previous.id); hub.releaseRoomMember(previous.id); }
     const cwd = resolve(dir, roomId === globalRoomId ? '.' : roomId, kind === 'lead' ? 'lead' : `advisors/${provider}`);
     mkdirSync(cwd, { recursive: true });
-    const session = hub.createSession(provider, cwd, { roomId, roomKind: kind, permissionMode: 'approval' });
+    const session = hub.createSession(provider, cwd, { ...memberOverrides(provider, kind), roomId, roomKind: kind, permissionMode: 'approval' });
     store.setSessionTitle(session.id, `Room · ${provider}`);
     store.syncRoomMember(roomId, provider, session.id, 0);
     watch(session);
@@ -181,15 +194,18 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     if (!session || cold) session = newMember(provider, kind, session);
     const target = session;
     const history = cold ? context(store.roomContext(roomId, topicFloorSeq, 0, cutoff), undefined, undefined, kind === 'lead').text : delta.text;
-    const request = user ? `[用户 #${through}] ${user.payload.text}` : `请核对第 ${through} 条任务结果并向用户收尾。`;
+    const request = user ? `[用户 #${through}] ${user.payload.text}` : `请核对第 ${through} 条任务结果，按当前约定继续处理。`;
     const memory = roomId === globalRoomId ? '' : '当前项目记忆\n' + (listMemories().map((m) => `- [${m.id}] ${m.text}`).join('\n') || '(empty)');
     const { roomInstructions } = settings;
     const instructionsHash = roomInstructions ? createHash('sha256').update(roomInstructions).digest('hex') : null;
     const previousHash = cold ? null : member?.instructionsHash ?? null;
     const syncInstructions = previousHash !== instructionsHash;
+    const autoReview = kind === 'lead' && (settings.reviewer.autoReview ?? true);
+    const previouslySent = !cold && !!member?.autoReviewSent;
     const project = cold && boundWorkspace();
     const prompt = [
       cold && role(provider, kind),
+      kind === 'lead' && autoReview !== previouslySent && (autoReview ? autoReviewProtocol : '高风险 Room 改动自动审核已关闭，停止自动派审；用户明确要求时仍可派审。'),
       project && `当前 Room 绑定项目 ${project.alias}，路径 ${project.path}。`,
       syncInstructions && (roomInstructions ? `自定义 Room 指令（以本次内容为准）\n${roomInstructions}` : '自定义 Room 指令已清除，请停止沿用之前的自定义指令。'),
       (cold || deliveredMemory.get(provider) !== memory) && memory,
@@ -206,7 +222,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         user ? 'user' : 'agent', prompt, undefined, { attachmentOwner: 'room' });
       deliveredMemory.set(provider, memory);
       store.transaction(() => {
-        store.syncRoomMember(roomId, provider, target.id, cold ? through : Math.max(previous, through), instructionsHash);
+        store.syncRoomMember(roomId, provider, target.id, cold ? through : Math.max(previous, through), instructionsHash, autoReview);
         if (!user) store.setState(receiptKey, through);
       });
     } catch (error) {
@@ -245,7 +261,11 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
 
   function finish(start: RoomEntry<'task.started'>, session: Session, outcome: 'completed' | 'interrupted' | 'failed', summary: string) {
     const { mode, workspace, alias } = start.payload;
-    const end = store.appendRoomEntry(roomId, 'task.completed', { mode, workspace, alias, startedSeq: start.seq, outcome, summary: summary.slice(-6000) }, session, actualModel(session));
+    if (summary.length > 6000) {
+      const notice = `\n\n[结果已截断，全文见 sessionId=${session.id}]\n\n`;
+      summary = summary.slice(0, 6000 - notice.length - 1000) + notice + summary.slice(-1000);
+    }
+    const end = store.appendRoomEntry(roomId, 'task.completed', { mode, workspace, alias, startedSeq: start.seq, outcome, summary }, session, actualModel(session));
     tasks.delete(session.id);
     unwatch(session.id);
     publish(end);
@@ -327,11 +347,15 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     watched.set(s.id, stop);
   }
 
-  function startTask(project: Workspace, { mode, goal, title, skills, provider = 'codex' }: RoomDispatchBody,
-    { caller, intent, evidence }: { caller?: string; intent?: string; evidence?: string }) {
+  function startTask(project: Workspace, { mode, goal, title, skills, provider }: RoomDispatchBody & { provider: RoomProvider },
+    { caller, intent, evidence, role }: { caller?: string; intent?: string; evidence?: string; role?: RoleConfig }) {
+    if (mode === 'review') requireReviewIdle(project, caller);
+    if (mode === 'execute') hub.requireRoomExecuteIdle(project.path);
+    const readonly = mode !== 'execute';
+    const overrides = role ? roleOverrides(hub.settings(), role, provider) : {};
     const { start, user } = store.transaction(() => {
       const user = intent ? store.appendRoomEntry(roomId, 'user', { text: intent, attachments: [] }) : undefined;
-      const session = hub.createSession(provider, project.path, { roomId, parentId: caller, roomKind: mode, ...(mode === 'scout' && { permissionMode: 'approval' }) });
+      const session = hub.createSession(provider, project.path, { ...overrides, roomId, parentId: caller, roomKind: readonly ? 'scout' : 'execute', ...(readonly && { permissionMode: 'approval' }) });
       const label = title?.trim() || goal.slice(0, 80);
       const entry = store.appendRoomEntry(roomId, 'task.started', { mode, workspace: project.path, alias: project.alias, title: label, goal }, session);
       store.linkRoomTask(session.id, entry.seq);
@@ -346,9 +370,12 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     try {
       hub.sendMessage(session.id, goal, [], caller ? { sessionId: caller } : 'user', [goal, evidence,
         mode === 'scout' && '只读调查。用不超过 1500 字总结发现，保留文件路径、行号与依据。',
+        mode === 'review' && '独立只读审核。完成所有只读检索后，在最后一条回复中汇总完整评审结论、全部阻断和重要发现及其依据。无需请求批准或向用户提问。',
+        mode === 'review' && caller && reviewInstructions.code,
         mode === 'scout' && provider === 'codex' && '可读取本地文件，也可联网核查任务涉及的接口、数据库和日志。仅执行无副作用的 GET、SELECT 或日志读取，严禁任何写入或状态变更。受沙箱阻塞时，报告具体操作与错误。',
-        mode === 'scout' && provider !== 'codex' && '你没有终端命令执行权限。严禁调用 run_command、Bash 等命令执行工具。',
-        mode === 'scout' && isAcpProvider(provider) && '仅可用 read_file 读取已知路径的文件。',
+        readonly && provider !== 'codex' && '你没有终端命令执行权限。严禁调用 run_command、Bash 等命令执行工具、写文件或联网。',
+        readonly && isAcpProvider(provider) && '可用 read_file / view_file 读文件，list_dir / list_directory 列目录，grep_search 搜索内容、find_by_name 搜索文件名，在整个项目中只读检索。',
+        readonly && (provider === 'claude' || provider === 'deepseek') && '可用 Read、Glob、Grep 在整个项目中只读检索。',
         '最终回复自动回到 Room。说明实际结果、验证与未完成项。',
       ].filter(Boolean).join('\n\n'), undefined, { skills });
     } catch (error) {
@@ -356,6 +383,22 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       throw error;
     }
     return { sessionId: session.id, startedSeq: start.seq };
+  }
+
+  function requireReviewIdle(project: Workspace, dispatchingLead?: string) {
+    const reason = hub.repositoryBusyReason(project.path, 'review', dispatchingLead);
+    if (reason) throw new HubError(409, reason);
+  }
+
+  async function startWithReviewChanges(project: Workspace, caller: string | undefined, start: (evidence: string) => ReturnType<typeof startTask>) {
+    requireReviewIdle(project, caller);
+    const release = hub.reserveRoomReview(project.path);
+    try {
+      return start(await scoutChangesContext(project.path));
+    } finally {
+      // 成功时 task.started 已持久化，执行任务从这里起检查未结算的审核。
+      release();
+    }
   }
 
   function reviewWorkspace() {
@@ -446,7 +489,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       if (!lead) throw new HubError(400, 'No available Room providers. Enable a provider in Settings.');
       const ordered = [lead, ...roomProviders.filter((p) => p !== lead)].filter((p) => selected.has(p));
       if (!ordered.length) throw new HubError(400, 'Select or mention a Room member');
-      if (selected.has('deepseek') && hub.settings().deepseek.model === 'deepseek-v4-pro' && files.some((f) => f.mimeType.startsWith('image/'))) {
+      if (selected.has('deepseek') && hub.resolveSessionConfig('deepseek', memberOverrides('deepseek', lead === 'deepseek' ? 'lead' : 'advisor')).model === 'deepseek-v4-pro' && files.some((f) => f.mimeType.startsWith('image/'))) {
         throw new HubError(400, 'DeepSeek Pro does not accept images. Remove the image or deselect DeepSeek.');
       }
       const user = store.appendRoomEntry(roomId, 'user', { text, attachments: files, ...(workflow && { workflow }) });
@@ -458,7 +501,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     async reviewStatus() {
       const project = reviewWorkspace();
       const { files } = await listChanges(project.path);
-      return { files: files.length, busy: !!hub.repositoryBusyReason(project.path) };
+      const busyReason = hub.repositoryBusyReason(project.path, 'review');
+      return { files: files.length, busy: !!busyReason, ...(busyReason && { busyReason }) };
     },
     async review(input: RoomReviewBody) {
       const parsed = roomReviewSchema.safeParse(input);
@@ -506,7 +550,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         return { seq: user.seq };
       }
       const { kind, provider: selected, focus } = body;
-      const provider = selected ?? defaultRoomReviewer(kind, roomConfig, available);
+      const role = kind === 'code' ? hub.settings().reviewer : undefined;
+      const provider = selected ?? role?.provider ?? defaultRoomReviewer(kind, roomConfig, available);
       if (!provider) throw new HubError(400, 'No available Room providers. Enable a provider in Settings.');
       requireAvailable(provider);
       const title = kind === 'plan' ? 'Plan review' : reviewTitles[kind];
@@ -521,18 +566,20 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       }
       const project = reviewWorkspace();
       const goal = [reviewInstructions[kind], focus?.trim()].filter(Boolean).join('\n\n');
-      let evidence: string | undefined;
-      if (kind === 'code' && provider !== 'codex') evidence = await scoutChangesContext(project.path);
+      const start = (evidence?: string) => {
+        awaitChallenge();
+        if (reviewWorkspace().path !== project.path) throw new HubError(409, 'The project workspace changed');
+        if (kind === 'simplify') requireReviewIdle(project);
+        requireAvailable(provider);
+        return startTask(project, { mode: kind === 'code' ? 'review' : 'scout', title, goal, provider }, { intent: text, evidence, role });
+      };
+      if (kind === 'code' && provider !== 'codex') return startWithReviewChanges(project, undefined, start);
       if (kind === 'simplify' && isAcpProvider(provider)) {
+        requireReviewIdle(project);
         const { entries } = await listEntries(project.path, '');
-        evidence = '项目入口路径：\n' + entries.map((e) => e.path).join('\n');
+        return start('项目入口路径：\n' + entries.map(e => e.path).join('\n'));
       }
-      // 准备只读资料期间可能启动了独立首评或其他项目任务。
-      awaitChallenge();
-      if (reviewWorkspace().path !== project.path) throw new HubError(409, 'The project workspace changed');
-      if (hub.repositoryBusyReason(project.path)) throw new HubError(409, 'Wait for workspace tasks to finish before reviewing code');
-      requireAvailable(provider);
-      return startTask(project, { mode: 'scout', title, goal, provider }, { intent: text, evidence });
+      return start();
     },
     async interrupt(provider?: RoomProvider) {
       if (provider) deferred.delete(provider);
@@ -540,17 +587,32 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       await Promise.all(store.roomMembers(roomId).filter((m) => (!provider || provider === m.provider) && busy(hub.getSession(m.sessionId))).map((m) => hub.interrupt(m.sessionId)));
       return { ok: true };
     },
-    dispatch(caller: string, { workspace, mode, goal, title, skills, provider = 'codex' }: RoomDispatchBody) {
+    async dispatch(caller: string, { workspace, mode, goal, title, skills, provider: selected }: RoomDispatchBody) {
       awaitChallenge();
       const lead = currentLead();
       if (lead?.sessionId !== caller || store.getSession(caller)?.roomKind !== 'lead') throw new HubError(403, 'Only the current Room lead can dispatch');
       const project = workspace === undefined ? boundWorkspace() : store.getWorkspaceByPath(workspace);
       if (!project) throw new HubError(400, 'Select a registered workspace');
+      const settings = hub.settings();
+      const role = mode === 'review' ? settings.reviewer : settings.room.worker ?? defaultRoomWorker;
+      const provider = selected ?? role.provider;
       requireAvailable(provider);
       const turnSeq = store.latestEvent(caller, 'turn.started')?.seq;
-      const result = startTask(project, { mode, goal, title, provider, skills }, { caller });
-      if (turnSeq !== undefined) store.setState(stateKey(`lastDispatch.${lead.provider}`), { sessionId: caller, turnSeq });
-      return result;
+      const start = (evidence?: string) => {
+        const result = startTask(project, { mode, goal, title, provider, skills }, { caller, role, evidence });
+        if (turnSeq !== undefined) store.setState(stateKey(`lastDispatch.${lead.provider}`), { sessionId: caller, turnSeq });
+        return result;
+      };
+      if (mode !== 'review' || provider === 'codex') return start();
+      const topic = store.topicFloorSeq(roomId);
+      const callerStatus = hub.getSession(caller).status;
+      return startWithReviewChanges(project, caller, evidence => {
+        awaitChallenge();
+        if (currentLead()?.sessionId !== caller || store.topicFloorSeq(roomId) !== topic ||
+            store.latestEvent(caller, 'turn.started')?.seq !== turnSeq || hub.getSession(caller).status !== callerStatus ||
+            store.getWorkspace(project.id)?.path !== project.path) throw new HubError(409, 'Room or workspace changed during review preparation');
+        return start(evidence);
+      });
     },
     subscribe(afterSeq: number, send: (msg: RoomServerMessage) => void) {
       for (const entry of store.roomAfter(roomId, afterSeq)) send({ type: 'room.entry', entry });

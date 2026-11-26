@@ -20,9 +20,9 @@ const choices = {
 } as const
 type Kind = RoomReviewBody['kind']
 
-export function RoomWorkflows({ page, setPage, roomId, project, config, available, hasConversation, disabled, running, onClarify, onStarted }: {
+export function RoomWorkflows({ page, setPage, roomId, project, config, available, reviewer, hasConversation, disabled, running, onClarify, onStarted }: {
   page: Kind | 'menu' | null; setPage: (page: Kind | 'menu' | null) => void
-  roomId: string; project: boolean; config: RoomConfig; available: RoomProvider[]; hasConversation: boolean
+  roomId: string; project: boolean; config: RoomConfig; available: RoomProvider[]; reviewer?: RoomProvider; hasConversation: boolean
   running: boolean; disabled: boolean; onClarify: () => void; onStarted: () => void
 }) {
   const [selected, setSelected] = useState<RoomProvider>()
@@ -31,7 +31,8 @@ export function RoomWorkflows({ page, setPage, roomId, project, config, availabl
   const trigger = useRef<HTMLButtonElement>(null)
   const status = useQuery({ queryKey: ['roomReviewStatus', roomId], queryFn: () => api.roomReviewStatus(roomId),
     enabled: project && !!page && page !== 'plan' && page !== 'decision', refetchInterval: 5000 })
-  const provider = selected && available.includes(selected) ? selected : defaultRoomReviewer(page === 'plan' ? 'plan' : 'code', config, available)
+  const recommended = page === 'code' ? reviewer : defaultRoomReviewer(page === 'plan' ? 'plan' : 'simplify', config, available)
+  const provider = available.find(p => p === (selected ?? recommended))
   const start = useMutation({
     mutationFn: (body: RoomReviewBody) => api.startRoomReview(roomId, body),
     onSuccess: () => { setPage(null); onStarted() },
@@ -83,7 +84,7 @@ export function RoomWorkflows({ page, setPage, roomId, project, config, availabl
         </div>
         {project && <div><h3>Code &amp; Verify</h3>{choice('code')}{choice('simplify')}</div>}
         {running && <p className={styles.note}>Wait for Room members to finish before starting a decision or project.</p>}
-        {busy && <p className={styles.note}>Workspace busy. Wait for project tasks to finish.</p>}
+        {busy && <p className={styles.note}>{status.data?.busyReason ?? 'Wait for project tasks to finish.'}</p>}
         {project && status.error && <div role="alert" className={styles.error}>{status.error.message}</div>}
       </div> : <form onSubmit={(e) => { e.preventDefault(); if (!blocked && provider) start.mutate({ kind: page, provider, focus: focus.trim() }) }}>
         <fieldset className={styles.body} disabled={start.isPending}>
@@ -94,7 +95,7 @@ export function RoomWorkflows({ page, setPage, roomId, project, config, availabl
             <textarea className={styles.input} value={focus} onChange={(e) => setFocus(e.target.value)} maxLength={4000} rows={2}
               placeholder={page === 'simplify' ? 'Directory, module or milestone' : 'What should the reviewer look for?'} />
           </label>
-          {busy && <p className={styles.note}>Workspace busy. Wait for project tasks to finish.</p>}
+          {busy && <p className={styles.note}>{status.data?.busyReason ?? 'Wait for project tasks to finish.'}</p>}
           {start.error && <div role="alert" className={styles.error}>{start.error.message}</div>}
         </fieldset>
         <div className={modal.actions}><button type="submit" className={modal.primary} disabled={blocked}>{start.isPending ? 'Starting…' : 'Start workflow'}</button></div>

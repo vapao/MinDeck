@@ -139,7 +139,7 @@ function roomDetail(room: RoomSummary | undefined, draft: string) {
   }
   if (room?.firstTask) {
     const { mode, title } = room.firstTask
-    return (mode === 'scout' ? 'Scout' : 'Execute') + (title ? ' · ' + title : '') + (room.taskCount > 1 ? ' +' + (room.taskCount - 1) : '')
+    return ({ scout: 'Scout', review: 'Review', execute: 'Execute' }[mode]) + (title ? ' · ' + title : '') + (room.taskCount > 1 ? ' +' + (room.taskCount - 1) : '')
   }
   if (room?.leadReplying && room.lead) return providerName[room.lead] + ' replying…'
   if (draft) return 'Draft · ' + draft

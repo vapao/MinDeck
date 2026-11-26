@@ -24,9 +24,9 @@ function savedFiles(filesKey: string): DraftFile[] {
   return files.map((a) => ({ key: a.id, name: a.name, mimeType: a.mimeType, attachment: a }))
 }
 
-export function RoomComposer({ roomId, workspace, desktop, hasConversation, roomName, draftKey, config, available, skills, members, deepseek, configuring, onToggle, connected, running, onStop, stopping, onNewTopic, resetting, onSent }: {
+export function RoomComposer({ roomId, workspace, desktop, hasConversation, roomName, draftKey, config, available, skills, members, settings, configuring, onToggle, connected, running, onStop, stopping, onNewTopic, resetting, onSent }: {
   skills: SkillSummary[]; workspace: RoomState['workspace']; desktop: boolean; hasConversation: boolean
-  roomId: string; roomName: string; draftKey: string; config: RoomConfig; available: RoomProvider[]; members: RoomState['members']; deepseek?: Settings['deepseek']; configuring: boolean; onToggle: (p: RoomProvider) => void
+  roomId: string; roomName: string; draftKey: string; config: RoomConfig; available: RoomProvider[]; members: RoomState['members']; settings?: Settings; configuring: boolean; onToggle: (p: RoomProvider) => void
   connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onNewTopic: () => void; resetting: boolean; onSent: () => void
 }) {
   const filesKey = `draft:${draftKey}:attachments`
@@ -138,10 +138,12 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
   const mentions = text.match(roomMention) ?? []
   const speakers = roomSpeakers(mentions, enabled, available)
   const hasImage = files.some((f) => (f.attachment?.mimeType ?? f.mimeType).startsWith('image/'))
-  const imageConflict = speakers.has('deepseek') && hasImage && deepseek?.model === 'deepseek-v4-pro'
+  const deepseekModel = config.lead === 'deepseek' && settings?.room.defaultLead === 'deepseek'
+    ? settings.room.leadModel ?? settings.deepseek.model : settings?.deepseek.model
+  const imageConflict = speakers.has('deepseek') && hasImage && deepseekModel === 'deepseek-v4-pro'
   const unavailable = [...speakers].find((p) => !available.includes(p))
   const preflight = unavailable ? providerName[unavailable] + ' is unavailable in Settings.' : imageConflict ? 'DeepSeek Pro does not accept images. Remove the image or deselect DeepSeek.' : ''
-  const waitingForSettings = !deepseek && (speakers.has('deepseek') || mentions.some((m) => m.toLowerCase() === '@all'))
+  const waitingForSettings = !settings && (speakers.has('deepseek') || mentions.some((m) => m.toLowerCase() === '@all'))
   const hasDraft = text.trim() !== '' || files.length > 0
   const eligible = !!config.lead && connected && !sending && !configuring && !preflight && !waitingForSettings && speakers.size > 0 &&
     files.every((f) => f.attachment) && (hasDraft || (clarifying && hasConversation))
@@ -286,7 +288,7 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
               </button>
             })}</div>
           </section>}
-          <RoomWorkflows page={panel === 'members' ? null : panel} setPage={setPanel} running={running} roomId={roomId} project={!!workspace} available={available} config={config} hasConversation={hasConversation}
+          <RoomWorkflows page={panel === 'members' ? null : panel} setPage={setPanel} running={running} roomId={roomId} project={!!workspace} available={available} config={config} reviewer={settings?.reviewer.provider} hasConversation={hasConversation}
             disabled={!connected || !config.lead || sending || configuring || resetting}
             onClarify={() => { setClarifying(true); input.current?.focus() }} onStarted={() => { setClarifying(false); onSent() }} />
           {desktop && workspace && <>

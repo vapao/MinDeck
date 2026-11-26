@@ -1,4 +1,4 @@
-import type { TtsRequest, TtsResponse, LocalSkillCandidate, SkillDetail, SkillImportResult, SkillInput } from '@mindeck/shared'
+import type { PatchSettingsBody, TtsRequest, TtsResponse, LocalSkillCandidate, SkillDetail, SkillImportResult, SkillInput } from '@mindeck/shared'
 import type { ProjectFilesResponse, CreateServiceBody, ListServicesResponse, Service, ServiceLogResponse, UpdateServiceBody, CreateSessionBody, CreateSessionResponse, CreateWorkspaceBody, DeleteSessionResponse, DiffResponse, EntriesResponse, ForkSessionBody, ForkSessionResponse, InterruptResponse, ListChangesResponse, ListDirsResponse, ListSessionsResponse, ListWorkspacesResponse, ResolvePendingBody, ResolvePendingResponse, SendMessageBody, SendMessageResponse, SettingsResponse, SkillsResponse, UpdateSessionBody, UpdateSessionResponse, UpdateSettingsBody, UpdateWorkspaceBody, UploadAttachmentResponse, UsageResponse, Workspace } from '@mindeck/shared'
 import type { CreateTodoBody, InboxResponse, ListTodosResponse, Todo, UpdateTodoBody, ListSchedulesResponse, ListWakeupsResponse, RunScheduleResponse, Schedule, ScheduleConfig, UpdateStatusResponse } from '@mindeck/shared'
 import type { RoomReviewBody, RoomReviewStatus, RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomSummary } from '@mindeck/shared'
@@ -84,6 +84,7 @@ export const api = {
   runSchedule: (id: string) => request<RunScheduleResponse>(`/api/schedules/${id}/run`, { method: 'POST' }),
   listDirs: (path?: string) => request<ListDirsResponse>(`/api/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   getSettings: ({ signal, timeoutMs }: ReadOptions = {}) => request<SettingsResponse>('/api/settings', { signal, timeoutMs }),
+  patchSettings: (body: PatchSettingsBody) => request<SettingsResponse>('/api/settings', { method: 'PATCH', body: JSON.stringify(body) }),
   updateSettings: (body: UpdateSettingsBody) => request<SettingsResponse>('/api/settings', { method: 'PUT', body: JSON.stringify(body) }),
   synthesize: (body: TtsRequest) => request<TtsResponse>('/api/tts', { method: 'POST', body: JSON.stringify(body) }),
   revealTtsKey: () => request<{ apiKey: string }>('/api/settings/tts/reveal-key', { method: 'POST', cache: 'no-store' }),

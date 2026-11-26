@@ -258,6 +258,118 @@ test('workspace file routes enforce registration, preview boundaries and overlap
   assert.equal((await fetch(base + '/changes')).status, 404);
 });
 
+test('Room auto-review defaults on for legacy reviewers and accepts only boolean changes', async (t) => {
+  const { url, store } = await fixture(t);
+  const role = { provider: 'claude', model: 'claude-sonnet-5-5', effort: 'high' };
+  store.setState('defaults', { reviewer: role });
+  const endpoint = url + '/api/settings';
+  const legacy = await (await fetch(endpoint)).json();
+  assert.deepEqual(legacy.reviewer, { ...role, autoReview: true });
+  const patch = (autoReview: unknown) => fetch(endpoint, json('PATCH', { reviewer: { autoReview } }));
+  const saved = await patch(false);
+  assert.equal(saved.status, 200);
+  assert.deepEqual((await saved.json()).reviewer, { ...role, autoReview: false });
+  for (const value of ['false', 0, null, [], {}]) {
+    assert.equal((await patch(value)).status, 400);
+    assert.equal((await fetch(endpoint, json('PUT', { ...legacy, reviewer: { ...role, autoReview: value } }))).status, 400);
+  }
+  assert.deepEqual(store.getSettings()?.reviewer, { ...role, autoReview: false });
+  const oldClient = await fetch(endpoint, json('PUT', { ...legacy, reviewer: { provider: 'codex' } }));
+  assert.deepEqual((await oldClient.json()).reviewer, { provider: 'codex', autoReview: false });
+  assert.deepEqual((await (await patch(true)).json()).reviewer, { provider: 'codex', autoReview: true });
+});
+
+test('legacy PUT preserves omitted overrides and distinguishes explicit clearing and provider changes', async (t) => {
+  const { url } = await fixture(t);
+  const endpoint = url + '/api/settings';
+  const defaults = await (await fetch(endpoint)).json();
+  const put = async (fields: object) => {
+    const res = await fetch(endpoint, json('PUT', { ...defaults, ...fields }));
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const role = { provider: 'codex', model: 'gpt-6.2-sol', effort: 'high' };
+  const room = { defaultLead: role.provider, leadModel: role.model, leadEffort: role.effort, worker: role };
+  const assigned = { room, reviewer: { ...role, autoReview: false } };
+  await put(assigned);
+  const providersOnly = (provider: string) => ({
+    room: { defaultLead: provider, worker: { provider } }, reviewer: { provider },
+  });
+  const retained = await put(providersOnly('codex'));
+  assert.deepEqual(retained.room, room);
+  assert.deepEqual(retained.reviewer, assigned.reviewer);
+  for (const empty of [null, '']) {
+    const cleared = await put({ room: { defaultLead: 'codex', leadModel: empty, worker: { provider: 'codex', effort: empty } },
+      reviewer: { provider: 'codex', model: empty } });
+    assert.deepEqual(cleared.room, { defaultLead: 'codex', leadEffort: role.effort, worker: { provider: 'codex', model: role.model } });
+    assert.deepEqual(cleared.reviewer, { provider: 'codex', effort: role.effort, autoReview: false });
+    await put(assigned);
+  }
+  const changed = await put(providersOnly('claude'));
+  assert.deepEqual(changed.room, { defaultLead: 'claude', worker: { provider: 'claude' } });
+  assert.deepEqual(changed.reviewer, { provider: 'claude', autoReview: false });
+});
+
+test('Settings field patches preserve edits from another tab across instructions, roles and auto-review', async (t) => {
+  const { url } = await fixture(t);
+  const endpoint = url + '/api/settings';
+  const patch = async (fields: object) => {
+    const response = await fetch(endpoint, json('PATCH', fields));
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const worker = { provider: 'codex', model: 'gpt-6.2-astra', effort: 'ultra' };
+  await patch({ room: { worker } });
+  await patch({ sessionInstructions: 'Verify changes' });
+  await patch({ room: { defaultLead: 'gemini', leadModel: 'gemini-4-carbon' } });
+  await patch({ reviewer: { autoReview: false } });
+  await patch({ reviewer: { provider: 'claude', model: 'claude-sonnet-5-5' } });
+  const saved = await patch({ roomInstructions: 'Discuss first' });
+  assert.equal(saved.sessionInstructions, 'Verify changes');
+  assert.equal(saved.roomInstructions, 'Discuss first');
+  assert.deepEqual(saved.room, { defaultLead: 'gemini', leadModel: 'gemini-4-carbon', worker });
+  assert.deepEqual(saved.reviewer, { provider: 'claude', model: 'claude-sonnet-5-5', autoReview: false });
+});
+
+test('session model patches reject null fields and preserve the saved selection', async (t) => {
+  const { url, root, store } = await fixture(t);
+  store.createWorkspace({ id: 'w', path: root, alias: 'Project', createdAt: 'now' });
+  const created = await fetch(url + '/api/sessions', json('POST', { provider: 'codex', cwd: root, model: 'gpt-6.2-sol', effort: 'high' }));
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  const patch = (fields: object) => fetch(url + '/api/sessions/' + id, json('PATCH', fields));
+  for (const fields of [{ model: null, effort: 'high' }, { model: 'gpt-6-luna', effort: null }, { model: null, effort: null }]) {
+    assert.equal((await patch(fields)).status, 400);
+    assert.equal(store.getSession(id)?.model, 'gpt-6.2-sol');
+    assert.equal(store.getSession(id)?.effort, 'high');
+  }
+  assert.equal((await patch({ model: '', effort: '' })).status, 200);
+});
+
+test('model-only role patches keep the latest compatible effort and clear incompatible overrides', async (t) => {
+  const { url, store } = await fixture(t);
+  const endpoint = url + '/api/settings';
+  const patchRoles = async (model?: string, effort?: string | null) => {
+    const role = { model, effort };
+    const response = await fetch(endpoint, json('PATCH', {
+      room: { leadModel: model, leadEffort: effort, worker: role }, reviewer: role,
+    }));
+    assert.equal(response.status, 200);
+    const saved = store.getSettings()!;
+    return [saved.room?.leadEffort, saved.room?.worker?.effort, saved.reviewer?.effort];
+  };
+  const wide = 'gpt-6.2-sol', narrow = 'gpt-6-luna';
+  await patchRoles(wide, 'ultra');
+  await patchRoles(undefined, 'high'); // 另一标签页刚写入的值。
+  assert.deepEqual(await patchRoles(narrow), ['high', 'high', 'high']);
+  await patchRoles(wide, 'ultra');
+  assert.deepEqual(await patchRoles(narrow), [undefined, undefined, undefined]);
+  for (const empty of ['', null]) {
+    await patchRoles(wide, 'high');
+    assert.deepEqual(await patchRoles(narrow, empty), [undefined, undefined, undefined]);
+  }
+});
+
 test('Settings upgrades legacy instructions and saves the two instruction fields independently', async (t) => {
   const original = '工程规范\n'.padEnd(1659, '字');
   const { url, store } = await fixture(t, (path) => {

@@ -26,11 +26,11 @@ import { createAttachmentStore } from '../store/attachments';
 import { openStore } from '../store/db';
 import { uploadStream } from './upload-stream';
 
-function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async () => []) {
-  const root = mkdtempSync(join(tmpdir(), 'mindeck-room-'));
+function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async () => [], diskRoot?: string) {
+  const root = diskRoot ?? mkdtempSync(join(tmpdir(), 'mindeck-room-'));
   const project = join(root, 'project');
-  const store = openStore(':memory:');
-  store.createWorkspace({ id: 'w', path: project, alias: 'Project', createdAt: new Date().toISOString() });
+  const store = openStore(diskRoot ? join(root, 'hub.db') : ':memory:');
+  if (!store.getWorkspace('w')) store.createWorkspace({ id: 'w', path: project, alias: 'Project', createdAt: new Date().toISOString() });
   const attachments = createAttachmentStore(store, join(root, 'uploads'));
   const live = new Map<string, { options: StartOptions; sent: OutgoingMessage[] }>();
   const start = (options: StartOptions) => {
@@ -67,7 +67,7 @@ function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async (
     onEvent({ type: 'message.completed', payload: { messageId: randomUUID(), text } });
     onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 25, costUsd: 0 } });
   };
-  t.after(async () => { await setImmediate(); rooms.close(); hub.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => { await setImmediate(); rooms.close(); hub.close(); store.close(); if (!diskRoot) rmSync(root, { recursive: true, force: true }); });
   return { store, hub, rooms, room, live, reply, project, root, attachments, connect, push, skills };
 }
 
@@ -92,8 +92,8 @@ test('worker decisions go to the dispatching Room; only the final Lead reply ann
   const room = rooms.get(roomId);
   await room.send({ text: 'inspect and execute' });
   const lead = room.state().members.codex!;
-  const scout = room.dispatch(lead.id, { mode: 'scout', goal: 'inspect' });
-  const worker = room.dispatch(lead.id, { mode: 'execute', workspace: project, provider: 'claude', goal: 'execute elsewhere' });
+  const scout = await room.dispatch(lead.id, { mode: 'scout', goal: 'inspect' });
+  const worker = await room.dispatch(lead.id, { mode: 'execute', workspace: project, provider: 'claude', goal: 'execute elsewhere' });
   reply(lead.id, 'dispatched');
   const approval = hub.createPending(worker.sessionId, { kind: 'approval', toolName: 'Edit', input: { file_path: 'app.ts' }, toolUseId: 'edit',
     suggestions: [], sessionAllowPatterns: [] }, new AbortController().signal);
@@ -173,8 +173,8 @@ test('Room list reports the current Lead, workers and requests on their dispatch
   const lead = room.state().members.codex!;
   assert.equal(summary().lead, 'codex');
   assert.equal(summary().leadReplying, true);
-  const worker = room.dispatch(lead.id, { workspace: project, mode: 'scout', title: 'Review release', goal: 'Inspect' });
-  room.dispatch(lead.id, { workspace: project, mode: 'execute', goal: 'Build' });
+  const worker = await room.dispatch(lead.id, { workspace: project, mode: 'scout', title: 'Review release', goal: 'Inspect' });
+  await room.dispatch(lead.id, { workspace: project, mode: 'execute', goal: 'Build' });
   reply(lead.id, 'Dispatched');
   assert.equal(summary().leadReplying, false);
   assert.equal(summary().running, true);
@@ -231,7 +231,7 @@ test('Room questions, secrets and member failures arrive immediately even while 
   const notices = watchNotices(push);
   await room.send({ text: '@codex @claude discuss' });
   const { codex, claude } = room.state().members;
-  const worker = room.dispatch(codex!.id, { mode: 'scout', workspace: project, goal: 'inspect' });
+  const worker = await room.dispatch(codex!.id, { mode: 'scout', workspace: project, goal: 'inspect' });
   hub.fileQuestion(worker.sessionId, { question: 'Which branch?', options: [], multiSelect: false });
   hub.fileSecretRequest(claude!.id, { name: 'KEY', description: 'Read access', shared: false });
   live.get(claude!.id)!.options.onEvent({ type: 'turn.failed', payload: { message: 'member failed' } });
@@ -256,7 +256,7 @@ test('a completed Room message is published before dispatch and is not duplicate
     if (msg.type === 'room.entry' && msg.entry.kind === 'assistant') published.push(msg.entry.seq);
   });
   onEvent({ type: 'message.completed', payload: { messageId: 'intro', text: 'I will check.' } });
-  const { startedSeq } = room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'Inspect the changes' });
+  const { startedSeq } = await room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'Inspect the changes' });
   assert.equal(published.length, 1);
   assert.ok(published[0] < startedSeq);
   onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 25, costUsd: 0 } });
@@ -286,7 +286,7 @@ test('a silent lead reuses its thread after dispatch, but an earlier dispatch do
   await room.send({ text: 'Inspect the project' });
   const lead = room.state().members.codex!;
   const { onEvent } = live.get(lead.id)!.options;
-  room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'Inspect' });
+  await room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'Inspect' });
   const finish = () => onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 10, costUsd: 0 } });
   finish();
   assert.ok(!room.page().entries.some((e) => e.kind === 'error'));
@@ -317,7 +317,7 @@ test('advisor receives new task result after speaking during the scout, includin
   assert.deepEqual((await room.send({ text: 'find the call site' })).speakers, ['codex']);
   const lead = room.state().members.codex!;
   assert.equal(lead.spawnGranted, true);
-  const started = room.dispatch(lead.id, { workspace: project, mode: 'scout', goal: 'locate call' });
+  const started = await room.dispatch(lead.id, { workspace: project, mode: 'scout', goal: 'locate call' });
   assert.equal(hub.getSession(started.sessionId).roomStartedSeq, started.startedSeq);
   assert.ok(hub.repositoryBusyReason(project));
   reply(lead.id, 'investigating');
@@ -355,7 +355,7 @@ test('Room sessions are hidden from ordinary MCP but retained for idle updates a
   const ordinary = hub.createSession('codex', project);
   await room.send({ text: 'start' });
   const lead = room.state().members.codex!;
-  const worker = room.dispatch(lead.id, { workspace: project, mode: 'execute', goal: 'verify' });
+  const worker = await room.dispatch(lead.id, { workspace: project, mode: 'execute', goal: 'verify' });
   assert.ok(hub.listSessions().some((s) => s.id === worker.sessionId && s.status === 'running'));
   assert.ok(hub.repositoryBusyReason(project));
   const client = await connect(ordinary.id);
@@ -383,8 +383,8 @@ test('explicit Room recipients override chips for one turn and all selected memb
     assert.match(live.get(member.id)!.sent[0].text, /本轮同时发言的成员有 gemini、claude。/);
   }
   const leadPrompt = live.get(gemini!.id)!.sent[0].text;
-  assert.match(leadPrompt, /room_dispatch 仅用于派发已注册项目的代码调查或修改，不要用它代替其他成员/);
-  assert.match(leadPrompt, /scout.*默认优先使用 codex/);
+  assert.match(leadPrompt, /room_dispatch 仅用于派发已注册项目的代码调查、修改或审核，不要用它代替其他成员/);
+  assert.match(leadPrompt, /scout 和 execute 默认使用 Settings 的 Worker/);
   assert.deepEqual((await room.send({ text: '@claude', speakers: ['gemini'] })).speakers, ['gemini', 'claude']);
   assert.deepEqual((await room.send({ text: 'Just you', speakers: ['claude'] })).speakers, ['claude']);
   assert.doesNotMatch(live.get(claude!.id)!.sent.at(-1)!.text, /本轮同时发言的成员/);
@@ -397,7 +397,7 @@ test('workers ending without a visible final reply return a failed task and its 
   await room.send({ text: 'inspect' });
   const lead = room.state().members.codex!;
   for (const toolFailed of [false, true]) {
-    const worker = room.dispatch(lead.id, { workspace: project, mode: 'scout', goal: 'inspect' });
+    const worker = await room.dispatch(lead.id, { workspace: project, mode: 'scout', goal: 'inspect' });
     const { onEvent } = live.get(worker.sessionId)!.options;
     if (toolFailed) {
       onEvent({ type: 'tool.completed', payload: { toolUseId: 'read', isError: true } });
@@ -434,7 +434,7 @@ test('pending worker decisions survive Room recovery and settle only their origi
   const { room, hub, store, attachments, root, live, project, reply } = fixture(t);
   await room.send({ text: 'delegate' });
   const lead = room.state().members.codex!;
-  const worker = room.dispatch(lead.id, { mode: 'execute', workspace: project, goal: 'verify' });
+  const worker = await room.dispatch(lead.id, { mode: 'execute', workspace: project, goal: 'verify' });
   const frames: RoomServerMessage[] = [];
   room.subscribe(0, (msg) => frames.push(msg));
   const pending = hub.createPending(worker.sessionId, { kind: 'approval', toolName: 'edit', toolUseId: 'edit', input: {}, sessionAllowPatterns: [], suggestions: [] }, new AbortController().signal);
@@ -566,7 +566,7 @@ test('advisor MCP exposes only literal history search and verbatim seq neighborh
   };
   assert.deepEqual(await around({ aroundSeq: 12 }), room.page().entries.slice(1, 22));
   assert.deepEqual(await around({ aroundSeq: 12, limit: 3 }), room.page().entries.slice(10, 13));
-  const worker = room.dispatch(codex!.id, { workspace: project, mode: 'scout', goal: 'inspect' });
+  const worker = await room.dispatch(codex!.id, { workspace: project, mode: 'scout', goal: 'inspect' });
   const scout = await connect(worker.sessionId);
   assert.deepEqual((await scout.listTools()).tools.map((tool) => tool.name), ['get_skill']);
 });
@@ -698,11 +698,11 @@ test('changing lead rotates both roles and routes outstanding scout results to t
   const { room, live, project, reply } = fixture(t);
   await room.send({ text: 'start @codex @claude' });
   const old = room.state().members;
-  const task = room.dispatch(old.codex!.id, { mode: 'scout', workspace: project, provider: 'claude', goal: 'inspect' });
+  const task = await room.dispatch(old.codex!.id, { mode: 'scout', workspace: project, provider: 'claude', goal: 'inspect' });
   room.configure({ lead: 'claude', enabled: ['codex', 'claude'] });
   assert.deepEqual(room.state().members, old);
   for (const id of [old.codex!.id, old.claude!.id]) {
-    assert.throws(() => room.dispatch(id, { mode: 'scout', workspace: project, goal: 'invalid' }), { statusCode: 403 });
+    await assert.rejects(room.dispatch(id, { mode: 'scout', workspace: project, goal: 'invalid' }), { statusCode: 403 });
   }
   reply(old.claude!.id, 'advisor finished');
   reply(task.sessionId, 'scout result');
@@ -763,7 +763,7 @@ test('DeepSeek availability and image constraints are enforced before appending 
   for (const args of [{ text: '@DeepSeek' }, { text: '@all', speakers: ['deepseek' as const] }]) {
     await assert.rejects(room.send(args), { statusCode: 400, message: /DeepSeek API key/ });
   }
-  assert.throws(() => room.dispatch(lead.id, { mode: 'scout', provider: 'deepseek', workspace: project, goal: 'inspect' }), { statusCode: 400 });
+  await assert.rejects(room.dispatch(lead.id, { mode: 'scout', provider: 'deepseek', workspace: project, goal: 'inspect' }), { statusCode: 400 });
   const settings = hub.settings();
   hub.updateSettings({ ...settings, deepseek: { ...settings.deepseek, apiKey: 'test', model: 'deepseek-v4-pro' } });
   room.configure({ lead: 'deepseek', enabled: ['deepseek', 'claude'] });
@@ -773,15 +773,15 @@ test('DeepSeek availability and image constraints are enforced before appending 
   assert.deepEqual((await room.send({ text: '@gemini', attachmentIds: [file.id] })).speakers, ['gemini']);
   assert.deepEqual((await room.send({ text: '@all' })).speakers, ['deepseek', 'codex', 'claude', 'gemini', 'agy-claude']);
   for (const provider of ['codex', 'claude', 'gemini', 'deepseek'] as const) {
-    const task = room.dispatch(room.state().members.deepseek!.id, { mode: 'scout', provider, workspace: project, goal: 'inspect' });
+    const task = await room.dispatch(room.state().members.deepseek!.id, { mode: 'scout', provider, workspace: project, goal: 'inspect' });
     assert.equal(hub.getSession(task.sessionId).provider, provider);
     assert.equal(hub.getSession(task.sessionId).permissionMode, 'approval');
     const prompt = live.get(task.sessionId)!.sent[0].text;
     if (provider === 'codex') assert.doesNotMatch(prompt, /没有终端命令执行权限/);
     else assert.match(prompt, /没有终端命令执行权限。严禁调用 run_command、Bash/);
-    if (provider === 'gemini') assert.match(prompt, /仅可用 read_file 读取已知路径/);
+    if (provider === 'gemini') assert.match(prompt, /read_file.*list_dir.*grep_search.*find_by_name/);
   }
-  const execute = room.dispatch(room.state().members.deepseek!.id, { mode: 'execute', provider: 'gemini', workspace: project, goal: 'implement' });
+  const execute = await room.dispatch(room.state().members.deepseek!.id, { mode: 'execute', provider: 'gemini', workspace: project, goal: 'implement' });
   assert.doesNotMatch(live.get(execute.sessionId)!.sent[0].text, /没有终端命令执行权限|仅可用 read_file/);
   store.setDeepseekApiKey('');
   assert.deepEqual(room.state().config, { lead: 'codex', enabled: ['claude'] });
@@ -819,7 +819,7 @@ test('recover wakes the current lead for an undelivered result only once across 
   const { room, hub, store, root, attachments, live, reply, project } = fixture(t);
   await room.send({ text: 'start' });
   const lead = room.state().members.codex!;
-  const worker = room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'inspect' });
+  const worker = await room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'inspect' });
   room.configure({ lead: 'claude' });
   room.close();
   reply(worker.sessionId, 'recovered result');
@@ -839,7 +839,7 @@ test('R1 migration preserves a delivered callback when the lead changes', async 
   const { room, store, hub, attachments, root, project, reply } = fixture(t);
   await room.send({ text: 'start' });
   const lead = room.state().members.codex!;
-  const task = room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'inspect' });
+  const task = await room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'inspect' });
   reply(task.sessionId, 'already returned');
   room.close();
   // R1 只有 Codex 成员游标，没有独立回调序号。
@@ -888,7 +888,7 @@ test('Room routes hyphenated mentions and pauses lead callbacks until a provider
   assert.equal(room.state().config.lead, 'claude');
   assert.deepEqual((await room.send({ text: '@AGY-CLAUDE @claude' })).speakers, ['claude', 'agy-claude']);
   const lead = room.state().members.claude!;
-  const worker = room.dispatch(lead.id, { mode: 'scout', workspace: project, provider: 'claude', goal: 'inspect' });
+  const worker = await room.dispatch(lead.id, { mode: 'scout', workspace: project, provider: 'claude', goal: 'inspect' });
   const disabled = hub.settings();
   for (const p of providerIds) disabled[p].enabled = false;
   hub.updateSettings(disabled);
@@ -969,7 +969,7 @@ test('multi-Room migration preserves exact timeline seqs, native sessions, curso
   assert.equal(store.getSession('lead')?.providerSessionId, 'native');
   assert.equal(store.getSession('lead')?.roomId, 'global');
   assert.equal(store.getSession('ordinary')?.roomId, null);
-  assert.deepEqual(store.roomMembers().map((m) => ({ ...m })), [{ roomId: 'global', provider: 'codex', sessionId: 'lead', lastSyncedSeq: 42, instructionsHash: null }]);
+  assert.deepEqual(store.roomMembers().map((m) => ({ ...m })), [{ roomId: 'global', provider: 'codex', sessionId: 'lead', lastSyncedSeq: 42, instructionsHash: null, autoReviewSent: 0 }]);
   assert.deepEqual(store.roomPage('global', 100, 10).entries.map((e) => [e.seq, e.roomId, e.createdAt, e.payload]),
     [[7, 'global', 'first', { text: 'legacy needle', attachments: [] }], [42, 'global', 'last', { text: 'legacy reply', messageId: 'm', durationMs: 1, costUsd: null }]]);
   const reset = store.appendRoomEntry('global', 'topic.reset', {});
@@ -1023,8 +1023,8 @@ test('project and global Rooms isolate prompts, members, configuration, streams,
     assert.deepEqual((await call('search_room_history', { query })).map((h: { seq: number }) => h.seq), [seq]);
   }
   assert.deepEqual(await call('search_room_history', { aroundSeq: 1 }), local.page().entries);
-  assert.throws(() => room.dispatch(globalLead.id, { mode: 'execute', goal: 'missing path' }), { statusCode: 400 });
-  assert.throws(() => local.dispatch(globalLead.id, { mode: 'execute', goal: 'wrong lead' }), { statusCode: 403 });
+  await assert.rejects(room.dispatch(globalLead.id, { mode: 'execute', goal: 'missing path' }), { statusCode: 400 });
+  await assert.rejects(local.dispatch(globalLead.id, { mode: 'execute', goal: 'wrong lead' }), { statusCode: 403 });
   const work = await call('room_dispatch', { mode: 'execute', goal: 'default path' });
   assert.equal(hub.getSession(work.sessionId).cwd, project);
   assert.equal(hub.getSession(work.sessionId).roomId, 'w');
@@ -1117,7 +1117,7 @@ test('topic reset rejects busy members and cuts cold, hot and late-task context 
   await room.send({ text: 'independent' });
   await local.send({ text: 'old-topic question' });
   const lead = local.state().members.codex!;
-  const worker = local.dispatch(lead.id, { mode: 'execute', goal: 'old-topic job' });
+  const worker = await local.dispatch(lead.id, { mode: 'execute', goal: 'old-topic job' });
   assert.throws(() => local.reset(), { statusCode: 409 });
   const approval = hub.createPending(lead.id, { kind: 'approval', toolName: 'test', toolUseId: 'a', input: {}, suggestions: [], sessionAllowPatterns: [] }, new AbortController().signal);
   assert.equal(hub.getSession(lead.id).status, 'waiting_user');
@@ -1181,8 +1181,8 @@ test('recovery delivers each Room’s outstanding task only to its own lead and 
   await room.send({ text: 'global request' });
   const a = local.state().members.codex!;
   const b = room.state().members.codex!;
-  const localTask = local.dispatch(a.id, { mode: 'scout', goal: 'local work' });
-  const globalTask = room.dispatch(b.id, { mode: 'scout', workspace: project, goal: 'global work' });
+  const localTask = await local.dispatch(a.id, { mode: 'scout', goal: 'local work' });
+  const globalTask = await room.dispatch(b.id, { mode: 'scout', workspace: project, goal: 'global work' });
   reply(a.id, 'waiting');
   reply(b.id, 'waiting');
   rooms.close();
@@ -1230,6 +1230,185 @@ test('Room Clarify accepts attachments or current-topic context and Plan review 
   await assert.rejects(plan, /Start a discussion/);
 });
 
+test('role overrides validate against the effective model and empty values inherit provider settings', (t) => {
+  const { hub } = fixture(t);
+  const settings = hub.settings();
+  const codex = { ...settings.codex, model: 'gpt-6.2-sol', effort: 'ultra' };
+  hub.updateSettings({ ...settings, codex, room: { defaultLead: 'codex', leadModel: '  ', leadEffort: ' ultra ',
+    worker: { provider: 'deepseek', effort: 'ignored' } }, reviewer: { provider: 'gemini', model: '', effort: ' ' } });
+  const saved = hub.settings();
+  assert.deepEqual(saved.room, { defaultLead: 'codex', leadEffort: 'ultra', worker: { provider: 'deepseek' } });
+  assert.deepEqual(saved.reviewer, { provider: 'gemini', autoReview: true });
+  for (const patch of [
+    { room: { ...saved.room, leadModel: 'gpt-6-luna' } },
+    { room: { ...saved.room, worker: { provider: 'claude', model: 'gpt-6.2-sol' } } },
+    { reviewer: { provider: 'gemini', effort: 'max' } },
+    { codex: { ...codex, model: 'gpt-6-luna', effort: 'high' } },
+  ] as const) {
+    assert.throws(() => hub.updateSettings({ ...saved, ...patch }), { statusCode: 400 });
+    assert.deepEqual(hub.settings(), saved);
+  }
+  hub.updateSettings({ ...saved, room: { defaultLead: 'claude' } });
+  assert.deepEqual(hub.settings().room.worker, saved.room.worker);
+});
+
+test('Room lead and worker apply overrides only to matching providers and rotate on effective lead changes', async (t) => {
+  const { rooms, hub, reply } = fixture(t);
+  const settings = hub.settings();
+  hub.updateSettings({ ...settings, codex: { ...settings.codex, model: 'gpt-6.2-astra', effort: 'ultra' },
+    room: { defaultLead: 'codex', leadModel: 'gpt-6-luna', worker: { provider: 'claude', model: 'claude-sonnet-5-5', effort: 'max' } } });
+  const room = rooms.get('w');
+  await room.send({ text: 'first' });
+  const lead = room.state().members.codex!;
+  assert.equal(lead.model, 'gpt-6-luna');
+  assert.equal(lead.effort, null);
+  reply(lead.id, 'ready');
+  await room.send({ text: 'second' });
+  assert.equal(room.state().members.codex!.id, lead.id);
+  for (const mode of ['scout', 'execute'] as const) {
+    const worker = hub.getSession((await room.dispatch(lead.id, { mode, goal: 'inspect' })).sessionId);
+    assert.deepEqual([worker.provider, worker.model, worker.effort], ['claude', 'claude-sonnet-5-5', 'max']);
+    const alternate = hub.getSession((await room.dispatch(lead.id, { mode, goal: 'inspect', provider: 'codex' })).sessionId);
+    assert.deepEqual([alternate.provider, alternate.model, alternate.effort], ['codex', 'gpt-6.2-astra', 'ultra']);
+  }
+  reply(lead.id, 'ready');
+  const current = hub.settings();
+  hub.updateSettings({ ...current, room: { ...current.room, leadEffort: 'low' } });
+  await room.send({ text: 'third' });
+  const rotated = room.state().members.codex!;
+  assert.notEqual(rotated.id, lead.id);
+  assert.equal(rotated.effort, 'low');
+  reply(rotated.id, 'ready');
+  room.configure({ lead: 'claude', enabled: ['claude', 'codex'] });
+  await room.send({ text: 'handoff' });
+  const members = room.state().members;
+  assert.deepEqual([members.claude!.model, members.claude!.effort], [null, null]);
+  assert.deepEqual([members.codex!.model, members.codex!.effort], ['gpt-6.2-astra', 'ultra']);
+});
+
+test('MCP review dispatch returns an independent read-only task with the goal and staged, unstaged or clean Git evidence', async (t) => {
+  const { rooms, hub, project, live, connect, reply } = fixture(t);
+  mkdirSync(project);
+  const git = (...args: string[]) => execFileSync('git', ['-C', project, ...args]);
+  git('init', '-q');
+  const current = hub.settings();
+  hub.updateSettings({ ...current, gemini: { ...current.gemini, permissionMode: 'bypass' },
+    reviewer: { provider: 'gemini', model: 'gemini-4-carbon', effort: 'high' } });
+  const room = rooms.get('w');
+  await room.send({ text: 'Inspect the patch' });
+  const lead = room.state().members.codex!;
+  const client = await connect(lead.id);
+  for (const clean of [true, false]) {
+    if (!clean) {
+      writeFileSync(join(project, 'tracked'), 'staged text\n');
+      git('add', 'tracked');
+      writeFileSync(join(project, 'tracked'), 'unstaged text\n');
+      writeFileSync(join(project, 'new.txt'), 'untracked\n');
+    }
+    const goal = 'Check the storage contract';
+    const result = await client.callTool({ name: 'room_dispatch', arguments: { mode: 'review', goal } });
+    assert.ok(!result.isError);
+    const { sessionId } = JSON.parse((result.content as { text: string }[])[0].text);
+    const worker = room.state().tasks.find(s => s.id === sessionId)!;
+    assert.deepEqual([worker.parentId, worker.taskMode, worker.roomKind, worker.permissionMode], [lead.id, 'review', 'scout', 'approval']);
+    assert.deepEqual([worker.provider, worker.model, worker.effort], ['gemini', 'gemini-4-carbon', 'high']);
+    const prompt = live.get(worker.id)!.sent[0].text;
+    assert.ok(prompt.includes(goal));
+    assert.match(prompt, /完成所有只读检索后，在最后一条回复中汇总完整评审结论、全部阻断和重要发现/);
+    assert.match(prompt, /read_file.*list_dir.*grep_search.*find_by_name/);
+    if (clean) assert.match(prompt, /工作区干净/);
+    else for (const part of ['(staged)', '(unstaged)', '+staged text', '+unstaged text', 'new.txt']) assert.ok(prompt.includes(part), part);
+    const tools = await (await connect(worker.id)).listTools();
+    assert.deepEqual(tools.tools.map(tool => tool.name), ['get_skill']);
+    reply(worker.id, 'Review complete');
+  }
+  const other = hub.getSession((await room.dispatch(lead.id, { mode: 'review', goal: 'Check changes', provider: 'claude' })).sessionId);
+  assert.deepEqual([other.provider, other.model, other.effort], ['claude', null, null]);
+});
+
+test('an execute in another Room blocks both review entry points until it finishes', async (t) => {
+  const { rooms, room: global, project, root, store, reply, connect } = fixture(t);
+  mkdirSync(project);
+  execFileSync('git', ['init', '-q', project]);
+  store.createWorkspace({ id: 'other', path: join(root, 'other'), alias: 'Other', createdAt: new Date().toISOString() });
+  const room = rooms.get('w');
+  await global.send({ text: 'Implement' });
+  await room.send({ text: 'Review' });
+  const execute = await global.dispatch(global.state().members.codex!.id, { workspace: project, mode: 'execute', goal: 'Edit' });
+  const mcp = await connect(room.state().members.codex!.id);
+  const dispatch = () => mcp.callTool({ name: 'room_dispatch', arguments: { mode: 'review', goal: 'Check' } });
+  const before = room.page().entries;
+  const reason = /Wait for the current execute task/;
+  assert.match((await room.reviewStatus()).busyReason!, reason);
+  const rejected = await dispatch();
+  assert.equal(rejected.isError, true);
+  assert.match((rejected.content as { text: string }[])[0].text, reason);
+  await assert.rejects(room.review({ kind: 'code', provider: 'claude' }), { statusCode: 409, message: reason });
+  assert.deepEqual(room.page().entries, before);
+  await rooms.get('other').review({ kind: 'code', provider: 'codex' });
+  reply(execute.sessionId, 'Done');
+  assert.equal((await room.reviewStatus()).busy, false);
+  assert.ok(!(await dispatch()).isError);
+});
+
+for (const entry of ['manual', 'dispatch'] as const) {
+  test(`a ${entry} review blocks execute across Rooms during Git collection and until settlement`, async (t) => {
+    const { rooms, room: global, project, store, root, reply } = fixture(t);
+    const local = rooms.get('w');
+    await global.send({ text: 'Implement' });
+    await local.send({ text: 'Review' });
+    const lead = local.state().members.codex!;
+    const startReview = () => entry === 'manual'
+      ? local.review({ kind: 'code', provider: 'claude' })
+      : local.dispatch(lead.id, { mode: 'review', provider: 'claude', goal: 'Check' });
+    const execute = (workspace = project) => global.dispatch(global.state().members.codex!.id, { workspace, mode: 'execute', goal: 'Edit' });
+
+    // 缺失目录让资料收集失败；后续派工必须能重新取得工作区。
+    await assert.rejects(startReview(), { code: 'ENOENT' });
+    reply((await execute()).sessionId, 'Done');
+    mkdirSync(project);
+    execFileSync('git', ['init', '-q', project]);
+    const preparing = startReview();
+    assert.equal(local.state().tasks.length, 0);
+    const blocked = { statusCode: 409, message: /current review.*finish before starting an execute/ };
+    await assert.rejects(execute(), blocked);
+    const other = join(root, 'other');
+    store.createWorkspace({ id: 'other', path: other, alias: 'Other', createdAt: 'now' });
+    await execute(other);
+    await preparing;
+    const [review] = local.state().tasks;
+    assert.equal(review.taskMode, 'review');
+    await assert.rejects(execute(), blocked);
+    reply(review.id, 'Verified');
+    assert.ok((await execute()).sessionId);
+  });
+}
+
+test('Room callbacks retain blocking findings, a session reference and the conclusion of long reports', async (t) => {
+  const { rooms, live, reply } = fixture(t);
+  const room = rooms.get('w');
+  await room.send({ text: 'Check' });
+  const lead = room.state().members.codex!;
+  for (const mode of ['execute', 'review'] as const) {
+    for (const length of [6000, 6001, 9000]) {
+      const { sessionId } = await room.dispatch(lead.id, { mode, goal: 'Check' });
+      const report = 'P0: blocking finding'.padEnd(length - 10, '中') + 'Conclusion';
+      reply(sessionId, report);
+      const end = room.page().entries.at(-1)!;
+      assert.ok(end.kind === 'task.completed');
+      const summary = end.payload.summary;
+      if (length === 6000) assert.equal(summary, report);
+      else {
+        assert.ok(summary.length <= 6000);
+        assert.ok(summary.startsWith(report.slice(0, 4600)));
+        assert.ok(summary.includes('已截断') && summary.includes(sessionId));
+        assert.ok(summary.endsWith(report.slice(-1000)));
+      }
+      assert.ok(live.get(lead.id)!.sent.at(-1)!.text.includes(JSON.stringify(summary)));
+    }
+  }
+});
+
 test('project reviews dispatch the selected read-only scout, record intent, and wake their own Lead on completion', async (t) => {
   const { rooms, room: global, hub, project, live, reply, store } = fixture(t);
   mkdirSync(project);
@@ -1241,10 +1420,11 @@ test('project reviews dispatch the selected read-only scout, record intent, and 
   writeFileSync(join(project, '.gitignore'), 'ignored\n');
   writeFileSync(join(project, 'ignored'), 'private\n');
   const room = rooms.get('w');
+  hub.updateSettings({ ...hub.settings(), reviewer: { provider: 'claude', model: 'claude-sonnet-5-5', effort: 'high' } });
   assert.deepEqual(await room.reviewStatus(), { files: 2, busy: false });
   for (const kind of ['code', 'simplify'] as const) {
     const provider = kind === 'code' ? 'claude' : 'gemini';
-    const body = { kind, provider, focus: 'Check data flow' } as const;
+    const body = { kind, provider: kind === 'simplify' ? 'gemini' : undefined, focus: 'Check data flow' } as const;
     await assert.rejects(global.review(body), /project Room/);
     const turnsBeforeCompletion = () => {
       const lead = room.state().members.codex;
@@ -1254,6 +1434,8 @@ test('project reviews dispatch the selected read-only scout, record intent, and 
     await room.review(body);
     const worker = room.state().tasks[0];
     assert.equal(worker.roomKind, 'scout');
+    assert.equal(worker.taskMode, kind === 'code' ? 'review' : 'scout');
+    if (kind === 'code') assert.deepEqual([worker.model, worker.effort], ['claude-sonnet-5-5', 'high']);
     assert.equal(worker.cwd, project);
     assert.equal(worker.provider, provider);
     assert.equal(worker.roomId, 'w');
@@ -1345,6 +1527,42 @@ test('Room skill bodies, auto discovery and dispatch honor role and history boun
   assert.equal(config['mcp_servers.external.enabled'], false);
 });
 
+for (const initial of [true, false]) {
+  test(`hot Lead syncs auto-review changes exactly once across Room recovery (initial ${initial})`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'mindeck-auto-review-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const prompts = async ({ room, live, reply }: ReturnType<typeof fixture>) => {
+      await room.send({ text: '@codex @claude Continue' });
+      const { codex, claude } = room.state().members;
+      const lead = live.get(codex!.id)!.sent.at(-1)!.text;
+      const advisor = live.get(claude!.id)!.sent.at(-1)!.text;
+      assert.doesNotMatch(advisor, /自动审核|自动派审/);
+      reply(codex!.id, 'OK');
+      reply(claude!.id, 'OK');
+      return lead;
+    };
+    let leadId: string;
+    await t.test('deliver before shutdown', async (before) => {
+      const first = fixture(before, undefined, root);
+      first.hub.updateSettings({ reviewer: { autoReview: initial } });
+      assert.equal((await prompts(first)).includes('高风险 Room 改动自动审核'), initial);
+      leadId = first.room.state().members.codex!.id;
+    });
+    await t.test('resume from SQLite', async (after) => {
+      const restored = fixture(after, undefined, root);
+      restored.rooms.recover();
+      assert.equal(restored.hub.settings().reviewer.autoReview, initial);
+      assert.doesNotMatch(await prompts(restored), /自动审核|自动派审/);
+      for (const enabled of [!initial, initial]) {
+        restored.hub.updateSettings({ reviewer: { autoReview: enabled } });
+        assert.match(await prompts(restored), enabled ? /独立对照需求与 diff/ : /停止自动派审/);
+        assert.doesNotMatch(await prompts(restored), /自动审核|自动派审/);
+      }
+      assert.equal(restored.room.state().members.codex!.id, leadId);
+    });
+  });
+}
+
 for (const initial of ['', 'Old discussion style']) {
   test(`restored hot Room member with ${initial ? 'previous' : 'empty'} instructions handles an empty setting`, async (t) => {
     const { room, store, hub, attachments, root, reply, live } = fixture(t);
@@ -1418,7 +1636,7 @@ for (const depth of ['standard', 'high-stakes'] as const) {
     assert.equal(options.resume, undefined);
     assert.equal(options.sessionInstructions, undefined);
     assert.match(sent[0].text, /What now\?[\s\S]*A or B[\s\S]*Offline/);
-    assert.doesNotMatch(sent[0].text, /Old opinion|Original topic preference|Hidden memory|Hidden project instructions|Hidden discussion instructions|主力/);
+    assert.doesNotMatch(sent[0].text, /Old opinion|Original topic preference|Hidden memory|Hidden project instructions|Hidden discussion instructions|主力|自动审核|自动派审/);
     const client = await connect(first.id);
     await assert.rejects(client.callTool({ name: 'search_room_history', arguments: { query: 'topic' } }), /Method not found/);
     assert.equal(live.get(lead!.id)!.sent.length, 1);

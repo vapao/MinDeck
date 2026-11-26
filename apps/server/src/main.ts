@@ -223,6 +223,15 @@ const ttsSettings = {
   properties: { provider: { const: 'minimax' }, mode: { enum: ['summary', 'full'] }, region: { enum: ['cn', 'global'] }, model: { enum: ttsModels },
     voiceId: { type: 'string', minLength: 1 }, apiKey: { type: 'string' } },
 };
+const overrideValue = { type: ['string', 'null'] };
+const roleSettings = {
+  type: 'object', required: ['provider'], additionalProperties: false,
+  properties: { provider: { enum: providerIds }, model: overrideValue, effort: overrideValue },
+};
+const roomSettings = {
+  type: 'object', required: ['defaultLead'], additionalProperties: false,
+  properties: { defaultLead: { enum: roomProviders }, leadModel: overrideValue, leadEffort: overrideValue, worker: roleSettings },
+};
 const providerDefaults = {
   type: 'object',
   required: ['model', 'effort', 'permissionMode'],
@@ -230,7 +239,7 @@ const providerDefaults = {
 };
 app.put<{ Body: UpdateSettingsBody }>(
   '/api/settings',
-  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { tts: ttsSettings, room: { type: 'object', required: ['defaultLead'], additionalProperties: false, properties: { defaultLead: { enum: roomProviders } } }, reviewer: { type: 'object', required: ['provider'], additionalProperties: false, properties: { provider: { enum: providerIds } } }, claude: providerDefaults, 'agy-claude': providerDefaults, gemini: providerDefaults, codex: { ...providerDefaults, additionalProperties: false }, sessionInstructions: { description: 'Engineering instructions for new project sessions' }, roomInstructions: { description: 'Discussion and delegation instructions for Room leads and advisors' }, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
+  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { tts: ttsSettings, room: roomSettings, reviewer: { ...roleSettings, properties: { ...roleSettings.properties, autoReview: { description: 'Automatically review high-risk Room changes' } } }, claude: providerDefaults, 'agy-claude': providerDefaults, gemini: providerDefaults, codex: { ...providerDefaults, additionalProperties: false }, sessionInstructions: { description: 'Engineering instructions for new project sessions' }, roomInstructions: { description: 'Discussion and delegation instructions for Room leads and advisors' }, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
   (req) => {
     const wasPaused = rooms.get().config().lead === null;
     hub.updateSettings(req.body);
@@ -238,6 +247,29 @@ app.put<{ Body: UpdateSettingsBody }>(
     return hub.settings();
   },
 );
+
+const overridePatch = z.string().nullable().optional();
+const rolePatch = z.strictObject({ provider: z.enum(providerIds).optional(), model: overridePatch, effort: overridePatch });
+const providerPatch = z.strictObject({
+  enabled: z.boolean(), model: z.string(), effort: z.string(), permissionMode: z.enum(['approval', 'bypass']),
+}).partial();
+const settingsPatch = z.strictObject({
+  sessionInstructions: z.string(), roomInstructions: z.string(),
+  reviewer: rolePatch.extend({ autoReview: z.boolean().optional() }),
+  room: z.strictObject({ defaultLead: z.enum(roomProviders).optional(), leadModel: overridePatch, leadEffort: overridePatch, worker: rolePatch.optional() }),
+  claude: providerPatch, codex: providerPatch, gemini: providerPatch, 'agy-claude': providerPatch,
+  deepseek: providerPatch.extend({ baseUrl: z.string().optional(), apiKey: z.string().optional() }),
+  tts: z.strictObject({ provider: z.literal('minimax'), mode: z.enum(['summary', 'full']), region: z.enum(['cn', 'global']),
+    model: z.enum(ttsModels), voiceId: z.string(), apiKey: z.string() }).partial(),
+}).partial();
+app.patch('/api/settings', (req) => {
+  const patch = settingsPatch.safeParse(req.body);
+  if (!patch.success) throw new HubError(400, patch.error.issues.map(i => i.path.join('.') + ' ' + i.message).join(', '));
+  const wasPaused = rooms.get().config().lead === null;
+  hub.updateSettings(patch.data);
+  rooms.settingsChanged(wasPaused);
+  return hub.settings();
+});
 
 app.get('/api/usage', (): UsageResponse => hub.usage);
 
@@ -320,9 +352,11 @@ app.get<{ Params: { id: string } }>('/api/sessions/:id/skills', (req) => {
   return { skills: skills.list() };
 });
 
+// Fastify 会把 null 强转为空字符串。先拒绝原始 null，再沿用普通会话的字符串校验。
+const sessionString = { allOf: [{ not: { const: null } }, { type: 'string' }] };
 app.patch<{ Params: { id: string }; Body: UpdateSessionBody }>(
   '/api/sessions/:id',
-  { schema: { body: { type: 'object', properties: { archived: { type: 'boolean' }, provider: { enum: providerIds }, model: { type: 'string' }, effort: { type: 'string' }, spawnGranted: { type: 'boolean' } }, oneOf: [{ required: ['archived'] }, { required: ['provider'] }, { required: ['model', 'effort'] }, { required: ['spawnGranted'] }] } } },
+  { schema: { body: { type: 'object', properties: { archived: { type: 'boolean' }, provider: { enum: providerIds }, model: sessionString, effort: sessionString, spawnGranted: { type: 'boolean' } }, oneOf: [{ required: ['archived'] }, { required: ['provider'] }, { required: ['model', 'effort'] }, { required: ['spawnGranted'] }] } } },
   (req) =>
     'provider' in req.body ? hub.setProvider(req.params.id, req.body.provider)
     : 'model' in req.body ? hub.setModel(req.params.id, req.body.model, req.body.effort)
