@@ -167,7 +167,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
   return <div ref={pageRef} className={styles.page}>
     <header className={styles.topbar}>
       {desktop && <MessagesSquare size={18} />}<h1><NavigationTitle>{roomName ?? 'Room'}</NavigationTitle></h1>
-      <span className={styles.activity}>{status || (room ? 'Idle' : '')}</span>
+      {desktop && status && <span className={styles.activity}>{status}</span>}
       <div className={icons.topbarActions}>
         {room && <div className={styles.lead}>Lead
           <Select variant="ghost" ariaLabel="Room lead" value={room.config.lead ?? ''} placeholder="No available lead"
