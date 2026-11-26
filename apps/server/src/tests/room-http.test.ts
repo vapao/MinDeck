@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { on, once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test, type TestContext } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
@@ -260,6 +260,11 @@ test('workspace file routes enforce registration, preview boundaries and overlap
 
 test('legacy memory migrates idempotently and retired settings and sessions stay out of the API', async (t) => {
   const { url, root, store, path } = await fixture(t, (path) => {
+    for (const id of ['old', 'room']) {
+      const dir = join(dirname(path), 'uploads', id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'note.txt'), id);
+    }
     const db = new DatabaseSync(path);
     db.exec(`
       CREATE TABLE steward_memories (id TEXT PRIMARY KEY, text TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -285,8 +290,11 @@ test('legacy memory migrates idempotently and retired settings and sessions stay
   assert.deepEqual(await get('inbox'), { requests: [], reports: [], todos: [] });
   const history = new DatabaseSync(path);
   try {
-    assert.equal(history.prepare('SELECT count(*) AS n FROM sessions WHERE steward = 1').get()!.n, 1);
-    assert.equal(history.prepare('SELECT body FROM steward_briefs').get()!.body, 'History');
+    assert.equal(history.prepare("SELECT id FROM sessions WHERE id = 'old'").get(), undefined);
+    assert.equal(history.prepare("SELECT name FROM sqlite_schema WHERE name = 'steward_briefs'").get(), undefined);
+    assert.deepEqual(history.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.ok(!existsSync(join(root, 'uploads/old')));
+    assert.ok(existsSync(join(root, 'uploads/room/note.txt')));
   } finally { history.close(); }
   const global = 'rooms/global/memories';
   assert.deepEqual(await get(global), [{ id: 'legacy', scope: 'global', text: 'Original', createdAt: 'before', updatedAt: 'before' }]);

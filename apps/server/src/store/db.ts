@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { markdownPreview } from '../markdown-preview';
 import { baseMimeType, globalRoomId } from '@mindeck/shared';
@@ -30,7 +32,7 @@ export const scheduleConfig = ({ name, provider, workspaceId, model, effort, per
     ...(kind === 'interval_days' ? { anchorDate } : {}),
   });
 
-export function openStore(path: string) {
+export function openStore(path: string, uploadsDir = join(dirname(path), 'uploads')) {
   const db = new DatabaseSync(path);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -237,7 +239,6 @@ export function openStore(path: string) {
     `);
   });
 
-  if (!sessionCols.has('steward')) db.exec('ALTER TABLE sessions ADD COLUMN steward INTEGER');
   if (!(db.prepare(`PRAGMA table_info(secrets)`).all() as { name: string }[]).some((c) => c.name === 'username')) db.exec('ALTER TABLE secrets ADD COLUMN username TEXT');
 
   if (!db.prepare('PRAGMA table_info(attachments)').all().some((c) => c.name === 'ext')) db.exec('ALTER TABLE attachments ADD COLUMN ext TEXT');
@@ -274,8 +275,8 @@ export function openStore(path: string) {
     SELECT json_extract(payload, '$.text') FROM events
     WHERE events.session_id = sessions.id AND type = 'message.user' ORDER BY seq LIMIT 1
   ) AS fallback_title`;
-  const selectSession = db.prepare(`SELECT ${sessionColumns} FROM sessions WHERE id = ? AND steward IS NOT 1`);
-  const selectSessions = db.prepare(`SELECT ${sessionColumns} FROM sessions WHERE steward IS NOT 1 ORDER BY updated_at DESC`);
+  const selectSession = db.prepare(`SELECT ${sessionColumns} FROM sessions WHERE id = ?`);
+  const selectSessions = db.prepare(`SELECT ${sessionColumns} FROM sessions ORDER BY updated_at DESC`);
   const updateStatus = db.prepare(`UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?`);
   // 归档不动 updated_at：它不是会话活动，取消归档后仍按原来的活动时间排
   const updateArchivedAt = db.prepare(`UPDATE sessions SET archived_at = ? WHERE id = ?`);
@@ -304,6 +305,31 @@ export function openStore(path: string) {
     db.prepare(`DELETE FROM attachments WHERE session_id = ?`),
     db.prepare(`DELETE FROM sessions WHERE id = ?`),
   ];
+  if (sessionCols.has('steward')) transaction(() => {
+    db.exec(`
+      CREATE TABLE retired_session_uploads (id TEXT PRIMARY KEY);
+      INSERT INTO retired_session_uploads SELECT id FROM sessions WHERE steward = 1;
+      DROP TABLE IF EXISTS steward_briefs;
+      DELETE FROM settings WHERE key = 'steward_auto_brief';
+      UPDATE settings SET value = json_remove(value, '$.steward')
+        WHERE key = 'defaults' AND json_type(value, '$.steward') IS NOT NULL;
+      UPDATE sessions SET parent_id = NULL WHERE parent_id IN (SELECT id FROM retired_session_uploads);
+      UPDATE sessions SET forked_from_id = NULL, forked_at_seq = NULL WHERE forked_from_id IN (SELECT id FROM retired_session_uploads);
+      UPDATE schedules SET last_session_id = NULL WHERE last_session_id IN (SELECT id FROM retired_session_uploads);
+    `);
+    for (const { id } of db.prepare('SELECT id FROM retired_session_uploads').all()) {
+      for (const stmt of deleteSessionRows) stmt.run(id);
+    }
+    db.exec('ALTER TABLE sessions DROP COLUMN steward');
+  });
+  // 文件删除不能随 SQLite 回滚。提交后才清目录，若中途退出，下次启动按同一份 ID 清单续跑。
+  if (db.prepare('PRAGMA table_info(retired_session_uploads)').all().length) transaction(() => {
+    for (const { id } of db.prepare('SELECT id FROM retired_session_uploads').all()) {
+      if (typeof id !== 'string' || !/^[a-z0-9_-]+$/i.test(id) || id.toLowerCase() === 'room') throw new Error('Invalid retired session upload directory');
+      rmSync(join(uploadsDir, id), { recursive: true, force: true });
+    }
+    db.exec('DROP TABLE retired_session_uploads');
+  });
   const insertPending = db.prepare(
     `INSERT INTO pending_requests (id, session_id, status, request, created_at) VALUES (?, ?, 'pending', ?, ?)`,
   );

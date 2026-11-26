@@ -39,7 +39,7 @@ const home = homedir();
 const webDist = process.env.MINDECK_WEB_DIST ?? resolve(repoRoot, 'apps/web/dist');
 
 mkdirSync(dirname(dbPath), { recursive: true });
-const store = openStore(dbPath);
+const store = openStore(dbPath, uploadsDir);
 const attachments = createAttachmentStore(store, uploadsDir);
 const push = createPush(store);
 const skills = createSkillLibrary(resolve(dirname(dbPath), 'skills'));
