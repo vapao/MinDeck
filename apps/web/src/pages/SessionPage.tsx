@@ -442,7 +442,7 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
                 hintError={mutationError !== null}
                 placeholder={desktop ? `Message ${providerName[provider]} · # sessions · Enter to send · Shift+Enter for a new line` : `Message ${providerName[provider]}`}
                 upload={(file) => api.uploadAttachment(sessionId, file)}
-                search={(q) => api.listEntries(sessionId, q)}
+                search={(q, signal) => api.listEntries({ sessionId }, q, signal)}
                 listSkills={() => api.listSkills(sessionId)}
                 onSend={(text, attachmentIds, workflow) => {
                   // 发消息后总是回到底部看回复，哪怕之前翻上去了

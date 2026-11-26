@@ -50,7 +50,7 @@ type Props = {
   placeholder: string
   upload: (file: File) => Promise<Attachment>
   /** @ 引用补全：q 是 @ 后面敲的内容 */
-  search: (q: string) => Promise<EntriesResponse>
+  search: (q: string, signal: AbortSignal) => Promise<EntriesResponse>
   /** $ 补全：当前会话 Provider 可用的 skill */
   listSkills: () => Promise<SkillsResponse>
   /** true 表示已收到发送成功回执，此时才清空草稿和附件 */
@@ -178,9 +178,8 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
   }, [cursor])
   const entries = useQuery({
     queryKey: ['entries', draftKey, mention?.query ?? ''],
-    queryFn: () => search(mention!.query),
+    queryFn: ({ signal }) => search(mention!.query, signal),
     enabled: mention?.kind === '@',
-    placeholderData: (prev) => prev,
   })
   const token = skillToken(text)
   const skills = useQuery({ queryKey: ['skills', draftKey, provider], queryFn: listSkills, staleTime: 60_000 })
@@ -210,15 +209,18 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
     if (!el || !mention) return
     // 带空格的路径加引号，否则 Agent 和着色都会在空格处截断；目录不闭合引号，继续往里敲
     const insert = /\s/.test(opt.path) ? `@"${opt.path}${opt.dir ? '' : '" '}` : `@${opt.path}${opt.dir ? '' : ' '}`
-    const next = text.slice(0, mention.start) + insert + text.slice(el.selectionStart)
+    const quoted = text.slice(mention.start).match(/^@"[^"\r\n]*"/)
+    const end = quoted ? mention.start + quoted[0].length : el.selectionStart + text.slice(el.selectionStart).match(/^\S*/)![0].length
+    const rest = text.slice(end)
+    const next = text.slice(0, mention.start) + insert + (opt.dir ? rest : rest.replace(/^ /, ''))
     const caret = mention.start + insert.length
     setText(next)
+    setMention(opt.dir ? { kind: '@', start: mention.start, query: opt.path } : null)
+    setCursor(0)
     // 等 React 写回 value 后再放光标；目录保持弹层继续浏览
     requestAnimationFrame(() => {
       el.focus()
       el.setSelectionRange(caret, caret)
-      setMention(opt.dir ? { kind: '@', start: mention.start, query: opt.path } : null)
-      setCursor(0)
     })
   }
   const pickSkill = (skill: SkillsResponse['skills'][number]) => {
@@ -345,6 +347,10 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (sending) return
     if (e.nativeEvent.isComposing) return
+    if (mention?.kind === '@' && entries.isPending && (e.key === 'Enter' || e.key === 'Tab')) {
+      e.preventDefault()
+      return
+    }
     if (mention && optionCount > 0) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()

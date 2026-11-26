@@ -270,7 +270,7 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 
 底栏的 Members 图标位于 Skill 和 Workflows 之间，选中多人时高亮。点击可切换可用成员，查看 Lead、运行状态和额度。面板与 Workflows、`@` 和 `$` 补全互斥，点击外部或按 Esc 可收起。手机底栏六个按钮保持单行。
 
-项目 Room 在行首或空白后输入 `@`，可同时从 **Members** 和 **Files** 选择。成员按名称前缀匹配，文件按项目相对路径搜索。单独输入 `@` 列项目根目录，选择目录会继续列出直接子项。选择文件插入相对路径，含空格时加双引号；选择成员插入 `@name `。上下键可跨组移动，Enter 或 Tab 选择，Escape 关闭。Global Room 只补全成员。
+项目 Room 在行首或空白后输入 `@`，可同时从 **Members** 和 **Files** 选择。成员按名称前缀匹配，排在文件前。文件补全走 `GET /api/workspaces/:id/entries?q=`，沿用普通会话的按名称匹配、排序和递归预算。例如 `@apps/web/Composer` 可以找到 `apps/web/src/components/Composer.tsx`。单独输入 `@` 列项目根目录，选目录可继续补全。搜索仅限绑定项目，不展开 `~`，拒绝绝对路径、`..` 分量和指向项目外的链接。选择文件插入相对路径，含空格时加双引号；选择成员插入 `@name `。上下键可跨组移动，Enter 或 Tab 选择，Escape 关闭。没有候选时显示 `No matches`。Global Room 只补全成员。
 
 ## Room 派工
 

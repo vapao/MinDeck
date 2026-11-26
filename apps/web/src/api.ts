@@ -97,7 +97,7 @@ export const api = {
   deleteSecret: (id: string) => request<{ ok: true }>(`/api/secrets/${id}`, { method: 'DELETE' }),
   getUsage: ({ signal, timeoutMs }: ReadOptions = {}) => request<UsageResponse>('/api/usage', { signal, timeoutMs }),
   listSessions: ({ signal, timeoutMs }: ReadOptions = {}) => request<ListSessionsResponse>('/api/sessions', { signal, timeoutMs }),
-  listEntries: (sessionId: string, q: string) => request<EntriesResponse>(`/api/sessions/${sessionId}/entries?q=${encodeURIComponent(q)}`),
+  listEntries: (target: FileTarget, q: string, signal: AbortSignal) => request<EntriesResponse>(`${fileTargetUrl(target)}/entries?q=${encodeURIComponent(q)}`, { signal }),
   skills: ({ signal, timeoutMs }: ReadOptions = {}) => request<SkillsResponse>('/api/skills', { signal, timeoutMs }),
   skill: (name: string) => request<SkillDetail>('/api/skills/' + encodeURIComponent(name)),
   saveSkill: (input: SkillInput, existing?: string) => request<SkillDetail>(existing ? '/api/skills/' + encodeURIComponent(existing) : '/api/skills', {

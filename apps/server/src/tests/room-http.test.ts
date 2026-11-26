@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test, type TestContext } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import type { RoomServerMessage, ServerMessage, Session } from '@mindeck/shared';
+import type { EntriesResponse, RoomServerMessage, ServerMessage, Session } from '@mindeck/shared';
 import { openStore } from '../store/db';
 
 const json = (method: string, body: unknown) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -190,6 +190,41 @@ test('Room HTTP summaries, reset conflicts and WS replay and live events stay sc
     const error = await next();
     assert.ok(error.type === 'error' && error.code === 'not_found');
   } finally { await messages.return!(); ws.close(); }
+});
+
+test('project Room file completions search by name within the registered workspace', async (t) => {
+  const { store, root, url } = await fixture(t);
+  const project = join(root, 'project');
+  const web = join(project, 'apps/web');
+  for (const dir of ['ComposerDir', 'AComposerDir', 'src/components', 'node_modules', 'dist', '.hidden']) {
+    mkdirSync(join(web, dir), { recursive: true });
+  }
+  for (const file of ['ComposerB.ts', 'ComposerA.ts', 'AComposer.ts', 'src/components/Composer.tsx',
+    'node_modules/Composer.js', 'dist/Composer.js', '.hidden/Composer.ts', '.env']) {
+    writeFileSync(join(web, file), '');
+  }
+  symlinkSync(root, join(project, 'outside'));
+  symlinkSync(join(web, 'ComposerA.ts'), join(project, 'inside'));
+  store.createWorkspace({ id: 'project', path: project, alias: 'Project', createdAt: new Date().toISOString() });
+  const base = url + '/api/workspaces/project';
+  const search = (q: string) => fetch(base + '/entries?q=' + encodeURIComponent(q));
+  const paths = async (q: string) => {
+    const res = await search(q);
+    assert.equal(res.status, 200);
+    return ((await res.json()) as EntriesResponse).entries.map((entry) => entry.path);
+  };
+  assert.deepEqual(await paths('apps/web/cOmPoSeR'), ['ComposerDir/', 'AComposerDir/', 'ComposerA.ts', 'ComposerB.ts',
+    'AComposer.ts', 'src/components/Composer.tsx'].map((path) => 'apps/web/' + path));
+  assert.deepEqual(await paths('apps/web/'), ['AComposerDir/', 'ComposerDir/', 'src/', 'AComposer.ts', 'ComposerA.ts', 'ComposerB.ts'].map((path) => 'apps/web/' + path));
+  assert.ok((await paths('apps/web/.')).includes('apps/web/.env'));
+  assert.deepEqual(await paths('apps/web/missing/'), []);
+  assert.deepEqual(await paths(''), ['apps/', 'inside']);
+  for (const q of ['~', '~/Documents/', '../', 'apps/web/../../../', '/tmp/', 'outside/']) {
+    assert.equal((await search(q)).status, 400, q);
+  }
+  assert.equal((await fetch(url + '/api/workspaces/missing/entries')).status, 404);
+  const panel = await (await fetch(base + '/files?q=dist%2FComposer')).json();
+  assert.deepEqual(panel.entries.map((e: { path: string }) => e.path), ['apps/web/dist/Composer.js']);
 });
 
 test('workspace file routes enforce registration, preview boundaries and overlapping Room worker locks', { timeout: 15_000 }, async (t) => {

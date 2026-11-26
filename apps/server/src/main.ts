@@ -289,13 +289,17 @@ app.post<{ Params: { id: string }; Body: StartReviewBody }>('/api/sessions/:id/r
 });
 
 registerProjectRoutes(app, '/api/sessions/:id', (id) => hub.getSession(id).cwd, outputFile, hub);
-registerProjectRoutes(app, '/api/workspaces/:id', (id) => {
+function workspaceCwd(id: string) {
   const workspace = store.getWorkspace(id);
   if (!workspace) throw new HubError(404, 'Workspace not found');
   return workspace.path;
-}, workspaceOutputFile, hub);
+}
+registerProjectRoutes(app, '/api/workspaces/:id', workspaceCwd, workspaceOutputFile, hub);
 
 app.get<{ Params: { id: string }; Querystring: { q?: string } }>('/api/sessions/:id/entries', (req) => listEntries(hub.getSession(req.params.id).cwd, req.query.q ?? ''));
+app.get<{ Params: { id: string }; Querystring: { q?: string } }>('/api/workspaces/:id/entries', {
+  schema: { querystring: { type: 'object', properties: { q: { type: 'string' } } } },
+}, (req) => listEntries(workspaceCwd(req.params.id), req.query.q ?? '', 'project'));
 
 const skillBody = { type: 'object', required: ['name', 'description', 'content'], properties: {
   name: { type: 'string' }, description: { type: 'string' }, trigger: { enum: ['manual', 'auto'] }, content: { type: 'string' },

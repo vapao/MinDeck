@@ -488,7 +488,7 @@ export type DiffResponse = { path: string; original: string; current: string; bi
 /** GET /api/sessions/:id/file?path=：超过 512KB 截断；二进制文件 content 为 null */
 export type FileResponse = { path: string; content: string | null; truncated: boolean; binary: boolean };
 
-/** GET /api/sessions/:id/entries?q=：@ 引用补全。q 相对 cwd，`~` 开头相对家目录；目录 path 以 / 结尾 */
+/** GET /api/{sessions,workspaces}/:id/entries?q=：@ 引用补全。目录 path 以 / 结尾，仅普通会话可用 ~ 查家目录。 */
 export type EntriesResponse = { entries: { path: string; name: string; dir: boolean }[] };
 
 /** GET /api/sessions/:id/skills：$ 补全，只含 skill，不含内置命令 */

@@ -228,10 +228,12 @@ const maxDepth = 4;
 const maxScanned = 3000;
 const scanBudgetMs = 1500;
 
-export async function listEntries(cwd: string, q: string): Promise<EntriesResponse> {
-  const home = homedir();
+export async function listEntries(cwd: string, q: string, scope: 'session' | 'project' = 'session'): Promise<EntriesResponse> {
   const tilde = q.startsWith('~');
-  const root = tilde ? home : cwd;
+  if (scope === 'project' && (tilde || q.startsWith('/') || q.split('/').includes('..'))) {
+    throw new HubError(400, 'Project completion requires a workspace-relative path');
+  }
+  const root = tilde ? homedir() : cwd;
   const rest = tilde ? q.replace(/^~\/?/, '') : q;
   const slash = rest.lastIndexOf('/');
   const dirPart = slash === -1 ? '' : rest.slice(0, slash + 1);
@@ -250,17 +252,29 @@ export async function listEntries(cwd: string, q: string): Promise<EntriesRespon
   async function readDir(dir: string, rel: string, depth: number): Promise<void> {
     let items: Dirent[];
     try {
+      // 递归只进真实目录，但用户手输的起始目录可能经过指向项目外的符号链接。
+      if (scope === 'project' && depth === 0) await workspaceReadPath(root, dirPart);
       items = await readdir(dir, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      if (err instanceof HubError && err.statusCode !== 404) throw err;
       return;
     }
     scanned += items.length;
     // 直接子项：名字前缀匹配的排在包含匹配前面，目录排文件前面
     const here = items
       .filter((d) => match(d.name))
+      .filter((d) => scope === 'session' || !d.isDirectory() || !skipDirs.has(d.name))
       .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || Number(b.name.toLowerCase().startsWith(name)) - Number(a.name.toLowerCase().startsWith(name)) || a.name.localeCompare(b.name));
     for (const d of here) {
       if (entries.length >= maxEntries) return;
+      if (scope === 'project' && d.isSymbolicLink()) {
+        try {
+          await workspaceReadPath(root, join(dir, d.name));
+        } catch (err) {
+          if (err instanceof HubError || (err as NodeJS.ErrnoException).code === 'ELOOP') continue;
+          throw err;
+        }
+      }
       entries.push({ path: `${prefix}${rel}${d.name}${d.isDirectory() ? '/' : ''}`, name: d.name, dir: d.isDirectory() });
     }
     if (!name || tilde || depth >= maxDepth) return;

@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, File, Folder, FolderOpen, SquareTerminal, LoaderCircle, MessageSquarePlus, Paperclip, Square, Sparkles, Star, Users, X } from 'lucide-react'
 import { maxAttachmentBytes, maxAttachmentsPerMessage, roomMention, isAcpProvider, roomSpeakers, type Attachment, type RoomConfig, type RoomProvider, type RoomReviewBody, type RoomState, type SkillSummary, type Settings } from '@mindeck/shared'
-import { api, fileTargetUrl } from '../api'
+import { api } from '../api'
 import { providerName } from '../format'
 import { readDraft, saveDraft, saveDraftAttachments } from '../session/drafts'
 import { shownTypes, weekPace } from './RateMeter'
@@ -79,18 +79,10 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
   const [index, setIndex] = useState(0)
   const projectMention = !!workspace && mention?.kind === '@'
   const query = projectMention ? mention.query : ''
-  const directory = !query || query.endsWith('/')
-  const [search, setSearch] = useState('')
-  useEffect(() => {
-    const timer = setTimeout(() => setSearch(query), 250)
-    return () => clearTimeout(timer)
-  }, [query])
-  const path = directory ? query.replace(/\/+$/, '') : ''
-  const target = workspace && { workspaceId: workspace.id }
   const entries = useQuery({
-    queryKey: ['projectFiles', target && fileTargetUrl(target), directory ? 'dir' : 'search', directory ? path : query, false],
-    queryFn: () => api.listProjectFiles(target!, path, directory ? '' : query, false),
-    enabled: projectMention && (directory || search === query),
+    queryKey: ['projectEntries', roomId, query],
+    queryFn: ({ signal }) => api.listEntries({ workspaceId: roomId }, query, signal),
+    enabled: projectMention,
     retry: false,
   })
   const memberOptions: Choice[] = mention?.kind === '@' && available.length
@@ -104,7 +96,7 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
     : [...memberOptions, ...fileOptions]
   const loading = projectMention && entries.isPending
   useOverlay(!!panel && panel !== 'decision' && panel !== 'new-project', () => setPanel(null))
-  useOverlay(!!mention && (options.length > 0 || loading || mention.kind === '$'), () => setMention(null))
+  useOverlay(!!mention, () => setMention(null))
   const selectedIndex = Math.min(index, Math.max(0, options.length - 1))
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -201,8 +193,7 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
     const dir = choice.kind === 'directory'
     let insert: string
     if (dir) {
-      const path = choice.name + '/'
-      insert = '@' + (/\s/.test(path) ? JSON.stringify(path).slice(0, -1) : path)
+      insert = '@' + (/\s/.test(choice.name) ? JSON.stringify(choice.name).slice(0, -1) : choice.name)
     } else if (choice.kind === 'file') {
       insert = (/\s/.test(choice.name) ? JSON.stringify(choice.name) : choice.name) + ' '
     } else {
@@ -211,7 +202,7 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
     const rest = text.slice(mention.end)
     setText(text.slice(0, mention.start) + insert + (dir ? rest : rest.replace(/^ /, '')))
     const caret = mention.start + insert.length
-    setMention(dir ? { kind: '@', start: mention.start, end: caret, query: choice.name + '/' } : null)
+    setMention(dir ? { kind: '@', start: mention.start, end: caret, query: choice.name } : null)
     setIndex(0)
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(caret, caret) })
   }
@@ -231,7 +222,7 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
     return <button key={option.kind + ':' + option.name} role="option" id={`room-choice-${i}`} aria-selected={i === selectedIndex}
       className={composer.mention} data-active={i === selectedIndex || undefined} onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setIndex(i)} onClick={() => pick(option)}>
       {isPath && (option.kind === 'directory' ? <Folder size={14} /> : <File size={14} />)}
-      <code className={isPath ? composer.mentionPath : composer.mentionName}>{!isPath && mention?.kind}{option.name}{option.kind === 'directory' && '/'}</code>
+      <code className={isPath ? composer.mentionPath : composer.mentionName}>{!isPath && mention?.kind}{option.name}</code>
       {option.kind === 'skill' && <>
         <span className={composer.mentionDesc} title={option.description}>{option.description}</span>
         <small className={composer.trigger}>{option.trigger === 'auto' ? 'Auto' : 'Manual'}</small>
@@ -248,7 +239,7 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
       </button><button className={composer.chipRemove} aria-label={`Remove ${f.name}`} disabled={sending} onClick={() => setFiles((current) => current.filter((x) => x.key !== f.key))}><X size={14} /></button>
     </div>)}</div>}
     <div ref={boxWrap} className={composer.boxWrap}>
-      {mention && (options.length > 0 || loading || mention.kind === '$') && <div ref={list} className={composer.mentions} role="listbox" id="room-mentions" aria-label={mention.kind === '$' ? 'Skills' : projectMention ? 'Room members and files' : 'Room members'}>
+      {mention && <div ref={list} className={composer.mentions} role="listbox" id="room-mentions" aria-label={mention.kind === '$' ? 'Skills' : projectMention ? 'Room members and files' : 'Room members'}>
         {projectMention ? <>
           {memberOptions.length > 0 && <div role="group" aria-label="Members">
             <div className={styles.mentionHeading} aria-hidden="true">Members</div>
@@ -258,14 +249,14 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
             <div className={styles.mentionHeading} aria-hidden="true">Files</div>
             {fileOptions.map((option, i) => renderChoice(option, memberOptions.length + i))}
           </div>}
-          {loading && !options.length && <div className={composer.mentionEmpty}>Loading files…</div>}
-        </> : options.length ? options.map(renderChoice) : <div className={composer.mentionEmpty}>No matching skills</div>}
+        </> : options.map(renderChoice)}
+        {!options.length && <div className={composer.mentionEmpty}>{loading ? 'Loading files…' : mention.kind === '$' ? 'No matching skills' : 'No matches'}</div>}
       </div>}
       <div className={composer.box} data-dragging={dragging || undefined}
         onDragOver={(e) => { e.preventDefault(); setDragging(e.dataTransfer.types.includes('Files')) }}
         onDragLeave={() => setDragging(false)} onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files) }}>
         <textarea ref={input} className={composer.input} rows={1} value={text} readOnly={sending} placeholder="Message Room or @mention…" aria-label={`Message ${roomName} Room`}
-          aria-controls={options.length ? 'room-mentions' : undefined} aria-activedescendant={options.length ? 'room-choice-' + selectedIndex : undefined}
+          aria-controls={mention ? 'room-mentions' : undefined} aria-activedescendant={options.length ? 'room-choice-' + selectedIndex : undefined}
           onChange={(e) => { setText(e.target.value); syncMention(e.target) }} onKeyDown={keyDown} onBlur={() => setMention(null)}
           onClick={(e) => syncMention(e.currentTarget)} onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) syncMention(e.currentTarget) }}
           onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files) } }} />
