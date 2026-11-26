@@ -1480,3 +1480,38 @@ test('Inbox aggregates blocking requests, async decisions, unread reports and du
   assert.deepEqual(inbox.reports, [report]);
   assert.deepEqual(inbox.todos, [due]);
 });
+
+test('MCP validates interval changes before approval and persists the anchor shown on the card', async (t) => {
+  const { rooms, hub, store, connect } = fixture(t);
+  const room = rooms.get('w');
+  await room.send({ text: 'Schedule a task' });
+  const client = await connect(room.state().members.codex!.id);
+  const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args }, undefined, { timeout: 2000 });
+  const fields = { name: 'Report', provider: 'codex', prompt: 'Report', kind: 'interval_days', time: '09:00' };
+  for (const invalid of [{}, { interval: 2, anchorDate: '2026-02-30' }, { kind: 'interval_hours', interval: 169 }]) {
+    assert.equal((await call('create_schedule', { ...fields, ...invalid })).isError, true);
+    assert.deepEqual(room.state().pendingRequests, []);
+  }
+  const create = call('create_schedule', { ...fields, interval: 2 });
+  await setImmediate();
+  const [card] = room.state().pendingRequests;
+  assert.ok(card?.kind === 'approval');
+  const { anchorDate } = card.input as { anchorDate: string };
+  assert.ok(card.description?.includes(`Every 2 days · 09:00 (from ${anchorDate})`));
+  hub.resolvePending(card.id, { kind: 'approval', decision: 'allow_once' });
+  assert.ok(!(await create).isError);
+  const [task] = store.listSchedules();
+  assert.equal(task.anchorDate, anchorDate);
+  assert.equal((await call('update_schedule', { id: task.id, kind: 'interval_hours' })).isError, true);
+  assert.deepEqual(room.state().pendingRequests, []);
+  const update = call('update_schedule', { id: task.id, kind: 'interval_hours', interval: 4 });
+  await setImmediate();
+  const [change] = room.state().pendingRequests;
+  assert.ok(change?.kind === 'approval');
+  const { time } = change.input as { time: string };
+  assert.ok(change.description?.includes(`Every 4 hours (from ${time.replace('T', ' ')})`));
+  hub.resolvePending(change.id, { kind: 'approval', decision: 'allow_once' });
+  assert.ok(!(await update).isError);
+  assert.equal(store.getSchedule(task.id)?.time, time);
+  assert.equal(store.getSchedule(task.id)?.anchorDate, undefined);
+});

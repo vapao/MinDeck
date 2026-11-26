@@ -421,12 +421,27 @@ export type ServiceLogResponse = { text: string; cursor: string; reset: boolean 
 // ---- 定时任务：到点在指定项目新建一个会话并发出 prompt ----
 
 /** once：time 为本机时区的 'YYYY-MM-DDTHH:mm'；daily / weekdays：time 为 'HH:mm'。weekdays 只算周一到周五，不处理法定假日和调休 */
-export type ScheduleKind = 'once' | 'daily' | 'weekdays';
+export const scheduleKinds = ['once', 'daily', 'weekdays', 'interval_days', 'interval_hours'] as const;
+export type ScheduleKind = typeof scheduleKinds[number];
 /** model / effort 空字符串 = Provider 默认，与新建会话里的 Default 一致；permissionMode 存在任务上，不跟设置走 */
-export type ScheduleConfig = { name: string; provider: ProviderId; workspaceId: string; model: string; effort: string; permissionMode: PermissionMode; prompt: string; kind: ScheduleKind; time: string; enabled: boolean; allowChildSessions?: boolean };
+export type ScheduleConfig = { name: string; provider: ProviderId; workspaceId: string; model: string; effort: string; permissionMode: PermissionMode; prompt: string; kind: ScheduleKind; time: string; interval?: number; anchorDate?: string; enabled: boolean; allowChildSessions?: boolean };
+/** interval_days 的 time 是本地 HH:mm，anchorDate 是首个日历日；interval_hours 的 time 是本地起始日期时间。 */
+export type ScheduleInput = Omit<ScheduleConfig, 'time'> & { time?: string };
+
+export function describeSchedule(s: ScheduleConfig, showAnchor = false): string {
+  if (s.kind === 'once') return `Once · ${s.time.replace('T', ' ')}`;
+  if (s.kind === 'interval_days' || s.kind === 'interval_hours') {
+    const days = s.kind === 'interval_days';
+    const unit = days ? 'day' : 'hour';
+    const period = `Every ${s.interval} ${unit}${s.interval === 1 ? '' : 's'}`;
+    const anchor = days ? s.anchorDate : s.time.replace('T', ' ');
+    return period + (days ? ` · ${s.time}` : '') + (showAnchor ? ` (from ${anchor})` : '');
+  }
+  return `${s.kind === 'daily' ? 'Every day' : 'Weekdays'} · ${s.time}`;
+}
 /** nextRunAt 为 null 表示已停用或一次性任务已执行；lastError 记最近一次失败或错过 */
 export type Schedule = ScheduleConfig & { allowChildSessions: boolean; id: string; nextRunAt: string | null; lastRunAt: string | null; lastSessionId: string | null; lastError: string | null; createdAt: string };
-/** GET /api/schedules，按创建时间排；POST /api/schedules、PATCH /api/schedules/:id 都传完整 ScheduleConfig */
+/** GET /api/schedules，按创建时间排；POST /api/schedules、PATCH /api/schedules/:id 都传完整配置，固定间隔的锚点可省略 */
 export type ListSchedulesResponse = Schedule[];
 /** POST /api/schedules/:id/run：立即执行一次，不影响下次执行时间 */
 export type RunScheduleResponse = { sessionId: string };

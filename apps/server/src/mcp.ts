@@ -6,7 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { globalRoomId, providerIds, effortOptions, modelOptions, secretNamePattern, skillNamePattern, type Schedule, type ScheduleConfig } from '@mindeck/shared';
+import { describeSchedule, scheduleKinds, globalRoomId, providerIds, effortOptions, modelOptions, secretNamePattern, skillNamePattern, type Schedule, type ScheduleConfig } from '@mindeck/shared';
 import { toEntry } from './conversation';
 import { HubError, type createHub } from './hub';
 import { scheduleConfig, type Store } from './store/db';
@@ -426,7 +426,12 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   };
   const scheduleView = ({ workspaceId, ...s }: ScheduleConfig & Record<string, unknown>) => ({ ...s, workspace: store.getWorkspace(workspaceId)?.path ?? null, model: s.model || 'Default', effort: s.effort || 'Default' });
 
-  const timeDesc = "once: YYYY-MM-DDTHH:mm; daily / weekdays (Mon–Fri, public holidays not skipped): HH:mm. Local time of the MinDeck host";
+  const timingSchema = {
+    kind: z.enum(scheduleKinds),
+    time: z.string().optional().describe('Host local time. once: YYYY-MM-DDTHH:mm. daily, weekdays (Mon–Fri) and interval_days: HH:mm. interval_hours: starting YYYY-MM-DDTHH:mm, defaults to the current minute.'),
+    interval: z.number().int().min(1).max(365).optional().describe('Required for interval_days (1–365 calendar days) and interval_hours (1–168 elapsed hours).'),
+    anchorDate: z.string().optional().describe('First date for interval_days, YYYY-MM-DD. Defaults to today on the host.'),
+  };
 
   tool('list_schedules', {
     description: 'List scheduled tasks. Each run starts a new session in the project and sends the prompt.',
@@ -442,18 +447,16 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       name: z.string().min(1),
       provider: z.enum(providerIds),
       prompt: z.string().min(1).describe('First message of each run'),
-      kind: z.enum(['once', 'daily', 'weekdays']),
-      time: z.string().describe(timeDesc),
+      ...timingSchema,
       workspace: z.string().optional().describe('Registered project path. Required in the Global Room. A project Room uses its bound project. Other sessions default to their own project.'),
       model: z.string().optional().describe(`Only when the user asked for a specific model. ${Object.entries(modelOptions).map(([p, options]) => `${p}: ${options.map((o) => o.value).join(', ')}`).join('; ')}`),
       effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')}; deepseek: none; gemini and agy-claude: ${effortOptions.gemini.map((o) => o.value).join(', ')}`),
     },
-  }, async ({ name, provider, prompt, kind, time, workspace, model, effort }) => {
+  }, async ({ name, provider, prompt, workspace, model, effort, ...timing }) => {
     checkScheduleLead();
     const resolved = hub.resolveSessionConfig(provider, { model, effort });
-    const config: ScheduleConfig = { name, provider, workspaceId: scheduleWorkspaceId(workspace), model: resolved.model ?? '', effort: resolved.effort ?? '', permissionMode: resolved.permissionMode, prompt, kind, time, enabled: true, allowChildSessions: false };
-    scheduler.validate(config);
-    await approve('MinDeck: create scheduled task', scheduleView(config), 'Create a scheduled task that runs unattended with the permission mode shown');
+    const config = scheduler.validate({ name, provider, workspaceId: scheduleWorkspaceId(workspace), model: resolved.model ?? '', effort: resolved.effort ?? '', permissionMode: resolved.permissionMode, prompt, ...timing, enabled: true, allowChildSessions: false });
+    await approve('MinDeck: create scheduled task', scheduleView(config), `Create a scheduled task that runs unattended with the permission mode shown · ${describeSchedule(config, true)}`);
     return json(scheduleView(scheduler.create(config)));
   });
 
@@ -464,8 +467,8 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       name: z.string().min(1).optional(),
       provider: z.enum(providerIds).optional(),
       prompt: z.string().min(1).optional(),
-      kind: z.enum(['once', 'daily', 'weekdays']).optional(),
-      time: z.string().optional().describe(`Required when kind changes. ${timeDesc}`),
+      ...timingSchema,
+      kind: timingSchema.kind.optional().describe('When switching, supply the timing fields required by the new kind.'),
       workspace: (leadRoomId === undefined ? z.string() : z.string().min(1)).optional().describe('Project path from list_workspaces'),
       model: z.string().optional(),
       effort: z.string().optional(),
@@ -476,14 +479,18 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     const current = getSchedule(id);
     const switched = provider !== undefined && provider !== current.provider;
     const resolved = hub.resolveSessionConfig(provider ?? current.provider, { model: model ?? (switched ? undefined : current.model), effort: effort ?? (switched ? undefined : current.effort) });
-    const config: ScheduleConfig = {
+    const kind = rest.kind ?? current.kind;
+    const sameKind = kind === current.kind;
+    const sameClock = [kind, current.kind].every((k) => k === 'daily' || k === 'weekdays');
+    const config = scheduler.validate({
       name: rest.name ?? current.name, provider: provider ?? current.provider, workspaceId: workspace ? scheduleWorkspaceId(workspace) : current.workspaceId,
       model: resolved.model ?? '', effort: resolved.effort ?? '', permissionMode: current.permissionMode,
-      prompt: rest.prompt ?? current.prompt, kind: rest.kind ?? current.kind, time: rest.time ?? current.time, enabled: rest.enabled ?? current.enabled,
-    };
-    scheduler.validate(config);
-    await approve('MinDeck: update scheduled task', scheduleView({ ...config, allowChildSessions: current.allowChildSessions }), `Update scheduled task "${current.name}"`, current);
-    return json(scheduleView(scheduler.update(id, config)));
+      prompt: rest.prompt ?? current.prompt, enabled: rest.enabled ?? current.enabled, kind,
+      time: rest.time ?? (sameKind || sameClock ? current.time : undefined),
+      interval: rest.interval ?? (sameKind ? current.interval : undefined), anchorDate: rest.anchorDate,
+    }, current);
+    await approve('MinDeck: update scheduled task', scheduleView(config), `Update scheduled task "${current.name}" · ${describeSchedule(config, true)}`, current);
+    return json(scheduleView(scheduler.update(id, { ...config, allowChildSessions: undefined })));
   });
 
   tool('delete_schedule', {

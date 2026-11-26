@@ -10,10 +10,10 @@ import { z } from 'zod';
 import websocket from '@fastify/websocket';
 import { registerAttachmentRoutes } from './attachment-routes';
 import fastifyStatic from '@fastify/static';
-import { ttsModels, maxAttachmentsPerMessage, providerIds, roomProviders, secretNamePattern } from '@mindeck/shared';
+import { scheduleKinds, ttsModels, maxAttachmentsPerMessage, providerIds, roomProviders, secretNamePattern } from '@mindeck/shared';
 import type { RoomReviewBody, RoomMessageBody, RoomInterruptBody, UpdateRoomConfigBody, MemoryScope } from '@mindeck/shared';
 import type { StartReviewBody } from '@mindeck/shared';
-import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleConfig, UpdateSecretBody, SendMessageBody, ServerMessage, SkillInput, SkillImportBody, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
+import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleInput, UpdateSecretBody, SendMessageBody, ServerMessage, SkillInput, SkillImportBody, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
 import { openStore } from './store/db';
 import { createAttachmentStore } from './store/attachments';
 import { createHub, HubError } from './hub';
@@ -172,13 +172,15 @@ for (const action of ['start', 'stop', 'restart'] as const) {
 }
 app.get<{ Params: { id: string }; Querystring: { cursor?: string } }>('/api/services/:id/log', (req, reply) => reply.header('cache-control', 'no-store').send(services.log(req.params.id, req.query.cursor)));
 
-const scheduleBody = { schema: { body: { type: 'object', additionalProperties: false, required: ['name', 'provider', 'workspaceId', 'model', 'effort', 'permissionMode', 'prompt', 'kind', 'time', 'enabled'], properties: {
+const scheduleBody = { schema: { body: { type: 'object', additionalProperties: false, required: ['name', 'provider', 'workspaceId', 'model', 'effort', 'permissionMode', 'prompt', 'kind', 'enabled'], properties: {
   name: { type: 'string' }, provider: { enum: providerIds }, workspaceId: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' },
-  permissionMode: { type: 'string' }, prompt: { type: 'string' }, kind: { enum: ['once', 'daily', 'weekdays'] }, time: { type: 'string' }, enabled: { type: 'boolean' }, allowChildSessions: { type: 'boolean' },
+  permissionMode: { type: 'string' }, prompt: { type: 'string' }, kind: { enum: scheduleKinds }, time: { type: 'string' }, enabled: { type: 'boolean' }, allowChildSessions: { type: 'boolean' },
+  // 让调度器按周期校验原始间隔值，防止 Fastify 把 true 等输入转成整数。
+  interval: { description: 'Integer from 1 to 365 days or 1 to 168 hours' }, anchorDate: { type: 'string' },
 } } } };
 app.get('/api/schedules', () => scheduler.list());
-app.post<{ Body: ScheduleConfig }>('/api/schedules', scheduleBody, (req, reply) => reply.code(201).send(scheduler.create(req.body)));
-app.patch<{ Params: { id: string }; Body: ScheduleConfig }>('/api/schedules/:id', scheduleBody, (req) => scheduler.update(req.params.id, req.body));
+app.post<{ Body: ScheduleInput }>('/api/schedules', scheduleBody, (req, reply) => reply.code(201).send(scheduler.create(req.body)));
+app.patch<{ Params: { id: string }; Body: ScheduleInput }>('/api/schedules/:id', scheduleBody, (req) => scheduler.update(req.params.id, req.body));
 app.delete<{ Params: { id: string } }>('/api/schedules/:id', (req) => {
   scheduler.remove(req.params.id);
   return { ok: true };

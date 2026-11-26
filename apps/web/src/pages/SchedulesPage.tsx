@@ -2,7 +2,7 @@ import { useModal } from '../components/useOverlay'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil, Play, Plus, Power, Trash2, X } from 'lucide-react'
-import { availableProviders, getEffortOptions, modelOptions, permissionModeOptions, type PermissionMode, type ProviderId, type Schedule, type ScheduleConfig, type ScheduleKind } from '@mindeck/shared'
+import { describeSchedule, availableProviders, getEffortOptions, modelOptions, permissionModeOptions, type PermissionMode, type ProviderId, type Schedule, type ScheduleConfig, type ScheduleKind } from '@mindeck/shared'
 import { api } from '../api'
 import { formatModel, providerName } from '../format'
 import { navigate } from '../router'
@@ -20,10 +20,11 @@ const kindOptions: { value: ScheduleKind; label: string }[] = [
   { value: 'once', label: 'Once' },
   { value: 'daily', label: 'Every day' },
   { value: 'weekdays', label: 'Weekdays (Mon–Fri)' },
+  { value: 'interval_days', label: 'Every N days' },
+  { value: 'interval_hours', label: 'Every N hours' },
 ]
 
 const formatDateTime = (iso: string) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' })
-const describe = (s: Schedule) => s.kind === 'once' ? `Once · ${s.time.replace('T', ' ')}` : `${s.kind === 'daily' ? 'Every day' : 'Weekdays'} · ${s.time}`
 
 // Automations：定时任务（到点在指定项目新建会话并发出 prompt；错过 1 小时内的执行会在 Hub 启动后补跑一次，更早的只记错过）、各任务最近的运行记录、Agent 预约的唤醒
 export function SchedulesPage() {
@@ -98,7 +99,7 @@ export function SchedulesPage() {
                 <div className={own.meta}>
                   <span>{alias(s.workspaceId)}</span>
                   <code>{s.provider}{s.model ? ` · ${formatModel(s.provider, s.model)}` : ''}</code>
-                  <span>{describe(s)}</span>
+                  <span>{describeSchedule(s)}</span>
                   <span>{s.permissionMode}</span>
                   {s.allowChildSessions && <span>Child sessions auto-approved</span>}
                 </div>
@@ -151,14 +152,12 @@ export function SchedulesPage() {
   )
 }
 
-const config = ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, enabled }: Schedule): ScheduleConfig =>
-  ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, enabled })
+const config = ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, interval, anchorDate, enabled }: Schedule): ScheduleConfig =>
+  ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, interval, anchorDate, enabled })
 
-// 一次性默认明天 9 点，周期默认 09:00
-const tomorrowNine = () => {
-  const d = new Date()
-  d.setDate(d.getDate() + 1)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T09:00`
+function localMinute(d: Date) {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: () => void }) {
@@ -185,28 +184,53 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
   })
   const set = (patch: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...patch }))
 
+  const days = draft.kind === 'interval_days'
+  const hours = draft.kind === 'interval_hours'
+  const intervalMax = days ? 365 : 168
+  const validInterval = !(days || hours) || (Number.isInteger(draft.interval) && draft.interval! >= 1 && draft.interval! <= intervalMax && (!days || !!draft.anchorDate))
+  function changeKind(kind: ScheduleKind) {
+    if (kind === draft.kind) return
+    const now = new Date()
+    const today = localMinute(now)
+    now.setDate(now.getDate() + 1)
+    const clock = draft.time.length === 5 ? draft.time : '09:00'
+    set({
+      kind, time: kind === 'once' ? localMinute(now).slice(0, 10) + 'T09:00' : kind === 'interval_hours' ? today : clock,
+      interval: kind === 'interval_days' ? 2 : kind === 'interval_hours' ? 4 : undefined,
+      anchorDate: kind === 'interval_days' ? today.slice(0, 10) : undefined,
+    })
+  }
+
   return (
-    <dialog ref={el} className={modal.dialog} style={{ overflow: 'visible', width: 'min(calc(100vw - 32px), 520px)' }} onClick={(e) => e.target === el.current && onClose()}>
-      <div className={modal.box}>
+    <dialog ref={el} className={`${modal.dialog} ${own.dialog}`} onClick={(e) => e.target === el.current && onClose()}>
+      <div className={`${modal.box} ${own.dialogBox}`}>
         <div className={modal.head}>
           <div className={modal.title}>{schedule ? 'Edit scheduled task' : 'New scheduled task'}</div>
           <button type="button" className={modal.close} onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
         </div>
-        <div className={form.body}>
+        <div className={`${form.body} ${own.dialogBody}`}>
           <label className={form.field}>
             <span>Name</span>
             <input className={styles.input} value={draft.name} placeholder="Daily report" onChange={(e) => set({ name: e.target.value })} />
           </label>
-          <div className={form.pair}>
+          <div className={own.timing}>
             <div className={form.field}>
               <span>Repeat</span>
-              <Select ariaLabel="Repeat" value={draft.kind} options={kindOptions} onChange={(v) => set({ kind: v as ScheduleKind, time: v === 'once' ? tomorrowNine() : draft.kind === 'once' ? '09:00' : draft.time })} />
+              <Select ariaLabel="Repeat" value={draft.kind} options={kindOptions} onChange={(v) => changeKind(v as ScheduleKind)} />
             </div>
-            <label className={form.field}>
-              <span>{draft.kind === 'once' ? 'Date and time' : 'Time'}</span>
-              <input className={styles.input} type={draft.kind === 'once' ? 'datetime-local' : 'time'} value={draft.time} onChange={(e) => set({ time: e.target.value })} />
+            {(days || hours) && <label className={form.field}>
+              <span>{days ? 'Days between runs' : 'Hours between runs'}</span>
+              <input className={styles.input} type="number" min={1} max={intervalMax} step={1} value={draft.interval ?? ''} onChange={(e) => set({ interval: e.target.value === '' ? undefined : e.target.valueAsNumber })} />
+            </label>}
+            {days && <label className={form.field}>
+              <span>Start date</span>
+              <input className={styles.input} type="date" value={draft.anchorDate ?? ''} onChange={(e) => set({ anchorDate: e.target.value })} />
+            </label>}
+            <label className={`${form.field} ${hours ? own.fullRow : ''}`}>
+              <span>{hours ? 'Start date and time' : draft.kind === 'once' ? 'Date and time' : 'Time'}</span>
+              <input className={styles.input} type={draft.kind === 'once' || hours ? 'datetime-local' : 'time'} value={draft.time} onChange={(e) => set({ time: e.target.value })} />
             </label>
           </div>
           <div className={form.field}>
@@ -250,7 +274,7 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
           <button
             type="button"
             className={modal.primary}
-            disabled={!available.includes(draft.provider) || !workspaceId || !draft.name.trim() || !draft.prompt.trim() || !draft.time || save.isPending}
+            disabled={!available.includes(draft.provider) || !workspaceId || !draft.name.trim() || !draft.prompt.trim() || !draft.time || !validInterval || save.isPending}
             onClick={async () => {
               if (
                 draft.permissionMode === 'bypass' && schedule?.permissionMode !== 'bypass' &&

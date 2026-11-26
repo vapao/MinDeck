@@ -270,3 +270,32 @@ test('legacy memory migrates idempotently and retired settings and sessions stay
   assert.ok((await get('rooms/a/memories')).some((m: { text: string }) => m.text === 'Private'));
   assert.equal((await fetch(url + '/api/rooms/a/memories', json('POST', { text: 'Invalid', scope: 'other' }))).status, 400);
 });
+
+test('schedule POST and PATCH validate interval rules and persist only the active timing fields', async (t) => {
+  const { url, root, path, store } = await fixture(t);
+  store.createWorkspace({ id: 'w', path: root, alias: 'Project', createdAt: new Date().toISOString() });
+  const base = { name: 'Test', provider: 'codex', workspaceId: 'w', model: '', effort: '', permissionMode: 'approval', prompt: 'Report', enabled: false };
+  const create = (fields: object) => fetch(url + '/api/schedules', json('POST', { ...base, ...fields }));
+  const days = { kind: 'interval_days', time: '09:00', interval: 2 };
+  for (const fields of [
+    { ...days, interval: undefined }, { ...days, interval: true }, { ...days, interval: '2' }, { ...days, interval: 0 }, { ...days, interval: 1.5 }, { ...days, interval: 366 },
+    { ...days, anchorDate: '2025-02-29' }, { ...days, time: '24:00' }, { ...days, time: undefined },
+    { kind: 'interval_hours', interval: 169 }, { kind: 'interval_hours', interval: 4, time: '2026-02-31T09:00' },
+    { kind: 'daily' },
+  ]) assert.equal((await create(fields)).status, 400, JSON.stringify(fields));
+  const res = await create(days);
+  assert.equal(res.status, 201);
+  const task = await res.json();
+  assert.match(task.anchorDate, /^\d{4}-\d{2}-\d{2}$/);
+  const patch = (fields: object) => fetch(url + '/api/schedules/' + task.id, json('PATCH', { ...base, ...fields }));
+  assert.equal((await patch({ kind: 'interval_hours' })).status, 400);
+  assert.equal(store.getSchedule(task.id)?.kind, 'interval_days');
+  const hourly = await (await patch({ kind: 'interval_hours', interval: 168 })).json();
+  assert.match(hourly.time, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+  assert.equal((await patch({ ...days, kind: 'daily', anchorDate: task.anchorDate })).status, 200);
+  const db = new DatabaseSync(path);
+  try {
+    const row = db.prepare('SELECT config FROM schedules WHERE id = ?').get(task.id)!;
+    assert.deepEqual(JSON.parse(row.config as string), { ...base, kind: 'daily', time: '09:00', allowChildSessions: false });
+  } finally { db.close(); }
+});

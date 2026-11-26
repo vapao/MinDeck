@@ -24,8 +24,11 @@ function roomPreview(entry: RoomEntry): string | null {
   return markdownPreview(text.trimStart().slice(0, 2048)) || null;
 }
 
-export const scheduleConfig = ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, enabled, allowChildSessions = false }: ScheduleConfig) =>
-  ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, enabled, allowChildSessions });
+export const scheduleConfig = ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, interval, anchorDate, enabled, allowChildSessions = false }: ScheduleConfig) =>
+  ({ name, provider, workspaceId, model, effort, permissionMode, prompt, kind, time, enabled, allowChildSessions,
+    ...(kind === 'interval_days' || kind === 'interval_hours' ? { interval } : {}),
+    ...(kind === 'interval_days' ? { anchorDate } : {}),
+  });
 
 export function openStore(path: string) {
   const db = new DatabaseSync(path);
@@ -773,7 +776,7 @@ export function openStore(path: string) {
       return row && rowToSchedule(row);
     },
     updateSchedule(id: string, config: ScheduleConfig, nextRunAt: string | null): boolean {
-      return db.prepare(`UPDATE schedules SET config = ?, next_run_at = ? WHERE id = ?`).run(JSON.stringify(config), nextRunAt, id).changes === 1;
+      return db.prepare(`UPDATE schedules SET config = ?, next_run_at = ? WHERE id = ?`).run(JSON.stringify(scheduleConfig(config)), nextRunAt, id).changes === 1;
     },
     /** 只有 next_run_at 仍是 expected 时才推进：先认领再执行，同一次到期最多执行一次 */
     claimScheduleRun(id: string, expected: string, nextRunAt: string | null, enabled: boolean): boolean {

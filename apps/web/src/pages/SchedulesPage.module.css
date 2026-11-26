@@ -259,6 +259,28 @@
   }
 }
 /* 编辑弹窗 */
+.dialog {
+  width: min(calc(100vw - 32px), 520px);
+}
+.dialogBox {
+  max-height: calc(100dvh - 48px);
+}
+.dialogBody {
+  min-height: 0;
+  overflow-y: auto;
+}
+.timing {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.timing input {
+  min-width: 0;
+  width: 100%;
+}
+.fullRow {
+  grid-column: 1 / -1;
+}
 .childSessions {
   display: flex;
   align-items: center;
