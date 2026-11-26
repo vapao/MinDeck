@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import childProcess from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
+import os, { tmpdir } from 'node:os';
+import { createInterface } from 'node:readline';
+import { PassThrough } from 'node:stream';
 import { join } from 'node:path';
 import test from 'node:test';
-import { geminiRoomPermission, prepareGeminiProfile } from './gemini';
+import { geminiRoomPermission, prepareGeminiProfile, startGeminiSession } from './gemini';
 
 test('Gemini approval and bypass use separate policies and retain personal deny rules', () => {
   const root = mkdtempSync(join(tmpdir(), 'mindeck-agy-'));
@@ -48,3 +53,71 @@ test('Gemini Room profiles deny local mutations and only authorize role-specific
     assert.equal(geminiRoomPermission(kind, 'mcp_mindeck_search_room_history'), kind !== 'scout');
   }
 });
+
+for (const resume of [undefined, 'restored']) {
+  test(`Gemini matches manual skills with the catalog published ${resume ? 'after resume' : 'before the new session response'}`, { timeout: 8000 }, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'mindeck-agy-skills-'));
+    const disk = ['new-builtin', 'compact', 'disk-only', 'disabled'];
+    for (const name of disk) {
+      const dir = join(root, '.gemini/mindeck-approval/builtin/skills', name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Test\ndisable-slash-command: ${name === 'disabled'}\n---\n`);
+    }
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const child = Object.assign(new EventEmitter(), { stdin, stdout, kill: () => stdout.end() });
+    t.mock.method(childProcess, 'spawn', () => child);
+    t.mock.method(os, 'homedir', () => root);
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    const sessionId = resume ?? 'new';
+    const write = (message: object) => stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+    const publish = () => write({ method: 'session/update', params: { sessionId, update: {
+      sessionUpdate: 'available_commands_update',
+      availableCommands: ['new-builtin', 'compact', 'catalog-only', 'disabled'].map((name) => ({ name, description: name })),
+    } } });
+    const prompts: string[] = [];
+    const sessionMeta: unknown[] = [];
+    const config = new Map<string, string>();
+    createInterface({ input: stdin }).on('line', (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === 'session/new' || method === 'session/resume') sessionMeta.push(params._meta);
+      let result;
+      switch (method) {
+        case 'initialize': result = { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, _meta: { antigravity: { systemPrompt: { append: true } } } } }; break;
+        case 'session/new': publish(); result = { sessionId }; break;
+        case 'session/resume': assert.equal(params.sessionId, resume); result = {}; break;
+        case 'session/set_config_option':
+          config.set(params.configId, params.value);
+          result = { configOptions: [...config].map(([id, currentValue]) => ({ id, name: id, type: 'select', currentValue, options: [{ name: currentValue, value: currentValue }] })) };
+          break;
+        case 'session/prompt': prompts.push(params.prompt[0].text); result = { stopReason: 'end_turn' }; break;
+        default: throw new Error('Unexpected ACP request: ' + method);
+      }
+      write({ id, result });
+    });
+
+    const turns = new EventEmitter();
+    const done = once(turns, 'completed');
+    const session = startGeminiSession({
+      cwd: root, resume, sessionInstructions: 'Use project conventions.', permissionMode: 'approval', mindeckMcp: { url: 'http://localhost/mcp', headers: {}, timeoutSec: 1, autoApprove: [] },
+      onPending: async () => null, onExit: (error) => { if (error) turns.emit('error', error); },
+      onEvent: (event) => {
+        if (event.type === 'session.resumed') setImmediate(publish);
+        if (event.type === 'turn.completed') turns.emit('completed');
+        if (event.type === 'turn.failed') turns.emit('error', new Error(event.payload.message));
+      },
+    });
+    try {
+      for (const name of [...disk, 'catalog-only']) session.send({ text: '$' + name, images: [] });
+      await done;
+      assert.deepEqual(sessionMeta, [{ antigravity: { systemPrompt: { append: 'Use project conventions.' } } }]);
+      assert.deepEqual(prompts, ['/new-builtin', '$compact', '$disk-only', '$disabled', '$catalog-only']);
+    } finally { session.close(); }
+  });
+}

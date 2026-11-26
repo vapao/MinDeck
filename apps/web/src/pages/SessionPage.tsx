@@ -211,9 +211,9 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
   const running = status === 'running' || status === 'waiting_user'
   // snapshot 到达前先按 claude 渲染，随后被真实 provider 覆盖
   const provider = info?.provider ?? 'claude'
-  // 与输入框 $ 补全共用缓存；只有出现 $ 开头的消息才去拉列表（Claude 要起进程扫描）
+  // 与输入框 $ 补全共用缓存；只有出现 $ 开头的消息才去拉列表
   const hasSkillMessage = items.some((it) => it.kind === 'user' && skillToken(it.text) !== undefined)
-  const skills = useQuery({ queryKey: ['skills', sessionId, provider], queryFn: () => api.listSkills(sessionId), enabled: hasSkillMessage, staleTime: 60_000 })
+  const skills = useQuery({ queryKey: ['skills', 'managed'], queryFn: api.skills, enabled: hasSkillMessage, staleTime: 60_000 })
   const skillOf = (text: string) => {
     const token = skillToken(text)
     return token !== undefined && skills.data?.skills.some((s) => s.name === token) ? token : undefined
@@ -443,7 +443,6 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
                 placeholder={desktop ? `Message ${providerName[provider]} · # sessions · Enter to send · Shift+Enter for a new line` : `Message ${providerName[provider]}`}
                 upload={(file) => api.uploadAttachment(sessionId, file)}
                 search={(q, signal) => api.listEntries({ sessionId }, q, signal)}
-                listSkills={() => api.listSkills(sessionId)}
                 onSend={(text, attachmentIds, workflow) => {
                   // 发消息后总是回到底部看回复，哪怕之前翻上去了
                   follow.current = true

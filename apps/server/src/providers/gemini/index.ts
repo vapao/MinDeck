@@ -1,7 +1,7 @@
 import { roomMcpTools } from '../room-tools';
 import { acpDefaults, type AcpProvider, skillToken } from '@mindeck/shared';
 import { setTimeout as delay } from 'node:timers/promises';
-import { geminiCommands, listGeminiSkills, type NativeSkills } from './skills';
+import { hasGeminiSkill } from './skills';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -9,7 +9,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
-import { ClientApp, ndJsonStream, type ContentBlock, type McpServer, type NewSessionRequest, type NewSessionResponse, type SessionConfigOption } from '@agentclientprotocol/sdk';
+import { ClientApp, ndJsonStream, type AvailableCommand, type ContentBlock, type McpServer, type NewSessionRequest, type NewSessionResponse, type SessionConfigOption } from '@agentclientprotocol/sdk';
 import type { ProviderSession, StartOptions } from '../types';
 
 export function prepareGeminiProfile(geminiDir: string, permissionMode: StartOptions['permissionMode'], kind?: StartOptions['roomKind']) {
@@ -79,14 +79,13 @@ export function startGeminiSession({ cwd, roomKind, roomId, resume, sessionInstr
 
   let markCatalogReady!: () => void;
   const catalogReady = new Promise<void>((resolve) => { markCatalogReady = resolve; });
-  let commands: NativeSkills | undefined;
+  let commands: AvailableCommand[] | undefined;
   const app = new ClientApp();
-  app.onNotification('session/update', ({ params: { update, sessionId: nativeId } }) => {
+  app.onNotification('session/update', ({ params: { update } }) => {
     if (stopped) return;
     switch (update.sessionUpdate) {
       case 'available_commands_update':
         commands = update.availableCommands;
-        geminiCommands.set(nativeId, commands);
         markCatalogReady();
         break;
       case 'agent_message_chunk':
@@ -140,7 +139,6 @@ export function startGeminiSession({ cwd, roomKind, roomId, resume, sessionInstr
   function close(error?: unknown) {
     if (stopped) return;
     stopped = true;
-    if (sessionId) geminiCommands.delete(sessionId);
     markCatalogReady();
     turn.abort();
     finishMessage();
@@ -207,7 +205,7 @@ export function startGeminiSession({ cwd, roomKind, roomId, resume, sessionInstr
           if (!commands) await Promise.race([catalogReady, delay(5000, undefined, { ref: false })]);
           if (signal.aborted || stopped) return;
           if (!commands) throw new Error('Antigravity did not publish its skill catalog');
-          if (commands.some((c) => c.name === skill) && (await listGeminiSkills(cwd, permissionMode, sessionId)).some((s) => s.name === skill)) {
+          if (commands.some((c) => c.name === skill) && await hasGeminiSkill(cwd, permissionMode, skill)) {
             text = '/' + text.slice(1);
           }
         }

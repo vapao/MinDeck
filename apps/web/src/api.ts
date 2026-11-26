@@ -106,7 +106,6 @@ export const api = {
   deleteSkill: (name: string) => request('/api/skills/' + encodeURIComponent(name), { method: 'DELETE' }),
   localSkills: () => request<LocalSkillCandidate[]>('/api/skills/local-candidates'),
   importSkills: (sourcePaths: string[]) => request<SkillImportResult[]>('/api/skills/import', { method: 'POST', body: JSON.stringify({ sourcePaths }) }),
-  listSkills: (sessionId: string) => request<SkillsResponse>(`/api/sessions/${sessionId}/skills`),
   listProjectFiles: (target: FileTarget, path: string, q: string, hidden: boolean) => request<ProjectFilesResponse>(`${fileTargetUrl(target)}/files?${new URLSearchParams({ path, q, hidden: String(hidden) })}`),
   createProjectEntry: (target: FileTarget, body: CreateProjectEntryBody) => request<{ ok: true }>(`${fileTargetUrl(target)}/files`, { method: 'POST', body: JSON.stringify(body) }),
   deleteProjectEntry: (target: FileTarget, body: DeleteProjectEntryBody) => request<{ ok: true }>(`${fileTargetUrl(target)}/files`, { method: 'DELETE', body: JSON.stringify(body) }),

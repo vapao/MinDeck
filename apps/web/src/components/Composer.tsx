@@ -51,8 +51,6 @@ type Props = {
   upload: (file: File) => Promise<Attachment>
   /** @ 引用补全：q 是 @ 后面敲的内容 */
   search: (q: string, signal: AbortSignal) => Promise<EntriesResponse>
-  /** $ 补全：当前会话 Provider 可用的 skill */
-  listSkills: () => Promise<SkillsResponse>
   /** true 表示已收到发送成功回执，此时才清空草稿和附件 */
   onSend: (text: string, attachmentIds: string[], workflow?: InlineWorkflow) => Promise<boolean>
 }
@@ -72,7 +70,7 @@ function mentionAt(text: string, caret: number): Mention | null {
 // 选中即上传，发送时只引用服务端返回的 attachmentId（方案 §9.1）
 type Draft = { key: string; file: File; previewUrl?: string } & ({ status: 'uploading' } | { status: 'done'; id: string } | { status: 'error'; message: string })
 
-export function Composer({ draftKey, disabled, sending, running, interrupting, onInterrupt, onFresh, canCompact, workflowRef, workflowDisabledReason, emptyConversation = false, spawnGranted = false, onTerminal, onFinder, provider, uploadsAllowed = true, imagesAllowed = true, onSwitchProvider, switchingPending, modelSelect, meta, hint, hintError, placeholder, upload, search, listSkills, onSend }: Props) {
+export function Composer({ draftKey, disabled, sending, running, interrupting, onInterrupt, onFresh, canCompact, workflowRef, workflowDisabledReason, emptyConversation = false, spawnGranted = false, onTerminal, onFinder, provider, uploadsAllowed = true, imagesAllowed = true, onSwitchProvider, switchingPending, modelSelect, meta, hint, hintError, placeholder, upload, search, onSend }: Props) {
   const [text, setText] = useState(() => readDraft(draftKey))
   useEffect(() => {
     saveDraft(draftKey, text)
@@ -182,7 +180,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
     enabled: mention?.kind === '@',
   })
   const token = skillToken(text)
-  const skills = useQuery({ queryKey: ['skills', draftKey, provider], queryFn: listSkills, staleTime: 60_000 })
+  const skills = useQuery({ queryKey: ['skills', 'managed'], queryFn: api.skills, staleTime: 60_000 })
   const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.listSessions, enabled: mention?.kind === '#' })
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces, enabled: mention?.kind === '#' })
   const workspaceName = (cwd: string) => workspaces.data?.find((w) => w.path === cwd)?.alias ?? cwd.split('/').pop() ?? cwd
