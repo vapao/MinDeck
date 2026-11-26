@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { mkdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { defaultRoomReviewer, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomActivity, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type MemoryScope, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomDecision, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session, type Settings } from '@mindeck/shared';
+import { defaultRoomReviewer, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomActivity, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomDecision, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session, type Settings } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import type { Store } from './store/db';
 import { listChanges, listEntries, scoutChangesContext } from './changes';
@@ -77,8 +78,11 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
   };
   const broadcast = (msg: RoomServerMessage) => { for (const listener of listeners) listener(msg); };
   const publish = (entry: RoomEntry) => broadcast({ type: 'room.entry', entry });
-  const projectId = roomId === globalRoomId ? null : roomId;
-  const listMemories = () => store.listMemories(projectId);
+  function memoryProjectId() {
+    if (roomId === globalRoomId) throw new HubError(400, 'Memory is only available in project Rooms');
+    return roomId;
+  }
+  const listMemories = () => store.listMemories(memoryProjectId());
   function memoryText(text: string) {
     if (!text.trim()) throw new HubError(400, 'Memory text is required');
     return text.trim();
@@ -155,7 +159,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     if (through <= topicFloorSeq) return;
     const member = store.roomMembers(roomId).find((m) => m.provider === provider);
     let session = member && hub.getSession(member.sessionId);
-    const reason = getProviderUnavailableReason(hub.settings(), provider);
+    const settings = hub.settings();
+    const reason = getProviderUnavailableReason(settings, provider);
     if (reason) {
       if (session) errorEntry(session, reason);
       return;
@@ -165,7 +170,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const from = !user && previous >= through ? through - 1 : previous;
     const delta = context(store.roomContext(roomId, topicFloorSeq, from, cutoff), 30, session?.id);
     const overflow = delta.cursor !== undefined || (!!user && (delta.count >= 30 || delta.text.length + user.payload.text.length > 20_000));
-    const kind = config().lead === provider ? 'lead' : 'advisor';
+    const kind = config(settings).lead === provider ? 'lead' : 'advisor';
     const cold = !session || shouldRotate(session, overflow, kind, previous, topicFloorSeq);
     if (deferred.has(provider) || (session && cold && (busy(session) || hub.pendingRequests(session.id).length))) {
       const pending = deferred.get(provider) ?? [];
@@ -177,13 +182,16 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const target = session;
     const history = cold ? context(store.roomContext(roomId, topicFloorSeq, 0, cutoff), undefined, undefined, kind === 'lead').text : delta.text;
     const request = user ? `[用户 #${through}] ${user.payload.text}` : `请核对第 ${through} 条任务结果并向用户收尾。`;
-    const memories = listMemories();
-    const group = (scope: MemoryScope) => memories.filter((m) => m.scope === scope).map((m) => `- [${m.id}] ${m.text}`).join('\n') || '(empty)';
-    const memory = [projectId && `当前项目记忆\n${group('project')}`, `全局记忆\n${group('global')}`].filter(Boolean).join('\n\n');
+    const memory = roomId === globalRoomId ? '' : '当前项目记忆\n' + (listMemories().map((m) => `- [${m.id}] ${m.text}`).join('\n') || '(empty)');
+    const { roomInstructions } = settings;
+    const instructionsHash = roomInstructions ? createHash('sha256').update(roomInstructions).digest('hex') : null;
+    const previousHash = cold ? null : member?.instructionsHash ?? null;
+    const syncInstructions = previousHash !== instructionsHash;
     const project = cold && boundWorkspace();
     const prompt = [
       cold && role(provider, kind),
       project && `当前 Room 绑定项目 ${project.alias}，路径 ${project.path}。`,
+      syncInstructions && (roomInstructions ? `自定义 Room 指令（以本次内容为准）\n${roomInstructions}` : '自定义 Room 指令已清除，请停止沿用之前的自定义指令。'),
       (cold || deliveredMemory.get(provider) !== memory) && memory,
       noRepeat,
       '以下按序号区分用户发言、模型建议与后台任务结果。', history,
@@ -198,7 +206,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         user ? 'user' : 'agent', prompt, undefined, { attachmentOwner: 'room' });
       deliveredMemory.set(provider, memory);
       store.transaction(() => {
-        store.syncRoomMember(roomId, provider, target.id, cold ? through : Math.max(previous, through));
+        store.syncRoomMember(roomId, provider, target.id, cold ? through : Math.max(previous, through), instructionsHash);
         if (!user) store.setState(receiptKey, through);
       });
     } catch (error) {
@@ -369,14 +377,14 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       wakeLead(latestResult());
     },
     state, config, currentLead, listMemories,
-    remember(text: string, scope?: MemoryScope) {
-      return store.createMemory(scope === 'global' ? null : projectId, memoryText(text));
+    remember(text: string) {
+      return store.createMemory(memoryProjectId(), memoryText(text));
     },
     updateMemory(id: string, text: string) {
-      if (!store.updateMemory(projectId, id, memoryText(text))) throw new HubError(404, 'Memory not found');
+      if (!store.updateMemory(memoryProjectId(), id, memoryText(text))) throw new HubError(404, 'Memory not found');
     },
     forget(id: string) {
-      if (!store.deleteMemory(projectId, id)) throw new HubError(404, 'Memory not found');
+      if (!store.deleteMemory(memoryProjectId(), id)) throw new HubError(404, 'Memory not found');
     },
     activity: (settings: Settings) => roomActivity({ config: config(settings), ...participants() }),
     isQuiet() {

@@ -255,7 +255,9 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     'agy-claude': { ...acpDefaults['agy-claude'], permissionMode: 'approval' },
     gemini: { ...acpDefaults.gemini, permissionMode: 'approval' },
     claude: { model: '', effort: '', permissionMode: 'approval' },
-    codex: { model: '', effort: '', permissionMode: 'approval', customInstructions: '' },
+    codex: { model: '', effort: '', permissionMode: 'approval' },
+    sessionInstructions: '',
+    roomInstructions: '',
     deepseek: { model: 'deepseek-flash', effort: '', permissionMode: 'approval', baseUrl: 'https://api.deepseek.com/anthropic', apiKeyConfigured: false },
     reviewer: { provider: 'codex' },
     room: { defaultLead: 'codex' },
@@ -264,6 +266,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     const stored = store.getSettings();
     // 补 permissionMode 这种后加的字段：旧库存的 JSON 里没有，兜底成安全默认值，不然老装置升级后直接 undefined
     return {
+      sessionInstructions: stored?.sessionInstructions?.trim() ?? '',
+      roomInstructions: stored?.roomInstructions?.trim() ?? '',
       tts: { ...defaultTts, ...stored?.tts, apiKeyConfigured: !!store.getTtsKey() },
       reviewer: stored?.reviewer ?? emptyDefaults.reviewer,
       room: { ...emptyDefaults.room, ...stored?.room },
@@ -369,7 +373,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     const provider = startProviders[session.provider]({
       deepseek,
       roomKind: session.roomKind,
-      developerInstructions: session.provider === 'codex' ? store.getCodexInstructions(session.id) ?? undefined : undefined,
+      roomId: session.roomId,
+      sessionInstructions: store.getSessionInstructions(session.id) ?? undefined,
       cwd: session.cwd,
       resume: session.providerSessionId ?? undefined,
       model: session.model ?? undefined,
@@ -645,12 +650,12 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     createSession(provider: Session['provider'], cwd: string, override: { model?: string; effort?: string; permissionMode?: PermissionMode; parentId?: string; scheduleId?: string; roomKind?: Session['roomKind']; roomId?: string } = {}): Session {
       requireAvailable(provider);
       // cwd 只能是 UI 里添加过的工作区（方案 §11.3 allowlist）
-      if (override.roomKind !== 'lead' && override.roomKind !== 'advisor' && !store.getWorkspaceByPath(cwd)) throw new HubError(400, `cwd is not a registered workspace`);
+      const discussion = override.roomKind === 'lead' || override.roomKind === 'advisor';
+      if (!discussion && !store.getWorkspaceByPath(cwd)) throw new HubError(400, `cwd is not a registered workspace`);
       const { model, effort, permissionMode } = resolveSessionConfig(provider, override);
       const now = new Date().toISOString();
       const session: Session = { id: randomUUID(), provider, cwd, providerSessionId: null, status: 'idle', title: null, model, effort, permissionMode, archivedAt: null, parentId: override.parentId ?? null, scheduleId: override.scheduleId ?? null, roomKind: override.roomKind ?? null, roomId: override.roomKind ? override.roomId ?? globalRoomId : null, spawnGranted: override.roomKind === 'lead', createdAt: now, updatedAt: now };
-      const manualCodex = provider === 'codex' && !override.parentId && !override.scheduleId && !override.roomKind;
-      store.createSession(session, manualCodex ? settings().codex.customInstructions || null : null);
+      store.createSession(session, discussion ? null : settings().sessionInstructions || null);
       return session;
     },
 
@@ -680,12 +685,20 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       const { provider, region, model, voiceId } = next.tts ?? previous.tts;
       if (!voiceId.trim()) throw new HubError(400, 'Enter a voice ID');
       const { apiKey, ...deepseek } = withEnabled('deepseek');
-      const codex = { ...withEnabled('codex'), customInstructions: next.codex.customInstructions?.trim() ?? previous.codex.customInstructions };
+      // 在原始 JSON 值上校验，避免 HTTP schema 把 null 或数字自动转成指令。
+      function instructions(key: 'sessionInstructions' | 'roomInstructions') {
+        const value = next[key];
+        if (value === undefined) return previous[key];
+        if (typeof value !== 'string') throw new HubError(400, `${key} must be a string`);
+        return value.trim();
+      }
+      const sessionInstructions = instructions('sessionInstructions');
+      const roomInstructions = instructions('roomInstructions');
       store.transaction(() => {
         if (next.tts?.apiKey !== undefined) store.setTtsKey(next.tts.apiKey.trim());
         if (apiKey !== undefined) store.setDeepseekApiKey(apiKey.trim());
         store.setSettings({
-          reviewer, room, codex, tts: { provider, region, model, voiceId: voiceId.trim(), mode: next.tts?.mode ?? previous.tts.mode },
+          reviewer, room, sessionInstructions, roomInstructions, codex: withEnabled('codex'), tts: { provider, region, model, voiceId: voiceId.trim(), mode: next.tts?.mode ?? previous.tts.mode },
           claude: withEnabled('claude'), gemini: withEnabled('gemini'), 'agy-claude': withEnabled('agy-claude'),
           deepseek: { ...deepseek, baseUrl, model: deepseek.model.trim() || 'deepseek-flash', apiKeyConfigured: !!store.getDeepseekApiKey() },
         });
@@ -811,7 +824,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       for (const e of kept) {
         if ((e.type === 'approval.requested' || e.type === 'user_input.requested') && !resolved.has(e.payload.request.id)) copied.push({ ...resolvedEvent(e.payload.request, null), createdAt: now });
       }
-      store.copySession(session, copied, copiedFiles, store.getCodexInstructions(source.id));
+      store.copySession(session, copied, copiedFiles, store.getSessionInstructions(source.id));
       return getSession(session.id);
     },
 

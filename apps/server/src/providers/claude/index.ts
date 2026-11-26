@@ -14,13 +14,18 @@ export function claudeToolOptions(kind: StartOptions['roomKind'], mcp: MindeckMc
   return { settingSources: ['user', 'project'], mcpServers: { mindeck } };
 }
 
-export function claudeRoomPermission(kind: StartOptions['roomKind'], name: string) {
+export function claudeRoomPermission(kind: StartOptions['roomKind'], name: string, roomId?: string | null) {
   if (kind === 'scout' && scoutTools.includes(name)) return true;
-  return roomMcpTools(kind)?.some((t) => name === `mcp__mindeck__${t}`);
+  return roomMcpTools(kind, roomId)?.some((t) => name === `mcp__mindeck__${t}`);
+}
+
+export function claudeSystemPrompt(sessionInstructions?: string) {
+  const fileRules = 'Your replies are rendered as Markdown in a web UI that can display local files. When you mention a local image you produced or want the user to look at (screenshots, charts), embed it with `![name](/absolute/path.png)`; link other output files as `[name](/absolute/path)`. Do not put these file paths in backticks.';
+  return { type: 'preset', preset: 'claude_code', append: sessionInstructions ? fileRules + '\n\n' + sessionInstructions : fileRules } as const;
 }
 
 // 一个 Streaming Input 长驻 session（方案 §6.1）。消息通过 inbox 推入，SDK 消息经 normalizer 转成统一事件回调出去。
-export function startClaudeSession({ cwd, roomKind, resume, model, effort, permissionMode, deepseek, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
+export function startClaudeSession({ cwd, roomKind, roomId, resume, sessionInstructions, model, effort, permissionMode, deepseek, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
   // bypass：会话级选了"完全跳过审批"（MinDeck 设置里配的，不是本机 ~/.claude/settings.json 那份）
   const sdkPermissionMode = permissionMode === 'bypass' ? 'bypassPermissions' : 'default';
   const connectionEnv = deepseek ? deepseekEnv(deepseek, model ?? 'deepseek-flash') : undefined;
@@ -29,7 +34,7 @@ export function startClaudeSession({ cwd, roomKind, resume, model, effort, permi
 
   // 审批与 AskUserQuestion 都从这里进来（方案 §6.4）；AskUserQuestion 的回答通过 updatedInput.answers 交还
   const canUseTool: CanUseTool = async (toolName, input, { signal, suggestions = [], toolUseID, title, description, decisionReason }) => {
-    const allowed = claudeRoomPermission(roomKind, toolName);
+    const allowed = claudeRoomPermission(roomKind, toolName, roomId);
     if (allowed === false) return deny();
     if (roomKind === 'scout' && allowed) return { behavior: 'allow', updatedInput: input };
     // 放在这里而不是 allowedTools：后者会让 SDK 对每个会话打一条 canUseTool 被遮蔽的警告
@@ -67,11 +72,7 @@ export function startClaudeSession({ cwd, roomKind, resume, model, effort, permi
       permissionMode: sdkPermissionMode,
       // 不设 systemPrompt 时 SDK 只给"最小提示词"，跟 CLI 不一样；用 preset 对齐。
       // append：Claude 习惯把截图等输出文件写成行内代码路径，前端只把 Markdown 图片 / 链接渲染成可预览的文件
-      systemPrompt: {
-        type: 'preset',
-        preset: 'claude_code',
-        append: 'Your replies are rendered as Markdown in a web UI that can display local files. When you mention a local image you produced or want the user to look at (screenshots, charts), embed it with `![name](/absolute/path.png)`; link other output files as `[name](/absolute/path)`. Do not put these file paths in backticks.',
-      },
+      systemPrompt: claudeSystemPrompt(sessionInstructions),
       includePartialMessages: true,
       // 加载 user 是为了拿 ~/.claude/CLAUDE.md、个人 skill 和插件；但本机 settings.json 的 defaultMode 是 bypassPermissions，
       // 会压过 permissionMode 选项，所以用 flag 层（最高优先级）把它按会话强制回来，并在 init 回包里复核（AGENTS.md 规则 2）

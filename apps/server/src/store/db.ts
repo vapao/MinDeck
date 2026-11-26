@@ -143,19 +143,11 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       updated_at   TEXT NOT NULL,
       UNIQUE (workspace_id, name)
     );
-    CREATE TABLE IF NOT EXISTS steward_memories (
-      id         TEXT PRIMARY KEY,
-      text       TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
   `);
-  // 老记忆没有项目归属，新增的 NULL 列将它们保留为全局记忆。
-  if (!db.prepare('PRAGMA table_info(steward_memories)').all().some((column) => column.name === 'room_id')) {
-    db.exec('ALTER TABLE steward_memories ADD COLUMN room_id TEXT');
-  }
   const sessionCols = new Set((db.prepare(`PRAGMA table_info(sessions)`).all() as { name: string }[]).map((c) => c.name));
-  for (const col of ['model', 'effort', 'permission_mode', 'archived_at', 'title', 'parent_id', 'spawn_granted_at', 'schedule_id', 'forked_from_id', 'codex_instructions']) if (!sessionCols.has(col)) db.exec(`ALTER TABLE sessions ADD COLUMN ${col} TEXT`);
+  for (const col of ['model', 'effort', 'permission_mode', 'archived_at', 'title', 'parent_id', 'spawn_granted_at', 'schedule_id', 'forked_from_id']) if (!sessionCols.has(col)) db.exec(`ALTER TABLE sessions ADD COLUMN ${col} TEXT`);
+  if (sessionCols.has('codex_instructions')) db.exec('ALTER TABLE sessions RENAME COLUMN codex_instructions TO global_instructions');
+  else if (!sessionCols.has('global_instructions')) db.exec('ALTER TABLE sessions ADD COLUMN global_instructions TEXT');
   if (!sessionCols.has('forked_at_seq')) db.exec('ALTER TABLE sessions ADD COLUMN forked_at_seq INTEGER');
   if (!sessionCols.has('room_kind')) db.exec("ALTER TABLE sessions ADD COLUMN room_kind TEXT CHECK (room_kind IN ('lead','advisor','scout','execute'))");
   if (!sessionCols.has('room_started_seq')) db.exec('ALTER TABLE sessions ADD COLUMN room_started_seq INTEGER');
@@ -181,6 +173,26 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       const columns = db.prepare(`PRAGMA table_info(${table})`).all();
       return columns.length > 0 && !columns.some((c) => c.name === 'room_id');
     };
+    if (db.prepare('PRAGMA table_info(steward_memories)').all().length) {
+      db.exec('ALTER TABLE steward_memories RENAME TO room_memories');
+      if (legacy('room_memories')) db.exec('ALTER TABLE room_memories ADD COLUMN room_id TEXT');
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS room_memories (
+        id TEXT PRIMARY KEY, text TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, room_id TEXT
+      );
+    `);
+    // 早期共享记忆没有 room_id。只更新 defaults 的目标字段，与清理旧行一起提交。
+    const shared = db.prepare('SELECT text FROM room_memories WHERE room_id IS NULL ORDER BY created_at, id').all();
+    if (shared.length) {
+      const current = db.prepare("SELECT json_extract(value, '$.roomInstructions') AS instructions FROM settings WHERE key='defaults'").get();
+      if (!(current?.instructions as string | null | undefined)?.trim()) {
+        db.prepare(`INSERT INTO settings(key,value) VALUES ('defaults',json_object('roomInstructions',?))
+          ON CONFLICT(key) DO UPDATE SET value=json_set(settings.value,'$.roomInstructions',excluded.value->>'$.roomInstructions')`)
+          .run(shared.map((row) => row.text).join('\n\n'));
+      }
+      db.exec('DELETE FROM room_memories WHERE room_id IS NULL');
+    }
     const oldEntries = legacy('room_entries');
     const oldMembers = legacy('room_members');
     if (oldEntries) db.exec(`
@@ -202,6 +214,9 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
         last_synced_seq INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY(room_id,provider)
       );
     `);
+    if (!db.prepare('PRAGMA table_info(room_members)').all().some((c) => c.name === 'instructions_hash')) {
+      db.exec('ALTER TABLE room_members ADD COLUMN instructions_hash TEXT');
+    }
     if (oldEntries) db.exec(`
       INSERT INTO room_entries(seq,kind,provider,model,session_id,payload,created_at)
         SELECT seq,kind,provider,model,session_id,payload,created_at FROM old_room_entries;
@@ -267,7 +282,7 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
   }
 
   const insertSession = db.prepare(
-    `INSERT INTO sessions (id, provider, cwd, provider_session_id, status, model, effort, permission_mode, parent_id, schedule_id, codex_instructions, room_kind, room_id, room_started_seq, spawn_granted_at, created_at, updated_at)
+    `INSERT INTO sessions (id, provider, cwd, provider_session_id, status, model, effort, permission_mode, parent_id, schedule_id, global_instructions, room_kind, room_id, room_started_seq, spawn_granted_at, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   // 已保存的标题优先，缺省时在读取时取首条用户消息。
@@ -361,6 +376,7 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
   const deleteService = db.prepare(`DELETE FROM workspace_services WHERE id = ?`);
   const deleteWorkspaceServices = db.prepare(`DELETE FROM workspace_services WHERE workspace_id = ?`);
   const deleteWorkspaceSecrets = db.prepare(`DELETE FROM secrets WHERE workspace_id = ?`);
+  const selectDefaults = db.prepare("SELECT json_remove(value, '$.codex.customInstructions') AS value FROM settings WHERE key = 'defaults'");
   const selectSetting = db.prepare(`SELECT value FROM settings WHERE key = ?`);
   const upsertSetting = db.prepare(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
 
@@ -451,11 +467,11 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       createdAt: r.created_at,
     }) as AgentEvent;
 
-  function createSession(session: Session, codexInstructions: string | null = null) {
+  function createSession(session: Session, sessionInstructions: string | null = null) {
     insertSession.run(
       session.id, session.provider, session.cwd, session.providerSessionId,
       session.status, session.model, session.effort, session.permissionMode,
-      session.parentId, session.scheduleId ?? null, codexInstructions,
+      session.parentId, session.scheduleId ?? null, sessionInstructions,
       session.roomKind ?? null, session.roomId ?? (session.roomKind ? globalRoomId : null), session.roomStartedSeq ?? null, session.roomKind === 'lead' ? session.createdAt : null, session.createdAt, session.updatedAt,
     );
   }
@@ -541,14 +557,14 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       for (const row of rows.iterate(roomId, Math.max(after, topicFloorSeq), through, topicFloorSeq)) yield roomEntry(row);
     },
     roomMembers(roomId?: string) {
-      const sql = 'SELECT room_id AS roomId,provider,session_id AS sessionId,last_synced_seq AS lastSyncedSeq FROM room_members WHERE session_id IS NOT NULL';
+      const sql = 'SELECT room_id AS roomId,provider,session_id AS sessionId,last_synced_seq AS lastSyncedSeq,instructions_hash AS instructionsHash FROM room_members WHERE session_id IS NOT NULL';
       return (roomId === undefined ? db.prepare(sql).all() : db.prepare(sql + ' AND room_id=?').all(roomId)) as
-        { roomId: string; provider: RoomProvider; sessionId: string; lastSyncedSeq: number }[];
+        { roomId: string; provider: RoomProvider; sessionId: string; lastSyncedSeq: number; instructionsHash: string | null }[];
     },
-    syncRoomMember(roomId: string, provider: RoomProvider, id: string, seq: number) {
-      db.prepare(`INSERT INTO room_members (room_id,provider,session_id,last_synced_seq,updated_at) VALUES (?,?,?,?,?)
-        ON CONFLICT(room_id,provider) DO UPDATE SET session_id=excluded.session_id,last_synced_seq=excluded.last_synced_seq,updated_at=excluded.updated_at`)
-        .run(roomId, provider, id, seq, new Date().toISOString());
+    syncRoomMember(roomId: string, provider: RoomProvider, id: string, seq: number, instructionsHash: string | null = null) {
+      db.prepare(`INSERT INTO room_members (room_id,provider,session_id,last_synced_seq,updated_at,instructions_hash) VALUES (?,?,?,?,?,?)
+        ON CONFLICT(room_id,provider) DO UPDATE SET session_id=excluded.session_id,last_synced_seq=excluded.last_synced_seq,updated_at=excluded.updated_at,instructions_hash=excluded.instructions_hash`)
+        .run(roomId, provider, id, seq, new Date().toISOString(), instructionsHash);
     },
     openRoomTasks(roomId: string) {
       // startedSeq 写入 JSON 时是整数。+ 保留 seq 的整数值，去掉列亲和性，让 SQLite 能按 room_task_end 点查。
@@ -573,8 +589,8 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       return row ? rowToEvent(row) as AgentEvent<T> : undefined;
     },
     createSession,
-    getCodexInstructions(id: string): string | null {
-      return db.prepare('SELECT codex_instructions FROM sessions WHERE id = ?').get(id)!.codex_instructions as string | null;
+    getSessionInstructions(id: string): string | null {
+      return db.prepare('SELECT global_instructions FROM sessions WHERE id = ?').get(id)!.global_instructions as string | null;
     },
     getSession(id: string): Session | undefined {
       const row = selectSession.get(id);
@@ -594,10 +610,10 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       }
     },
     /** 分叉：新会话、复制过来的事件（seq 从 1 重排，保留原时间）和附件行在一个事务里写入 */
-    copySession(session: Session, events: (ProviderEvent & { createdAt: string })[], attachments: { attachment: Attachment; ext: string }[], codexInstructions: string | null = null) {
+    copySession(session: Session, events: (ProviderEvent & { createdAt: string })[], attachments: { attachment: Attachment; ext: string }[], sessionInstructions: string | null = null) {
       db.exec('BEGIN');
       try {
-        createSession(session, codexInstructions);
+        createSession(session, sessionInstructions);
         if (session.title) db.prepare('UPDATE sessions SET title = ? WHERE id = ?').run(session.title, session.id);
         if (session.forkedFrom) db.prepare('UPDATE sessions SET forked_from_id = ?, forked_at_seq = ? WHERE id = ?').run(session.forkedFrom.id, session.forkedFrom.seq, session.id);
         for (const { attachment: a, ext } of attachments) insertAttachment.run(a.id, a.sessionId, a.name, a.mimeType, a.size, a.createdAt, ext);
@@ -815,21 +831,21 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
     deleteSchedule(id: string): boolean {
       return db.prepare(`DELETE FROM schedules WHERE id = ?`).run(id).changes === 1;
     },
-    listMemories(projectId: string | null): RoomMemory[] {
-      return db.prepare('SELECT * FROM steward_memories WHERE room_id IS NULL OR room_id = ? ORDER BY created_at, id').all(projectId)
-        .map((r) => ({ id: r.id as string, scope: r.room_id === null ? 'global' : 'project', text: r.text as string, createdAt: r.created_at as string, updatedAt: r.updated_at as string }));
+    listMemories(projectId: string): RoomMemory[] {
+      return db.prepare('SELECT * FROM room_memories WHERE room_id = ? ORDER BY created_at, id').all(projectId)
+        .map((r) => ({ id: r.id as string, text: r.text as string, createdAt: r.created_at as string, updatedAt: r.updated_at as string }));
     },
-    createMemory(projectId: string | null, text: string): RoomMemory {
+    createMemory(projectId: string, text: string): RoomMemory {
       const now = new Date().toISOString();
       const id = randomUUID();
-      db.prepare('INSERT INTO steward_memories (id, room_id, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(id, projectId, text, now, now);
-      return { id, scope: projectId === null ? 'global' : 'project', text, createdAt: now, updatedAt: now };
+      db.prepare('INSERT INTO room_memories (id, room_id, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(id, projectId, text, now, now);
+      return { id, text, createdAt: now, updatedAt: now };
     },
-    updateMemory(projectId: string | null, id: string, text: string) {
-      return db.prepare('UPDATE steward_memories SET text = ?, updated_at = ? WHERE id = ? AND (room_id IS NULL OR room_id = ?)').run(text, new Date().toISOString(), id, projectId).changes === 1;
+    updateMemory(projectId: string, id: string, text: string) {
+      return db.prepare('UPDATE room_memories SET text = ?, updated_at = ? WHERE id = ? AND room_id = ?').run(text, new Date().toISOString(), id, projectId).changes === 1;
     },
-    deleteMemory(projectId: string | null, id: string) {
-      return db.prepare('DELETE FROM steward_memories WHERE id = ? AND (room_id IS NULL OR room_id = ?)').run(id, projectId).changes === 1;
+    deleteMemory(projectId: string, id: string) {
+      return db.prepare('DELETE FROM room_memories WHERE id = ? AND room_id = ?').run(id, projectId).changes === 1;
     },
     getState<T>(key: string): T | null {
       const row = selectSetting.get(key);
@@ -843,8 +859,11 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
     },
     /** 应用级默认值整份存一行 JSON；没存过时返回 null */
     getSettings(): StoredSettings | null {
-      const row = selectSetting.get('defaults');
-      return row ? (JSON.parse(row.value as string) as StoredSettings) : null;
+      const row = selectDefaults.get();
+      if (!row) return null;
+      const { globalInstructions, ...stored } = JSON.parse(row.value as string) as StoredSettings & { globalInstructions?: string };
+      if (!stored.sessionInstructions?.trim() && globalInstructions) stored.sessionInstructions = globalInstructions;
+      return stored;
     },
     getTtsKey(): string {
       return (selectSetting.get('tts_minimax_api_key')?.value as string | undefined) ?? '';

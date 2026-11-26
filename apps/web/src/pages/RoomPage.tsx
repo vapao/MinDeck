@@ -175,11 +175,11 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
             disabled={!available.length || !connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
         </div>}
         <AutoReadAloudButton />
-        {room && <button type="button" className={icons.button} aria-label="Room memory" title="Room memory" onClick={() => setMemoryOpen(true)}><BookOpen size={16} /></button>}
+        {room?.workspace && <button type="button" className={icons.button} aria-label="Project memory" title="Project memory" onClick={() => setMemoryOpen(true)}><BookOpen size={16} /></button>}
         {desktop && room?.workspace && <button type="button" className={icons.button} data-active={showPanel || undefined} aria-label="Room panel" aria-expanded={showPanel} onClick={togglePanel} title="Show / hide Room panel"><PanelRight size={16} /></button>}
       </div>
     </header>
-    {memoryOpen && <RoomMemoryDialog roomId={roomId} onClose={() => setMemoryOpen(false)} />}
+    {room?.workspace && memoryOpen && <RoomMemoryDialog roomId={roomId} onClose={() => setMemoryOpen(false)} />}
     <div className={styles.body}><div className={styles.chat}>
     <ConnectionBanner connection={state.connection} replay={state.replay} />
     <div className={styles.viewport} ref={viewport} onScroll={(e) => {

@@ -86,9 +86,9 @@ function noLocalTools(servers: string[]) {
   return overrides;
 }
 
-export function codexToolConfig(kind: StartOptions['roomKind'], mcp: StartOptions['mindeckMcp'], servers: string[]) {
+export function codexToolConfig(kind: StartOptions['roomKind'], mcp: StartOptions['mindeckMcp'], servers: string[], roomId?: string | null) {
   const config: NonNullable<ThreadStartParams['config']> = {};
-  const tools = roomMcpTools(kind);
+  const tools = roomMcpTools(kind, roomId);
   if (tools) {
     if (kind === 'scout') {
       for (const name of servers) config[`mcp_servers.${name}.enabled`] = false;
@@ -109,7 +109,7 @@ export function restrictedCodexRequest(method: ServerRequest['method']) {
   throw new RpcError(-32601, `Restricted Room session does not support ${method}`);
 }
 
-export function startCodexSession({ cwd, roomKind, resume, developerInstructions, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
+export function startCodexSession({ cwd, roomKind, roomId, resume, sessionInstructions, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions): ProviderSession {
   const { rpc, ready, threads } = appServer();
   const { normalize } = createNormalizer();
   const restricted = !!roomMcpTools(roomKind);
@@ -214,8 +214,8 @@ export function startCodexSession({ cwd, roomKind, resume, developerInstructions
   const policy = codexPolicy(permissionMode, roomKind === 'scout');
   const opened = ready.then(async () => {
     const host = restricted ? await rpc.request('config/read', { cwd }) as ConfigReadResponse : undefined;
-    const config = codexToolConfig(roomKind, mindeckMcp, Object.keys(host?.config.mcp_servers ?? {}));
-    const params = { cwd, model, developerInstructions, ...policy, config };
+    const config = codexToolConfig(roomKind, mindeckMcp, Object.keys(host?.config.mcp_servers ?? {}), roomId);
+    const params = { cwd, model, developerInstructions: sessionInstructions, ...policy, config };
     const res = (resume ? await rpc.request('thread/resume', { threadId: resume, ...params }) : await rpc.request('thread/start', params)) as ThreadStartResponse;
     verifyCodexPolicy(policy, res);
     if (model !== undefined && res.model !== model) {

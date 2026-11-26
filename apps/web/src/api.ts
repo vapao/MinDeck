@@ -2,7 +2,7 @@ import type { TtsRequest, TtsResponse, LocalSkillCandidate, SkillDetail, SkillIm
 import type { ProjectFilesResponse, CreateServiceBody, ListServicesResponse, Service, ServiceLogResponse, UpdateServiceBody, CreateSessionBody, CreateSessionResponse, CreateWorkspaceBody, DeleteSessionResponse, DiffResponse, EntriesResponse, ForkSessionBody, ForkSessionResponse, InterruptResponse, ListChangesResponse, ListDirsResponse, ListSessionsResponse, ListWorkspacesResponse, ResolvePendingBody, ResolvePendingResponse, SendMessageBody, SendMessageResponse, SettingsResponse, SkillsResponse, UpdateSessionBody, UpdateSessionResponse, UpdateSettingsBody, UpdateWorkspaceBody, UploadAttachmentResponse, UsageResponse, Workspace } from '@mindeck/shared'
 import type { CreateTodoBody, InboxResponse, ListTodosResponse, Todo, UpdateTodoBody, ListSchedulesResponse, ListWakeupsResponse, RunScheduleResponse, Schedule, ScheduleConfig, UpdateStatusResponse } from '@mindeck/shared'
 import type { RoomReviewBody, RoomReviewStatus, RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomSummary } from '@mindeck/shared'
-import type { RoomMemory, MemoryScope } from '@mindeck/shared'
+import type { RoomMemory } from '@mindeck/shared'
 import type { StartReviewBody, StartReviewResponse } from '@mindeck/shared'
 import type { SaveSecretBody, Secret, SecretValueResponse, UpdateSecretBody } from '@mindeck/shared'
 import type { CreateProjectEntryBody, DeleteProjectEntryBody, DiscardChangeBody, SaveProjectFileBody } from '@mindeck/shared'
@@ -49,7 +49,7 @@ export const api = {
   resetRoom: (roomId: string) => request<{ seq: number }>(roomUrl(roomId) + '/reset', { method: 'POST' }),
   room: (roomId: string, options?: ReadOptions) => request<RoomResponse>(roomUrl(roomId), options),
   roomMemories: (roomId: string) => request<RoomMemory[]>(roomUrl(roomId) + '/memories'),
-  createMemory: (roomId: string, text: string, scope: MemoryScope) => request<RoomMemory>(roomUrl(roomId) + '/memories', { method: 'POST', body: JSON.stringify({ text, scope }) }),
+  createMemory: (roomId: string, text: string) => request<RoomMemory>(roomUrl(roomId) + '/memories', { method: 'POST', body: JSON.stringify({ text }) }),
   updateMemory: (roomId: string, id: string, text: string) => request<{ ok: true }>(roomUrl(roomId) + '/memories/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify({ text }) }),
   deleteMemory: (roomId: string, id: string) => request<{ ok: true }>(roomUrl(roomId) + '/memories/' + encodeURIComponent(id), { method: 'DELETE' }),
   roomEntries: (roomId: string, before: number) => request<RoomPage>(`${roomUrl(roomId)}/entries?beforeSeq=${before}`),

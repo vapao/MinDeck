@@ -367,7 +367,7 @@ test('Room sessions are hidden from ordinary MCP but retained for idle updates a
   assert.ok(autoApprove.includes('send_message'));
   assert.ok(autoApprove.includes('interrupt'));
   assert.deepEqual((await leadClient.listTools()).tools.map((t) => t.name).sort(),
-    ['add_todo', 'create_schedule', 'delete_schedule', 'forget', 'get_service_log', 'get_session', 'get_skill', 'interrupt', 'list_schedules', 'list_services', 'list_workspaces', 'remember', 'room_dispatch', 'search_room_history', 'send_message', 'update_schedule']);
+    ['add_todo', 'create_schedule', 'delete_schedule', 'get_service_log', 'get_session', 'get_skill', 'interrupt', 'list_schedules', 'list_services', 'list_workspaces', 'room_dispatch', 'search_room_history', 'send_message', 'update_schedule']);
   reply(worker.sessionId, 'done');
   reply(lead.id, 'verified');
 });
@@ -787,8 +787,9 @@ test('DeepSeek availability and image constraints are enforced before appending 
   assert.deepEqual(room.state().config, { lead: 'codex', enabled: ['claude'] });
 });
 
-test('Global Room shares remembered facts, edits and deletions with cold and hot members', async (t) => {
-  const { room, live, connect } = fixture(t);
+test('Project Room shares remembered facts, edits and deletions with cold and hot members', async (t) => {
+  const { rooms, live, connect } = fixture(t);
+  const room = rooms.get('w');
   const first = room.remember('use metric units');
   room.configure({ enabled: ['codex', 'claude'] });
   await room.send({ text: 'hello' });
@@ -968,7 +969,7 @@ test('multi-Room migration preserves exact timeline seqs, native sessions, curso
   assert.equal(store.getSession('lead')?.providerSessionId, 'native');
   assert.equal(store.getSession('lead')?.roomId, 'global');
   assert.equal(store.getSession('ordinary')?.roomId, null);
-  assert.deepEqual(store.roomMembers().map((m) => ({ ...m })), [{ roomId: 'global', provider: 'codex', sessionId: 'lead', lastSyncedSeq: 42 }]);
+  assert.deepEqual(store.roomMembers().map((m) => ({ ...m })), [{ roomId: 'global', provider: 'codex', sessionId: 'lead', lastSyncedSeq: 42, instructionsHash: null }]);
   assert.deepEqual(store.roomPage('global', 100, 10).entries.map((e) => [e.seq, e.roomId, e.createdAt, e.payload]),
     [[7, 'global', 'first', { text: 'legacy needle', attachments: [] }], [42, 'global', 'last', { text: 'legacy reply', messageId: 'm', durationMs: 1, costUsd: null }]]);
   const reset = store.appendRoomEntry('global', 'topic.reset', {});
@@ -1344,9 +1345,68 @@ test('Room skill bodies, auto discovery and dispatch honor role and history boun
   assert.equal(config['mcp_servers.external.enabled'], false);
 });
 
+for (const initial of ['', 'Old discussion style']) {
+  test(`restored hot Room member with ${initial ? 'previous' : 'empty'} instructions handles an empty setting`, async (t) => {
+    const { room, store, hub, attachments, root, reply, live } = fixture(t);
+    hub.updateSettings({ ...hub.settings(), roomInstructions: initial });
+    await room.send({ text: 'Start' });
+    const id = room.state().members.codex!.id;
+    reply(id, 'OK');
+    room.close();
+    hub.updateSettings({ ...hub.settings(), roomInstructions: '' });
+    const restored = createRoom(store, hub, attachments, join(root, 'room'));
+    t.after(() => restored.close());
+    restored.recover();
+    await restored.send({ text: 'Continue' });
+    assert.equal(restored.state().members.codex!.id, id);
+    assert.equal(live.get(id)!.sent.at(-1)!.text.includes('自定义 Room 指令已清除'), !!initial);
+    reply(id, 'OK');
+    await restored.send({ text: 'Continue again' });
+    assert.doesNotMatch(live.get(id)!.sent.at(-1)!.text, /自定义 Room 指令/);
+  });
+}
+
+test('Room leads and advisors receive current instructions independently of memory on their next turn', async (t) => {
+  const { rooms, hub, live, reply } = fixture(t);
+  const room = rooms.get('w');
+  const configure = (roomInstructions: string) => hub.updateSettings({ ...hub.settings(), sessionInstructions: 'Work sessions only', roomInstructions });
+  const speak = async (provider: 'codex' | 'claude') => {
+    await room.send({ text: `@${provider} Continue` });
+    const { id } = room.state().members[provider]!;
+    const prompt = live.get(id)!.sent.at(-1)!.text;
+    assert.doesNotMatch(prompt, /Work sessions only/);
+    reply(id, 'OK');
+    return prompt;
+  };
+  // Lead 先在空设置下冷启动，参谋稍后在有指令时首次加入。
+  assert.doesNotMatch(await speak('codex'), /自定义 Room 指令/);
+  configure('Discuss first');
+  assert.match(await speak('codex'), /Discuss first/);
+  assert.match(await speak('claude'), /Discuss first/);
+  for (const provider of ['codex', 'claude'] as const) {
+    assert.doesNotMatch(await speak(provider), /Discuss first|自定义 Room 指令/);
+  }
+  room.remember('Dynamic memory');
+  const memoryUpdate = await speak('codex');
+  assert.match(memoryUpdate, /Dynamic memory/);
+  assert.doesNotMatch(memoryUpdate, /Discuss first/);
+  configure('Delegate second');
+  const instructionUpdate = await speak('codex');
+  assert.match(instructionUpdate, /Delegate second/);
+  assert.doesNotMatch(instructionUpdate, /Dynamic memory|Discuss first/);
+  assert.match(await speak('claude'), /Delegate second/);
+  configure('  ');
+  for (const provider of ['claude', 'codex'] as const) {
+    assert.match(await speak(provider), /自定义 Room 指令已清除/);
+    assert.doesNotMatch(await speak(provider), /自定义 Room 指令|Delegate second/);
+  }
+});
+
 for (const depth of ['standard', 'high-stakes'] as const) {
   test(`${depth} decision gets a fresh, history-blind challenger before the Lead synthesizes`, async (t) => {
-    const { room, live, reply, connect, hub } = fixture(t);
+    const { rooms, live, reply, connect, hub } = fixture(t);
+    const room = rooms.get('w');
+    hub.updateSettings({ ...hub.settings(), sessionInstructions: 'Hidden project instructions', roomInstructions: 'Hidden discussion instructions' });
     await room.send({ text: '@all Original topic preference' });
     for (const member of Object.values(room.state().members)) reply(member.id, 'Old opinion');
     room.remember('Hidden memory');
@@ -1356,8 +1416,9 @@ for (const depth of ['standard', 'high-stakes'] as const) {
     assert.notEqual(first.id, previous!.id);
     const { sent, options } = live.get(first.id)!;
     assert.equal(options.resume, undefined);
+    assert.equal(options.sessionInstructions, undefined);
     assert.match(sent[0].text, /What now\?[\s\S]*A or B[\s\S]*Offline/);
-    assert.doesNotMatch(sent[0].text, /Old opinion|Original topic preference|Hidden memory|主力/);
+    assert.doesNotMatch(sent[0].text, /Old opinion|Original topic preference|Hidden memory|Hidden project instructions|Hidden discussion instructions|主力/);
     const client = await connect(first.id);
     await assert.rejects(client.callTool({ name: 'search_room_history', arguments: { query: 'topic' } }), /Method not found/);
     assert.equal(live.get(lead!.id)!.sent.length, 1);
@@ -1434,7 +1495,7 @@ test('New project starts in an empty registered project and sends the staged pro
   assert.deepEqual(room.state().tasks, []);
 });
 
-test('Room lead tools and prompts use only global and current-project memories', async (t) => {
+test('Only project leads can manage memories and only their own project memories enter prompts', async (t) => {
   const { store, rooms, room: global, root, connect, live } = fixture(t);
   store.createWorkspace({ id: 'other', path: join(root, 'other'), alias: 'Other', createdAt: new Date().toISOString() });
   const project = rooms.get('w');
@@ -1446,27 +1507,37 @@ test('Room lead tools and prompts use only global and current-project memories',
   const a = await clientFor(project);
   const b = await clientFor(other);
   const g = await clientFor(global);
-  const remember = async (client: Client, text: string, scope?: string) => {
-    const response = await client.callTool({ name: 'remember', arguments: { text, scope } });
+  const remember = async (client: Client, text: string) => {
+    const response = await client.callTool({ name: 'remember', arguments: { text } });
     assert.ok(!response.isError);
     return JSON.parse((response.content as { text: string }[])[0].text).id as string;
   };
   const id = await remember(a, 'alpha-only');
-  await remember(b, 'beta-only', 'project');
-  await remember(a, 'shared-from-project', 'global');
-  await remember(g, 'shared-from-global', 'project');
-  const invalid = await a.callTool({ name: 'remember', arguments: { text: 'invalid', scope: 'other' } });
+  await remember(b, 'beta-only');
+  const globalTools = (await g.listTools()).tools.map((tool) => tool.name);
+  for (const name of ['remember', 'forget']) {
+    assert.ok(!globalTools.includes(name));
+    for (const roomId of ['global', 'w']) {
+      const allowed = roomId === 'w';
+      assert.equal(claudeRoomPermission('lead', 'mcp__mindeck__' + name, roomId), allowed);
+      assert.equal(geminiRoomPermission('lead', 'mcp_mindeck_' + name, roomId), allowed);
+      const mcp = live.get(project.state().members.codex!.id)!.options.mindeckMcp;
+      const config = codexToolConfig('lead', mcp, [], roomId)['mcp_servers.mindeck'] as { enabled_tools: string[] };
+      assert.equal(config.enabled_tools.includes(name), allowed);
+    }
+  }
+  const invalid = await a.callTool({ name: 'remember', arguments: { text: 'invalid', scope: 'global' } });
   assert.equal(invalid.isError, true);
   store.setWorkspaceAlias('w', 'Renamed');
-  for (const client of [b, g]) {
-    const denied = await client.callTool({ name: 'forget', arguments: { id } });
-    assert.equal(denied.isError, true);
-  }
+  const denied = await b.callTool({ name: 'forget', arguments: { id } });
+  assert.equal(denied.isError, true);
   for (const current of [project, other, global]) {
     await current.send({ text: 'continue' });
-    const prompt = live.get(current.state().members.codex!.id)!.sent.at(-1)!.text;
-    assert.match(prompt, /全局记忆\n[^]*shared-from-project/);
-    assert.match(prompt, /shared-from-global/);
+    const prompts = live.get(current.state().members.codex!.id)!.sent;
+    assert.doesNotMatch(prompts[0].text, /全局记忆/);
+    if (current === global) assert.doesNotMatch(prompts[0].text, /当前项目记忆/);
+    const prompt = prompts.at(-1)!.text;
+    assert.doesNotMatch(prompt, /全局记忆/);
     if (current === global) assert.doesNotMatch(prompt, /当前项目记忆|alpha-only|beta-only/);
     else {
       assert.match(prompt, current === project ? /当前项目记忆\n[^]*alpha-only/ : /当前项目记忆\n[^]*beta-only/);

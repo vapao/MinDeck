@@ -46,9 +46,9 @@ export function prepareGeminiProfile(geminiDir: string, permissionMode: StartOpt
   return profile;
 }
 
-export function geminiRoomPermission(kind: StartOptions['roomKind'], name?: string | null) {
+export function geminiRoomPermission(kind: StartOptions['roomKind'], name?: string | null, roomId?: string | null) {
   if (kind === 'scout' && ['read_file', 'view_file', 'list_dir', 'list_directory', 'grep_search', 'find_by_name'].includes(name ?? '')) return true;
-  return roomMcpTools(kind)?.some((t) => name === `mcp_mindeck_${t}`);
+  return roomMcpTools(kind, roomId)?.some((t) => name === `mcp_mindeck_${t}`);
 }
 
 export function geminiEnv() {
@@ -58,7 +58,7 @@ export function geminiEnv() {
   return env;
 }
 
-export function startGeminiSession({ cwd, roomKind, resume, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions, provider: AcpProvider = 'gemini'): ProviderSession {
+export function startGeminiSession({ cwd, roomKind, roomId, resume, sessionInstructions, model, effort, permissionMode, mindeckMcp, onEvent, onPending, onExit }: StartOptions, provider: AcpProvider = 'gemini'): ProviderSession {
   const restricted = !!roomMcpTools(roomKind);
   const profile = prepareGeminiProfile(join(homedir(), '.gemini'), permissionMode, roomKind);
   const args = ['acp', '--process-per-session', '--app-data-dir', profile, '--include-default-customizations=false'];
@@ -114,7 +114,7 @@ export function startGeminiSession({ cwd, roomKind, resume, model, effort, permi
   app.onRequest('session/request_permission', async ({ params: { options, toolCall }, signal }) => {
     // allow_always 可能写进个人 CLI 配置；Hub 的单次授权只回传 allow_once。
     const once = options.find((o) => o.kind === 'allow_once');
-    const allowed = geminiRoomPermission(roomKind, toolCall.name);
+    const allowed = geminiRoomPermission(roomKind, toolCall.name, roomId);
     if (signal.aborted || turn.signal.aborted) return { outcome: { outcome: 'cancelled' } };
     if (allowed === false) {
       const reject = options.find((o) => o.kind === 'reject_once');
@@ -160,7 +160,9 @@ export function startGeminiSession({ cwd, roomKind, resume, model, effort, permi
     const init = await agent.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'MinDeck', version: '1' } });
     if (init.protocolVersion !== 1 || !init.agentCapabilities?.mcpCapabilities?.http) throw new Error('Install Antigravity CLI with ACP v1 and HTTP MCP support');
     const mcp: McpServer = { name: 'mindeck', type: 'http', url: mindeckMcp.url, headers: Object.entries(mindeckMcp.headers).map(([name, value]) => ({ name, value })) };
-    const params = { cwd, mcpServers: [mcp] };
+    const extension = init.agentCapabilities._meta?.antigravity as { systemPrompt?: { append?: boolean } } | undefined;
+    if (sessionInstructions && extension?.systemPrompt?.append !== true) throw new Error('Update Antigravity CLI to use Session Instructions (ACP systemPrompt.append required)');
+    const params = { cwd, mcpServers: [mcp], ...(sessionInstructions && { _meta: { antigravity: { systemPrompt: { append: sessionInstructions } } } }) };
     let config: SessionConfigOption[];
     if (resume) {
       const restored = await agent.request('session/resume', { ...params, sessionId: resume });

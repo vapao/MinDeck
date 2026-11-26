@@ -43,8 +43,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   syncBuiltinESMExports();
   try {
     for (const options of [
-      { model: 'gpt-6-astra', developerInstructions: 'Use plain English.', roomKind: 'scout' as const },
-      { model: 'gpt-6-astra', resume: 'existing-thread', developerInstructions: 'Use plain English.', roomKind: 'scout' as const },
+      { model: 'gpt-6-astra', sessionInstructions: 'Use plain English.', roomKind: 'scout' as const },
+      { model: 'gpt-6-astra', resume: 'existing-thread', sessionInstructions: 'Use plain English.', roomKind: 'scout' as const },
       {},
       { permissionMode: 'bypass' as const },
       { model: 'gpt-6-astra', resume: 'reject-model' },

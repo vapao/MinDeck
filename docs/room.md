@@ -38,7 +38,7 @@
 - **R1 固定为 `codex`**（R2 再开放切换其他可用 Provider 任 Lead，切换后从下一轮起生效）。
 - Global 的底层会话运行在服务端空目录 `data/room/lead/`，项目 Room 使用 `data/room/<workspaceId>/lead/`（不走 `workspaces` allowlist），自动持有派生授权（`spawnGranted = true`，不设自动回调唤醒上限）。
 - **允许的工具**：
-  - Room 专属 MCP：`room_dispatch`（派发后台探路/执行任务）；R2 增加 `search_room_history`（检索远期讨论）与 `remember` / `forget`（共享长期记忆）；
+  - Room 专属 MCP：`room_dispatch`（派发后台探路/执行任务）；R2 增加 `search_room_history`（检索远期讨论）与 `remember` / `forget`（项目 Room 的长期记忆）；
   - 既有编排与全局只读 MCP：`list_workspaces`、`get_session`、`send_message`、`interrupt`、`list_services`、`get_service_log`、`add_todo`。
   - Automations MCP：当前 Lead 可用 `list_schedules`、`create_schedule`、`update_schedule`、`delete_schedule`。项目 Room 只管理绑定项目，Global Room 管理已注册项目，创建时需显式指定 `workspace`。三项写操作都在本 Room 输入框上方请求单次审批，拒绝结果直接返回 Lead。立即运行、修改权限模式和自动批准子会话开关仅在 Automations 页面操作。
 - **限制**：禁止在 `data/room/` 内直接写业务代码；凡涉及具体项目的代码调查与修改，均通过 `room_dispatch` 派往对应 `workspace` 执行，确保目标仓库的 `AGENTS.md` / `CLAUDE.md` 与技能正常加载，且不污染群聊上下文。
@@ -167,13 +167,13 @@ sequenceDiagram
    - Settings 中该 Provider 的默认 `model` 或 `effort` 已改变（或 R2 切换了 Lead 身份）。
 3. **新底层线程冷启动（复用有界背景摘取）**：
    - 复用 `apps/server/src/review.ts:47`（`reviewContext`）的**从最新条目向前、按 20,000 字符预算截断**的有界背景组装策略（单条超长保留尾部并标注截断）：
-     - 首条发送给 Provider 的底层文本前置注入：`角色系统说明` +当前 Room 的可见记忆+ `有界最近 Room 记录（区分用户确认、各模型建议与 task.completed 实证结果）`，同时将 `last_synced_seq` 对齐至 `current_seq`。
+     - 首条发送给 Provider 的底层文本前置注入：`角色系统说明` + Room Instructions（如有）+ 项目记忆（仅项目 Room）+ `有界最近 Room 记录（区分用户确认、各模型建议与 task.completed 实证结果）`，同时将 `last_synced_seq` 对齐至 `current_seq`。
 4. **热线程增量补课（Delta Sync）**：
    - 无需换血时，提取 `(last_synced_seq, current_seq]` 之间新增的 `user`、`assistant` 与 `task.completed` 条目（跳过纯过程态 `task.started`，若任务仍在跑则附一行运行中提示），格式化为带清晰署名的群聊增量块发送给该 Provider，随后更新 `last_synced_seq = current_seq`。
 
-长期记忆沿用 `steward_memories` 表。`room_id` 为 NULL 的行属于 Global，项目行使用稳定的 workspace ID。旧库首次打开时补列，保留原 ID、文本与时间。项目 Room 按「当前项目记忆」「全局记忆」注入，Global Room 只注入全局组。热会话在可见内容变化后刷新完整列表，独立反方首评仍保持盲审。
+项目记忆保存在 `room_memories` 表，按稳定的 workspace ID 隔离。项目成员在冷启动或记忆变化后的下一次发言收到完整的「当前项目记忆」。Global Room 没有记忆段落。升级时，若 Room Instructions 为空，旧全局记忆按创建时间拼接迁入，随后清理旧全局行。已有非空 Room Instructions 优先保留。
 
-Lead 可调用 `remember(text, scope?)`。项目默认使用 `project`，可显式选择 `global`。Global Room 始终写入全局。`forget(id)` 和页面的编辑、删除操作都按当前 Room 的可见范围检查 ID。
+项目 Lead 可调用 `remember(text)` 和 `forget(id)`。编辑和删除均校验记忆所属项目。Global Room 的 Lead 没有这两项工具。Settings → Features → Room Instructions 统一维护所有 Room 的跨项目个人背景和讨论、派工风格。活跃 Lead 与参谋下次发言时收到变更。每个成员线程记录已投递指令的摘要，清空时仅向曾收到非空指令的线程提示一次。独立反方首评不接收指令或项目记忆。
 
 ### 5.3 手动开启新话题
 
@@ -221,7 +221,7 @@ Lead 可调用 `remember(text, scope?)`。项目默认使用 `project`，可显�
 | `GET /api/rooms/:roomId` | 返回 `RoomResponse`，含 `roomId`、绑定工作区、配置、可用成员、成员与后台任务状态、待处理请求，以及最近 30 条时间线条目和 `hasMore`。无效或已移除的项目返回 404。 |
 | `GET /api/rooms/:roomId/entries?beforeSeq=&limit=` | 返回该 Room 的 `{ entries, hasMore }`，默认每页 40 条，上限 200 条。客户端按 `startedSeq` 合并已经加载的任务开始与结束条目。 |
 | `GET /api/rooms/:roomId/tasks` | 按派工发起 Room 返回全部未结算任务和最近 20 个已结算任务。每项包含开始记录、可选的结束记录及子会话是否仍可打开。聊天分页和话题重置均不影响任务列表。 |
-| `GET / POST /api/rooms/:roomId/memories` | 列出可见记忆，或按 `{ text, scope? }` 新增。 |
+| `GET / POST /api/rooms/:roomId/memories` | 列出当前项目记忆，或按 `{ text }` 新增。Global Room 返回 400。 |
 | `PATCH / DELETE /api/rooms/:roomId/memories/:id` | 改写文本或删除。ID 不可见时返回 404。 |
 | `PATCH /api/rooms/:roomId/config` | 更新本 Room 的 `lead` 或 `enabled`，返回 `RoomConfig`。 |
 | `POST /api/rooms/:roomId/messages` | 接受 `{ text, attachmentIds?, speakers? }`，以 202 返回 `{ seq, speakers }`。 |
@@ -249,7 +249,7 @@ WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, afterSeq }`。省�
 2. **顶栏**：
    - 标题显示 `Global` 或当前项目别名，手机上点击标题打开导航抽屉。
    - `Lead` 选择器作用于当前 Room。桌面端（≥1024px）仅在当前 Room 有成员忙碌或有任务运行时显示状态摘要，空闲或数据尚未到达时不占位。手机端（≤1023px）省略摘要，将右侧操作组前的剩余宽度留给项目名或 `Global` 标题。
-   - 桌面项目 Room 的右栏显示绑定项目的 Changes、Files、Services，右上角开关控制显隐。每个项目在当前浏览器标签页记住选中的页签，旧 Tasks 选择回退到 Changes。Global 使用整列聊天布局。两种 Room 均从顶栏打开 Memory。
+   - 桌面项目 Room 的右栏显示绑定项目的 Changes、Files、Services，右上角开关控制显隐。每个项目在当前浏览器标签页记住选中的页签，旧 Tasks 选择回退到 Changes。Global 使用整列聊天布局。项目 Room 可从顶栏打开 Project memory。
    - 桌面与手机的聊天列均在消息滚动区与输入区之间固定显示本 Room 发起的未结算派工，每项一行，包含状态点、模式、标题和从派工起算的耗时。点击进入子会话。等待审批或回答时仍保留，结算后实时移除，最后一项移除后释放任务条占用的空间。历史结果在时间线任务卡查看。
 3. **消息流（居中 880px 列）**：
    - 用户消息沿用靠右 `UserMessage` 气泡，`@claude` 等模型点名芯片使用高亮标签样式；
@@ -305,7 +305,7 @@ WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, afterSeq }`。省�
 2. **切片 R2：全员参谋接入、主力切换与长周期检索**
    - 扩齐 `Gemini`、`DeepSeek` 参谋与 `@all`；开放 `Lead` Provider 切换（Codex 任参谋时复用 `apps/server/src/providers/codex/index.ts:301` 配置覆盖关闭 `shell_tool`、`unified_exec` 等全部本地能力与外部 MCP）；
    - 补齐 Claude / Gemini / DeepSeek 担任 `scout` 子会话的只读免审策略；
-   - 引入 `room_fts` 全文检索（`search_room_history`）及项目和全局记忆读写。
+   - 引入 `room_fts` 全文检索（`search_room_history`）及项目记忆读写。
 3. **切片 R3：试用断点消解、任务抽屉与通知推送**
    - 定向消除 R1/R2 试用中暴露的手动找项目/找会话断点；
    - 桌面右侧近期后台任务与改动概览抽屉；

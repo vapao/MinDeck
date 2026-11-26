@@ -80,7 +80,9 @@ export type Settings = {
   'agy-claude': ProviderDefaults;
   gemini: ProviderDefaults;
   claude: ProviderDefaults;
-  codex: ProviderDefaults & { customInstructions: string };
+  codex: ProviderDefaults;
+  sessionInstructions: string;
+  roomInstructions: string;
   reviewer: { provider: ProviderId };
   room: { defaultLead: RoomProvider };
   deepseek: ProviderDefaults & { baseUrl: string; apiKeyConfigured: boolean };
@@ -531,16 +533,16 @@ export type SaveSecretBody = { workspaceId: string | null; name: string; usernam
 export type UpdateSecretBody = { workspaceId: string | null; username: string | null; description: string; value?: string };
 export type SecretValueResponse = { value: string };
 
-export type MemoryScope = 'project' | 'global';
-export type RoomMemory = { id: string; scope: MemoryScope; text: string; createdAt: string; updatedAt: string };
+export type RoomMemory = { id: string; text: string; createdAt: string; updatedAt: string };
 
 /** GET / PUT /api/settings */
 export type SettingsResponse = Settings;
-export type UpdateSettingsBody = Omit<Settings, 'agy-claude' | 'gemini' | 'codex' | 'deepseek' | 'reviewer' | 'room' | 'tts'> & {
+export type UpdateSettingsBody = Omit<Settings, 'agy-claude' | 'gemini' | 'sessionInstructions' | 'roomInstructions' | 'deepseek' | 'reviewer' | 'room' | 'tts'> & {
   tts?: Omit<TtsPreferences, 'mode'> & { mode?: TtsMode; apiKey?: string };
   'agy-claude'?: ProviderDefaults;
   gemini?: ProviderDefaults;
-  codex: ProviderDefaults & { customInstructions?: string };
+  sessionInstructions?: string;
+  roomInstructions?: string;
   reviewer?: Settings['reviewer'];
   room?: Settings['room'];
   /** apiKey 省略保留原值；空字符串清除。普通设置响应不含密钥。 */

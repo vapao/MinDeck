@@ -123,7 +123,7 @@ Files 工具栏提供 `FilePlus` / `FolderPlus` 图标，在项目根新建文�
 
 桌面 Room 顶栏仅在有成员忙碌或有任务运行时显示状态摘要。空闲或数据尚未到达时，摘要不占位。
 
-Room 顶栏的书本按钮打开 Room memory 弹窗。项目 Room 依次显示 Project 与 Global 两组，新建默认选中 Project。Global Room 仅显示 Global。手机沿用同一顶栏入口和单列弹窗。
+项目 Room 顶栏的书本按钮打开 Project memory 弹窗，直接展示和管理当前项目记忆。手机沿用同一入口和单列弹窗。Global Room 顶栏省略书本按钮。
 
 Room 项常驻两行，桌面行高 44px，移动抽屉 48px。13px 名称和 11px 摘要间隔 3px，均单行省略，悬停可看全名。首行右侧只显示优先级最高的一项：琥珀待处理数、蓝色运行点、绿色未读点或弱化相对时间（无记录留空）。次行优先显示琥珀审批／提问，其次是派工模式与标题（额外任务显示 `+N`）、Lead 回复中、本机文字或附件草稿、当前话题最近动态，最后显示 `No activity yet` 或 `New topic`。未读按浏览器记录非用户进展，首次加载以现状为已读，前台查看即清除。
 
@@ -230,6 +230,6 @@ Finder / Terminal 的常规打开与测试直接唤起助手，不弹出打开�
 
 ## 设置页改版：分类页签与自动保存
 
-- 设置页固定顶栏下方增加 5 个横向分类页签：`Providers`（Claude / Codex / DeepSeek / Gemini）、`Features`（Read aloud / Reviewer / Room）、`Skills`、`This Mac`（Finder & Terminal / Finder on this Mac / iTerm2 on this Mac）、`Secrets`；沿用 Inbox / Todos 同款芯片样式，手机端单行横向滚动。通过 `/settings#desktop-helper` 跳转时自动切至 `This Mac` 并定位安装区。
+- 设置页固定顶栏下方增加 5 个横向分类页签：`Providers`（Claude / Codex / DeepSeek / Gemini）、`Features`（Session Instructions / Room Instructions / Read aloud / Reviewer / Room）、`Skills`、`This Mac`（Finder & Terminal / Finder on this Mac / iTerm2 on this Mac）、`Secrets`；沿用 Inbox / Todos 同款芯片样式，手机端单行横向滚动。通过 `/settings#desktop-helper` 跳转时自动切至 `This Mac` 并定位安装区。
 - 移除页底全局 `Save changes` 按钮：下拉项选中即保存；`Permissions` 切至 `Bypass approval` 时立即弹危险确认框，确认后保存、取消则保持原值；文本输入在失焦、回车或停止输入防抖后校验保存；`DeepSeek API Key` 保留行内 `Save` 与确认后立即生效的 `Clear`。
 - 顶栏右侧显示轻量保存状态（`Saving…` / 带绿勾的 `Saved`，2 秒后淡出）；各分组校验或请求错误直接在对应字段 / 分组原地显示，互不阻塞其它分组保存。

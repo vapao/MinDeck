@@ -67,7 +67,7 @@ const json = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSO
 export function createMcpServer(hub: Hub, store: Store, services: Services, scheduler: Scheduler, callerId: string, signal: AbortSignal, rooms?: Rooms): McpServer {
   const server = new McpServer({ name: 'mindeck', version: '0.0.0' });
   const caller = store.getSession(callerId);
-  const roomTools = roomMcpTools(caller?.roomKind);
+  const roomTools = roomMcpTools(caller?.roomKind, caller?.roomId);
   const tool = ((name: string, ...rest: unknown[]) => {
     if (roomTools && !roomTools.includes(name)) return;
     return (server.registerTool as (...args: unknown[]) => unknown).call(server, name, ...rest);
@@ -504,15 +504,15 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     return json({ ok: true });
   });
 
-  if (caller?.roomKind === 'lead' && rooms) {
-    const memoryRoom = () => rooms.get(caller.roomId ?? globalRoomId);
+  if (leadRoomId && leadRoomId !== globalRoomId && rooms) {
+    const memoryRoom = () => rooms.get(leadRoomId);
     tool('remember', {
-      description: 'Save one lasting fact about the user to your long-term memory: a preference, rule, goal or standing request. Project Rooms default to project memory. Use global for a fact that applies across projects. Global Room always saves global memory.',
-      inputSchema: { text: z.string().min(1), scope: z.enum(['project', 'global']).optional() },
-    }, ({ text, scope }) => json({ id: memoryRoom().remember(text, scope).id }));
+      description: 'Save a lasting fact, preference or rule for the current project.',
+      inputSchema: z.object({ text: z.string().min(1) }).strict(),
+    }, ({ text }) => json({ id: memoryRoom().remember(text).id }));
 
     tool('forget', {
-      description: 'Remove an item from your long-term memory that is wrong or outdated.',
+      description: 'Remove an outdated or incorrect memory from the current project.',
       inputSchema: { id: z.string().describe('The id shown in brackets in your memory list') },
     }, ({ id }) => {
       memoryRoom().forget(id);

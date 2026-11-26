@@ -258,7 +258,50 @@ test('workspace file routes enforce registration, preview boundaries and overlap
   assert.equal((await fetch(base + '/changes')).status, 404);
 });
 
-test('legacy memory migrates idempotently and retired settings and sessions stay out of the API', async (t) => {
+test('Settings upgrades legacy instructions and saves the two instruction fields independently', async (t) => {
+  const original = '工程规范\n'.padEnd(1659, '字');
+  const { url, store } = await fixture(t, (path) => {
+    const db = new DatabaseSync(path);
+    db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    db.prepare('INSERT INTO settings VALUES (?, ?)').run('defaults', JSON.stringify({ globalInstructions: original }));
+    db.close();
+  });
+  const endpoint = url + '/api/settings';
+  const defaults = await (await fetch(endpoint)).json();
+  assert.equal(defaults.sessionInstructions, original);
+  assert.equal(defaults.roomInstructions, '');
+  assert.ok(!('globalInstructions' in defaults));
+  const { sessionInstructions, roomInstructions, ...other } = defaults;
+  const put = (patch: object) => fetch(endpoint, json('PUT', { ...other, ...patch }));
+
+  const saved = await put({ roomInstructions: '  Discuss first.\nThen delegate.  ' });
+  assert.equal(saved.status, 200);
+  const current = await saved.json();
+  assert.equal(current.sessionInstructions, original);
+  assert.equal(current.roomInstructions, 'Discuss first.\nThen delegate.');
+  const raw = store.getState<Record<string, unknown>>('defaults')!;
+  assert.ok(!('globalInstructions' in raw));
+  assert.equal(raw.sessionInstructions, original);
+  assert.equal(raw.roomInstructions, current.roomInstructions);
+
+  const legacy = await put({ room: { defaultLead: 'claude' }, codex: { ...defaults.codex, customInstructions: 'Codex only' } });
+  assert.equal(legacy.status, 200);
+  const changed = await legacy.json();
+  assert.equal('customInstructions' in changed.codex, false);
+  assert.equal(changed.room.defaultLead, 'claude');
+  assert.equal(changed.sessionInstructions, original);
+  assert.equal(changed.roomInstructions, current.roomInstructions);
+  for (const key of ['sessionInstructions', 'roomInstructions']) {
+    for (const invalid of [null, 42, ['text'], {}]) assert.equal((await put({ [key]: invalid })).status, 400);
+  }
+  assert.deepEqual(await (await fetch(endpoint)).json(), changed);
+  const cleared = await (await put({ sessionInstructions: ' \n ' })).json();
+  assert.equal(cleared.sessionInstructions, '');
+  assert.equal(cleared.roomInstructions, current.roomInstructions);
+  assert.equal((await (await put({ roomInstructions: '  ' })).json()).roomInstructions, '');
+});
+
+test('legacy shared memory migrates to Room Instructions across repeated startups while retired sessions, briefs and uploads are removed', async (t) => {
   const { url, root, store, path } = await fixture(t, (path) => {
     for (const id of ['old', 'room']) {
       const dir = join(dirname(path), 'uploads', id);
@@ -274,7 +317,7 @@ test('legacy memory migrates idempotently and retired settings and sessions stay
       CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, cwd TEXT, provider_session_id TEXT, status TEXT, created_at TEXT, updated_at TEXT, steward INTEGER, review_state TEXT);
       INSERT INTO sessions VALUES ('old', 'codex', '/old', NULL, 'idle', 'before', 'before', 1, 'open');
       CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-      INSERT INTO settings VALUES ('defaults','{"titles":{"provider":"removed"},"steward":{"briefTime":"invalid"},"codex":{"customInstructions":"preserved"}}');
+      INSERT INTO settings VALUES ('defaults','{"titles":{"provider":"removed"},"steward":{"briefTime":"invalid"},"codex":{"permissionMode":"bypass","customInstructions":"retired"}}');
     `);
     db.close();
   });
@@ -284,7 +327,9 @@ test('legacy memory migrates idempotently and retired settings and sessions stay
     return response.json();
   };
   const settings = await get('settings');
-  assert.equal(settings.codex.customInstructions, 'preserved');
+  assert.equal(settings.codex.permissionMode, 'bypass');
+  assert.equal('customInstructions' in settings.codex, false);
+  assert.equal(settings.sessionInstructions, '');
   assert.ok(!('steward' in settings) && !('titles' in settings));
   assert.deepEqual(await get('sessions'), []);
   assert.deepEqual(await get('inbox'), { requests: [], reports: [], todos: [] });
@@ -296,23 +341,60 @@ test('legacy memory migrates idempotently and retired settings and sessions stay
     assert.ok(!existsSync(join(root, 'uploads/old')));
     assert.ok(existsSync(join(root, 'uploads/room/note.txt')));
   } finally { history.close(); }
-  const global = 'rooms/global/memories';
-  assert.deepEqual(await get(global), [{ id: 'legacy', scope: 'global', text: 'Original', createdAt: 'before', updatedAt: 'before' }]);
+  assert.equal(settings.roomInstructions, 'Original');
   for (const id of ['a', 'b']) store.createWorkspace({ id, path: join(root, id), alias: id, createdAt: 'now' });
-  const created = await fetch(url + '/api/rooms/a/memories', json('POST', { text: 'Private' }));
+  const endpoint = url + '/api/rooms/a/memories';
+  const created = await fetch(endpoint, json('POST', { text: 'Private' }));
   assert.equal(created.status, 201);
   const memory = await created.json();
-  assert.equal(memory.scope, 'project');
-  for (const roomId of ['b', 'global']) {
-    const route = 'rooms/' + roomId + '/memories';
-    assert.deepEqual((await get(route)).map((m: { id: string }) => m.id), ['legacy']);
-    const item = url + '/api/' + route + '/' + memory.id;
-    assert.equal((await fetch(item, json('PATCH', { text: 'Changed' }))).status, 404);
-    assert.equal((await fetch(item, { method: 'DELETE' })).status, 404);
+  assert.ok(!('scope' in memory));
+  assert.deepEqual(await get('rooms/a/memories'), [memory]);
+  assert.deepEqual(await get('rooms/b/memories'), []);
+  const otherItem = url + '/api/rooms/b/memories/' + memory.id;
+  assert.equal((await fetch(otherItem, json('PATCH', { text: 'Changed' }))).status, 404);
+  assert.equal((await fetch(otherItem, { method: 'DELETE' })).status, 404);
+  const global = url + '/api/rooms/global/memories';
+  for (const response of [
+    await fetch(global), await fetch(global, json('POST', { text: 'Invalid' })),
+    await fetch(global + '/' + memory.id, json('PATCH', { text: 'Invalid' })),
+    await fetch(global + '/' + memory.id, { method: 'DELETE' }),
+  ]) {
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).message, /only available in project Rooms/);
   }
-  assert.ok((await get('rooms/a/memories')).some((m: { text: string }) => m.text === 'Private'));
-  assert.equal((await fetch(url + '/api/rooms/a/memories', json('POST', { text: 'Invalid', scope: 'other' }))).status, 400);
+  assert.equal((await fetch(endpoint, json('POST', { text: 'Invalid', scope: 'global' }))).status, 400);
+  assert.deepEqual(await get('rooms/a/memories'), [memory]);
+  const item = endpoint + '/' + memory.id;
+  assert.equal((await fetch(item, json('PATCH', { text: 'Changed' }))).status, 200);
+  assert.equal((await get('rooms/a/memories'))[0].text, 'Changed');
+  assert.equal((await fetch(item, { method: 'DELETE' })).status, 200);
+  assert.deepEqual(await get('rooms/a/memories'), []);
 });
+
+for (const initial of [undefined, ' \n ', 'Already set']) {
+  test(`global memories migrate in creation order with initial Room Instructions ${JSON.stringify(initial)}`, (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'mindeck-memory-migration-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const path = join(root, 'copy.db');
+    const db = new DatabaseSync(path);
+    const defaults = { globalInstructions: 'Legacy', sessionInstructions: 'Engineering', custom: { nested: [1, 2] }, roomInstructions: initial };
+    db.exec(`
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE room_memories (id TEXT PRIMARY KEY, text TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, room_id TEXT);
+      INSERT INTO room_memories VALUES ('a','Second','02','03',NULL),('p','Project','02','04','w'),('z','First','01','05',NULL);
+    `);
+    if (initial !== undefined) db.prepare("INSERT INTO settings VALUES ('defaults',?)").run(JSON.stringify(defaults));
+    t.after(() => db.close());
+    for (let run = 0; run < 2; run++) {
+      openStore(path).close();
+      const row = db.prepare("SELECT value FROM settings WHERE key='defaults'").get()!;
+      assert.deepEqual(JSON.parse(row.value as string), { ...(initial === undefined ? {} : defaults), roomInstructions: initial?.trim() || 'First\n\nSecond' });
+      assert.deepEqual(db.prepare('SELECT * FROM room_memories').all().map(r => ({ ...r })), [
+        { id: 'p', text: 'Project', created_at: '02', updated_at: '04', room_id: 'w' },
+      ]);
+    }
+  });
+}
 
 test('schedule POST and PATCH validate interval rules and persist only the active timing fields', async (t) => {
   const { url, root, path, store } = await fixture(t);

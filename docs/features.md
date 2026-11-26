@@ -28,7 +28,12 @@
 
 `workspaces` 表 + 目录浏览（限家目录内，弹窗内选）添加、别名、移除，源码运行首次启动种入本仓库；安装版初始为空，由用户添加项目（见 `installer.md`）。添加成功直接弹出新建会话并选中该项目；项目行可新建会话，桌面另有 Finder / iTerm2。新建会话是全局弹窗（不占路由）：项目页、侧栏分组头 hover 的 `+`、侧栏 New session（带上当前会话的项目）都可打开并预选项目，没带时用上次新建所选；项目选择框可按别名 / 路径搜索。设置页：各 Provider 默认模型与 effort，创建会话时传给 Provider，靠 init 回包校验。
 
-Settings → Codex 的 Custom instructions 默认为空。手动新建 Codex 会话时保存当时的指令，首次发送和恢复会话时用同一份；清空保存可对之后新建的会话关闭。自动化、Agent 派生和内置工作流使用各自的指令。
+Settings → Features 顶部可分别编辑两项多行指令。停止输入或离开输入框时自动保存，清空后同样生效。
+
+- **Session Instructions** 用于所有 Provider 的工程会话。普通会话、Automation、Room execute / scout、Review 与 Agent 派生的项目子会话在创建时保存快照。修改或清空只影响之后创建的会话，恢复、切换 Provider、分叉和回退沿用原快照。升级后自动沿用旧的 `globalInstructions`，下次保存设置时写入 `sessionInstructions`。已有会话的指令快照保留。
+- **Room Instructions** 为所有 Room（含 Global Room）的 Lead 和参谋提供跨项目个人背景，约定讨论与派工风格。成员冷启动时收到当前指令，活跃成员在修改后的下一次发言收到完整新指令，仅曾收到非空指令的原生会话在清空后收到一次提示，重启后也按投递记录判断。独立反方盲审排除两项自定义指令。
+
+Claude / DeepSeek 把快照追加到现有 Markdown 文件展示规则之后；Codex 使用原生 developerInstructions；Gemini / AGY-Claude 使用 ACP 的 systemPrompt.append。配置非空时，缺少该能力的 Antigravity CLI 会提示升级。
 
 Codex 模型目录手工维护。2026-11-18 升至依赖 `0.169.1`，新增 `gpt-6.2-astra` / `gpt-6.2-sol`，两者均提供 low / medium / high / xhigh / max / ultra；可选模型仅保留 6.2 Astra / 6.2 Sol / 6 Luna；启动时把默认设置和定时任务中的 Codex 旧 Astra / Sol 分别迁移为 6.2 Astra / Sol（含 6.1 Sol），保留原思考等级与权限，已有会话保存的模型不迁移。已通过真实 Provider 验证两个 6.2 模型的流式回复、重启 app-server 后恢复上下文、shell 审批与执行；档位来自该版本 `model/list`，未逐档进行真实调用。
 
@@ -278,7 +283,7 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 
 ## Room 记忆
 
-Room 顶栏的 **Room memory** 可查看、新增、编辑和删除记忆。项目默认写入 Project，Global 用于跨项目共用的偏好。Global Room 只显示和写入 Global。历史共享记忆升级后沿用原 ID，归入 Global。项目改别名后仍保留原记忆。成员在冷启动或可见记忆变化后的下一次发言收到完整分组列表。详见 `docs/room.md`。
+项目 Room 顶栏的 **Project memory** 支持查看、新增、编辑和删除当前项目的记忆。记忆绑定 workspace ID，项目改别名后仍保留。成员在冷启动或项目记忆变化后的下一次发言收到完整列表。Global Room 没有记忆入口和记忆工具。升级时，若 Room Instructions 为空，系统按创建顺序把旧全局记忆正文合并到该设置，然后清理全局记忆行；已有非空指令优先。
 
 ## 推送到手机（2026-11-08）
 

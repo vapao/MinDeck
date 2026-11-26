@@ -11,7 +11,7 @@ import websocket from '@fastify/websocket';
 import { registerAttachmentRoutes } from './attachment-routes';
 import fastifyStatic from '@fastify/static';
 import { scheduleKinds, ttsModels, maxAttachmentsPerMessage, providerIds, roomProviders, secretNamePattern } from '@mindeck/shared';
-import type { RoomReviewBody, RoomMessageBody, RoomInterruptBody, UpdateRoomConfigBody, MemoryScope } from '@mindeck/shared';
+import type { RoomReviewBody, RoomMessageBody, RoomInterruptBody, UpdateRoomConfigBody } from '@mindeck/shared';
 import type { StartReviewBody } from '@mindeck/shared';
 import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleInput, UpdateSecretBody, SendMessageBody, ServerMessage, SkillInput, SkillImportBody, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
 import { openStore } from './store/db';
@@ -230,7 +230,7 @@ const providerDefaults = {
 };
 app.put<{ Body: UpdateSettingsBody }>(
   '/api/settings',
-  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { tts: ttsSettings, room: { type: 'object', required: ['defaultLead'], additionalProperties: false, properties: { defaultLead: { enum: roomProviders } } }, reviewer: { type: 'object', required: ['provider'], additionalProperties: false, properties: { provider: { enum: providerIds } } }, claude: providerDefaults, 'agy-claude': providerDefaults, gemini: providerDefaults, codex: { ...providerDefaults, properties: { ...providerDefaults.properties, customInstructions: { type: 'string' } } }, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
+  { schema: { body: { type: 'object', required: ['claude', 'codex', 'deepseek'], properties: { tts: ttsSettings, room: { type: 'object', required: ['defaultLead'], additionalProperties: false, properties: { defaultLead: { enum: roomProviders } } }, reviewer: { type: 'object', required: ['provider'], additionalProperties: false, properties: { provider: { enum: providerIds } } }, claude: providerDefaults, 'agy-claude': providerDefaults, gemini: providerDefaults, codex: { ...providerDefaults, additionalProperties: false }, sessionInstructions: { description: 'Engineering instructions for new project sessions' }, roomInstructions: { description: 'Discussion and delegation instructions for Room leads and advisors' }, deepseek: { ...providerDefaults, required: [...providerDefaults.required, 'baseUrl'], properties: { ...providerDefaults.properties, baseUrl: { type: 'string' }, apiKey: { type: 'string' } } } } } } },
   (req) => {
     const wasPaused = rooms.get().config().lead === null;
     hub.updateSettings(req.body);
@@ -391,9 +391,9 @@ const memoryPath = '/api/rooms/:roomId/memories';
 const memoryText = { type: 'string', minLength: 1 };
 app.get<{ Params: MemoryParams }>(memoryPath, (req, reply) =>
   reply.header('cache-control', 'no-store').send(rooms.get(req.params.roomId).listMemories()));
-app.post<{ Params: MemoryParams; Body: { text: string; scope?: MemoryScope } }>(memoryPath, {
-  schema: { body: { type: 'object', required: ['text'], additionalProperties: false, properties: { text: memoryText, scope: { enum: ['project', 'global'] } } } },
-}, (req, reply) => reply.code(201).send(rooms.get(req.params.roomId).remember(req.body.text, req.body.scope)));
+app.post<{ Params: MemoryParams; Body: { text: string } }>(memoryPath, {
+  schema: { body: { type: 'object', required: ['text'], additionalProperties: false, properties: { text: memoryText, scope: false } } },
+}, (req, reply) => reply.code(201).send(rooms.get(req.params.roomId).remember(req.body.text)));
 app.patch<{ Params: MemoryParams; Body: { text: string } }>(memoryPath + '/:id', {
   schema: { body: { type: 'object', required: ['text'], additionalProperties: false, properties: { text: memoryText } } },
 }, (req) => {

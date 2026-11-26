@@ -17,7 +17,20 @@ import layout from './SettingsPage.module.css'
 // 应用级默认值：新建会话时用；已有会话不受影响。是否生效看会话头部的模型标签。
 
 type SettingsTab = 'providers' | 'features' | 'mac' | 'secrets' | 'skills'
-type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'reviewer' | 'room' | 'tts'
+const instructionFields = [
+  {
+    key: 'sessionInstructions',
+    label: 'Session Instructions',
+    help: 'Applies to new sessions, automations, Room workers, and reviews across all providers. Excludes Room leads, advisors, and independent challengers.',
+  },
+  {
+    key: 'roomInstructions',
+    label: 'Room Instructions',
+    help: 'Share personal background across projects and set how leads and advisors discuss topics and delegate work in every Room, including Global Room. Changes apply the next time each member speaks, even in active Rooms. Excludes independent challengers.',
+  },
+] as const
+type InstructionKey = (typeof instructionFields)[number]['key']
+type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'reviewer' | 'room' | 'tts' | InstructionKey
 
 const tabs: readonly { id: SettingsTab; label: string }[] = [
   { id: 'providers', label: 'Providers' },
@@ -54,9 +67,9 @@ export function SettingsPage() {
   const savedTimerRef = useRef<number | null>(null)
 
   // 文本输入独立维护草稿，避免输入时被服务端 trim 覆盖或某项非法阻塞其它分组保存
-  const [codexInstructions, setCodexInstructions] = useState('')
-  const codexValueRef = useRef('')
-  const codexTimerRef = useRef<number | null>(null)
+  const [instructions, setInstructions] = useState({ sessionInstructions: '', roomInstructions: '' })
+  const instructionsValueRef = useRef({ ...instructions })
+  const instructionsTimers = useRef<Partial<Record<InstructionKey, number>>>({})
   const [deepseekBaseUrl, setDeepseekBaseUrl] = useState('')
 
   // DeepSeek API Key 采用行内 Save / Clear，不随 blur 误存
@@ -90,16 +103,14 @@ export function SettingsPage() {
     if (!saved.data || pendingRef.current > 0) return
     serverRef.current = saved.data
     setSettings(saved.data)
+    for (const { key } of instructionFields) {
+      if (!focusedRef.current.has(key)) instructionsValueRef.current[key] = saved.data[key]
+    }
+    setInstructions({ ...instructionsValueRef.current })
     if (!initializedRef.current) {
       initializedRef.current = true
-      setCodexInstructions(saved.data.codex.customInstructions)
-      codexValueRef.current = saved.data.codex.customInstructions
       setDeepseekBaseUrl(saved.data.deepseek.baseUrl)
       return
-    }
-    if (!focusedRef.current.has('codexInstructions')) {
-      setCodexInstructions(saved.data.codex.customInstructions)
-      codexValueRef.current = saved.data.codex.customInstructions
     }
     if (!focusedRef.current.has('deepseekBaseUrl') && !sectionErrors.deepseekBaseUrl) {
       setDeepseekBaseUrl(saved.data.deepseek.baseUrl)
@@ -144,7 +155,6 @@ export function SettingsPage() {
           ...prev,
           ...next,
           tts: prev.tts,
-          codex: { ...prev.codex, ...next.codex, customInstructions: next.codex.customInstructions ?? prev.codex.customInstructions },
           deepseek: { ...prev.deepseek, ...deepseek },
         }
       })
@@ -156,7 +166,11 @@ export function SettingsPage() {
       const base = serverRef.current
       if (!base) return false
       try {
-        const updated = await api.updateSettings(apply(base))
+        const body = apply(base)
+        // 只提交正在编辑的指令，其他页面或设备刚保存的指令由服务端保留。
+        if (errorKey !== 'sessionInstructions') delete body.sessionInstructions
+        if (errorKey !== 'roomInstructions') delete body.roomInstructions
+        const updated = await api.updateSettings(body)
         serverRef.current = updated
         queryClient.setQueryData(['settings'], updated)
         if (mountedRef.current) {
@@ -186,49 +200,37 @@ export function SettingsPage() {
     return next
   }
 
-  const saveCodexInstructions = (raw: string) => {
-    if (codexTimerRef.current !== null) {
-      window.clearTimeout(codexTimerRef.current)
-      codexTimerRef.current = null
-    }
+  const setInstructionDraft = (key: InstructionKey, value: string) => {
+    instructionsValueRef.current[key] = value
+    setInstructions({ ...instructionsValueRef.current })
+  }
+
+  const saveInstruction = (key: InstructionKey) => {
+    window.clearTimeout(instructionsTimers.current[key])
+    delete instructionsTimers.current[key]
     const base = serverRef.current
     if (!base) return
+    const raw = instructionsValueRef.current[key]
     const trimmed = raw.trim()
-    if (trimmed === base.codex.customInstructions) {
-      if (!focusedRef.current.has('codexInstructions') && raw !== trimmed) {
-        setCodexInstructions(trimmed)
-        codexValueRef.current = trimmed
-      }
+    if (trimmed === base[key] && pendingRef.current === 0) {
+      if (!focusedRef.current.has(key) && raw !== trimmed) setInstructionDraft(key, trimmed)
       return
     }
-    void commitServer(
-      'codex',
-      (cur) => ({ ...cur, codex: { ...cur.codex, customInstructions: trimmed } }),
-      {
-        optimistic: false,
-        onSuccess: (updated) => {
-          if (mountedRef.current && !focusedRef.current.has('codexInstructions')) {
-            setCodexInstructions(updated.codex.customInstructions)
-            codexValueRef.current = updated.codex.customInstructions
-          }
-        },
+    void commitServer(key, (cur) => ({ ...cur, [key]: trimmed }), {
+      optimistic: false,
+      onSuccess: (updated) => {
+        if (mountedRef.current && instructionsValueRef.current[key] === raw && !focusedRef.current.has(key)) {
+          setInstructionDraft(key, updated[key])
+        }
       },
-    )
+    })
   }
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
-      if (codexTimerRef.current !== null) {
-        window.clearTimeout(codexTimerRef.current)
-        codexTimerRef.current = null
-        const base = serverRef.current
-        const trimmed = codexValueRef.current.trim()
-        if (base && trimmed !== base.codex.customInstructions) {
-          void api.updateSettings({ ...base, codex: { ...base.codex, customInstructions: trimmed } })
-            .then((u) => queryClient.setQueryData(['settings'], u))
-            .catch(() => {})
-        }
+      for (const { key } of instructionFields) {
+        if (instructionsTimers.current[key] !== undefined) saveInstruction(key)
       }
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current)
       mountedRef.current = false
@@ -594,31 +596,6 @@ export function SettingsPage() {
                     <div className={styles.error}>Runs any command without approval; any device that can reach this Hub can trigger it. Use at your own risk.</div>
                   )}
                 </div>
-                {p === 'codex' && (
-                  <div className={`${styles.field} ${layout.field}`}>
-                    <label htmlFor="codex-instructions">Custom instructions</label>
-                    <textarea
-                      id="codex-instructions"
-                      className={`${styles.input} ${layout.instructions}`}
-                      rows={3}
-                      aria-describedby="codex-instructions-help"
-                      value={codexInstructions}
-                      onFocus={() => focusedRef.current.add('codexInstructions')}
-                      onChange={(e) => {
-                        const v = e.target.value
-                        setCodexInstructions(v)
-                        codexValueRef.current = v
-                        if (codexTimerRef.current !== null) window.clearTimeout(codexTimerRef.current)
-                        codexTimerRef.current = window.setTimeout(() => saveCodexInstructions(v), 700)
-                      }}
-                      onBlur={() => {
-                        focusedRef.current.delete('codexInstructions')
-                        saveCodexInstructions(codexValueRef.current)
-                      }}
-                    />
-                    <small id="codex-instructions-help" className={layout.keyMeta}>Applies to Codex sessions you start manually. Leave blank to turn off.</small>
-                  </div>
-                )}
                 {sectionErrors[p] && <div className={layout.connectionInfo}><div className={styles.error}>{sectionErrors[p]}</div></div>}
                 {p === 'deepseek' && (testConnection.error || testConnection.data) && (
                   <div className={layout.connectionInfo}>
@@ -630,6 +607,33 @@ export function SettingsPage() {
             ))}
 
           {tab === 'features' && settings && <>
+            <section className={layout.section} aria-labelledby="instructions-heading">
+              <div className={layout.sectionHead}><h2 id="instructions-heading">Instructions</h2></div>
+              {instructionFields.map(({ key, label, help }) => (
+                <div key={key} className={`${styles.field} ${layout.field}`}>
+                  <label htmlFor={key}>{label}</label>
+                  <textarea
+                    id={key}
+                    className={`${styles.input} ${layout.instructions}`}
+                    rows={5}
+                    aria-describedby={`${key}-help`}
+                    value={instructions[key]}
+                    onFocus={() => focusedRef.current.add(key)}
+                    onChange={(e) => {
+                      setInstructionDraft(key, e.target.value)
+                      window.clearTimeout(instructionsTimers.current[key])
+                      instructionsTimers.current[key] = window.setTimeout(() => saveInstruction(key), 700)
+                    }}
+                    onBlur={() => {
+                      focusedRef.current.delete(key)
+                      saveInstruction(key)
+                    }}
+                  />
+                  <small id={`${key}-help`} className={layout.keyMeta}>{help}</small>
+                  {sectionErrors[key] && <div className={styles.error}>{sectionErrors[key]}</div>}
+                </div>
+              ))}
+            </section>
             <TtsSettings settings={settings.tts} error={sectionErrors.tts} save={patch => commitServer('tts', base => ({ ...base, tts: { ...base.tts, ...patch } }), { optimistic: false })} />
             <section className={layout.section} aria-labelledby="reviewer-heading">
               <div className={layout.sectionHead}><h2 id="reviewer-heading">Reviews</h2></div>
