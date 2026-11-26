@@ -406,6 +406,9 @@
   gap: 14px;
   font-size: 15px;
 }
+.mobileBody > * {
+  flex-shrink: 0;
+}
 .mobileBody .heading {
   font-size: 18px;
 }
