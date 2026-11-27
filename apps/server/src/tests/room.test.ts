@@ -1314,7 +1314,8 @@ test('MCP review dispatch returns an independent read-only task with the goal an
     assert.deepEqual([worker.provider, worker.model, worker.effort], ['gemini', 'gemini-4-carbon', 'high']);
     const prompt = live.get(worker.id)!.sent[0].text;
     assert.ok(prompt.includes(goal));
-    assert.match(prompt, /完成所有只读检索后，在最后一条回复中汇总完整评审结论、全部阻断和重要发现/);
+    assert.equal(prompt.match(/【阻断缺陷】/g)?.length, 1);
+    assert.match(prompt, /最后一条回复中汇总完整评审/);
     assert.match(prompt, /read_file.*list_dir.*grep_search.*find_by_name/);
     if (clean) assert.match(prompt, /工作区干净/);
     else for (const part of ['(staged)', '(unstaged)', '+staged text', '+unstaged text', 'new.txt']) assert.ok(prompt.includes(part), part);
@@ -1555,7 +1556,7 @@ for (const initial of [true, false]) {
       assert.doesNotMatch(await prompts(restored), /自动审核|自动派审/);
       for (const enabled of [!initial, initial]) {
         restored.hub.updateSettings({ reviewer: { autoReview: enabled } });
-        assert.match(await prompts(restored), enabled ? /独立对照需求与 diff/ : /停止自动派审/);
+        assert.match(await prompts(restored), enabled ? /派审 goal 只传精简任务上下文/ : /停止自动派审/);
         assert.doesNotMatch(await prompts(restored), /自动审核|自动派审/);
       }
       assert.equal(restored.room.state().members.codex!.id, leadId);

@@ -16,8 +16,8 @@ const busy = (s: Session) => s.status === 'running' || s.status === 'waiting_use
 const noRepeat = '以自己的身份独立发言。已有其他模型发言时，跳过共识，只补充遗漏、反例或替代方案。';
 const autoReviewProtocol = [
   '高风险 Room 改动自动审核：涉及数据库 schema、迁移或数据删除，权限或安全边界，Provider 协议或核心状态机，或横跨 shared、server、web 的中大型功能，均须审核。派 execute 时写明验证后暂不提交或上线；完成后直接调用 room_dispatch({ mode: "review", ... })，无需询问要不要审。未命中上述红线的样式或文案微调、配置改动、单点小修、提交或清理，验证后直接按用户授权收尾或上线。',
-  '派审 goal 写清需求目标、用户已确认的取舍、不做项与兼容边界、命中的红线和重点核查项。要求审核员独立对照需求与 diff，附文件行号证据，跳过无关风格问题。不要把执行者的自证总结当作既定事实转发。',
-  '审核无阻断缺陷时，按用户授权推进上线或收尾并一次性汇报；有明确缺陷直接派修，必要时复审。仅遇到需要用户拍板的业务或设计取舍时才打断用户。',
+  '派审 goal 只传精简任务上下文：摘录用户核心诉求原话及必要背景，写明已确认的约定、取舍、不做项、兼容与安全边界、变更基准（如 HEAD 或指定 commit）和命中的红线类别。如有执行者待核实信息，仅摘录可证伪的验证或兼容声明，以及执行中的妥协、异常或未测项。不要背书自证结论、转发长篇总结、猜测 bug、编写逐文件清单或重复通用审核规则。',
+  '仅对已证实的阻断缺陷直接派修，必要时复审。推测性风险或纯简化建议不自动派修；业务或设计取舍、大范围简化重构交用户决定。无阻断且无需用户决定时，按用户授权上线或收尾并一次性汇报。',
 ].join('\n');
 const providerName = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', 'agy-claude': 'Claude (AGY)', deepseek: 'DeepSeek' };
 export type RoomNoticeResolver = (session: Session, kind: Notice['kind']) => Pick<Notice, 'key' | 'path' | 'roomId' | 'title'> | undefined;
@@ -370,8 +370,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     try {
       hub.sendMessage(session.id, goal, [], caller ? { sessionId: caller } : 'user', [goal, evidence,
         mode === 'scout' && '只读调查。用不超过 1500 字总结发现，保留文件路径、行号与依据。',
-        mode === 'review' && '独立只读审核。完成所有只读检索后，在最后一条回复中汇总完整评审结论、全部阻断和重要发现及其依据。无需请求批准或向用户提问。',
-        mode === 'review' && caller && reviewInstructions.code,
+        mode === 'review' && '独立只读审核。在最后一条回复中汇总完整评审，待决定项交回 Room，无需向用户提问。',
+        mode === 'review' && reviewInstructions.code,
         mode === 'scout' && provider === 'codex' && '可读取本地文件，也可联网核查任务涉及的接口、数据库和日志。仅执行无副作用的 GET、SELECT 或日志读取，严禁任何写入或状态变更。受沙箱阻塞时，报告具体操作与错误。',
         readonly && provider !== 'codex' && '你没有终端命令执行权限。严禁调用 run_command、Bash 等命令执行工具、写文件或联网。',
         readonly && isAcpProvider(provider) && '可用 read_file / view_file 读文件，list_dir / list_directory 列目录，grep_search 搜索内容、find_by_name 搜索文件名，在整个项目中只读检索。',
@@ -565,7 +565,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         return { seq: user.seq };
       }
       const project = reviewWorkspace();
-      const goal = [reviewInstructions[kind], focus?.trim()].filter(Boolean).join('\n\n');
+      const goal = kind === 'code' ? focus?.trim() || title : [reviewInstructions[kind], focus?.trim()].filter(Boolean).join('\n\n');
       const start = (evidence?: string) => {
         awaitChallenge();
         if (reviewWorkspace().path !== project.path) throw new HubError(409, 'The project workspace changed');
