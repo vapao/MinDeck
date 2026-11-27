@@ -14,8 +14,10 @@ import { ConnectionBanner } from '../components/ConnectionBanner'
 import { ErrorCard } from '../components/ErrorCard'
 import { Loading } from '../components/Loading'
 import { ChangesPanel } from '../components/ChangesPanel'
+import { ContentDialog } from '../components/Dialog'
 import { useSidebarToggle } from '../components/ProjectSidebar'
 import { RoomMemoryDialog } from '../components/RoomMemoryDialog'
+import modal from '../components/Dialog.module.css'
 import icons from '../styles/IconButton.module.css'
 import { RoomTaskCard } from '../components/RoomTaskCard'
 import { LiveElapsed } from '../components/TurnRow'
@@ -86,6 +88,8 @@ function ActiveTaskRow({ worker, waiting, connected }: { worker: RoomState['task
 
 export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryResult<RoomSummary[]> }) {
   const [memoryOpen, setMemoryOpen] = useState(false)
+  const [newTopicOpen, setNewTopicOpen] = useState(false)
+  const resetInFlight = useRef(false)
   const client = useQueryClient()
   const { state, snapshot, prepend, notFound } = useRoomStream(roomId)
   const listed = rooms.data?.some((r) => r.roomId === roomId)
@@ -162,7 +166,12 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
     if (it.kind === 'task.completed') ends.set(it.payload.startedSeq, it)
   }
   const refreshRooms = () => { void client.invalidateQueries({ queryKey: ['rooms'] }) }
-  const reset = useMutation({ mutationFn: () => api.resetRoom(roomId), onSuccess: refreshRooms })
+  const reset = useMutation({
+    mutationFn: () => api.resetRoom(roomId),
+    onSuccess: () => { setNewTopicOpen(false); refreshRooms() },
+    onSettled: () => { resetInFlight.current = false },
+  })
+  const newTopicDisabled = !connected || active.length > 0 || reset.isPending
   const roomName = roomId === globalRoomId ? 'Global' : rooms.data?.find((r) => r.roomId === roomId)?.workspace?.alias ?? room?.workspace?.alias
   return <div ref={pageRef} className={styles.page}>
     <header className={styles.topbar}>
@@ -180,6 +189,21 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
       </div>
     </header>
     {room?.workspace && memoryOpen && <RoomMemoryDialog roomId={roomId} onClose={() => setMemoryOpen(false)} />}
+    {newTopicOpen && <ContentDialog title="Start a new topic?" onClose={() => setNewTopicOpen(false)}>
+      <form onSubmit={(e) => {
+        e.preventDefault()
+        if (newTopicDisabled || resetInFlight.current) return
+        resetInFlight.current = true
+        reset.mutate()
+      }}>
+        <div className={modal.message}>Room members will start with fresh conversation context. Your history and draft stay here, and existing tasks continue in the background.</div>
+        {reset.error && <div className={modal.message}><div role="alert" className={styles.error}>{reset.error.message}</div></div>}
+        <div className={modal.actions}>
+          <button type="button" className={modal.secondary} autoFocus disabled={reset.isPending} onClick={() => setNewTopicOpen(false)}>Cancel</button>
+          <button type="submit" className={modal.primary} disabled={newTopicDisabled}>{reset.isPending ? 'Starting…' : 'Start new topic'}</button>
+        </div>
+      </form>
+    </ContentDialog>}
     <div className={styles.body}><div className={styles.chat}>
     <ConnectionBanner connection={state.connection} replay={state.replay} />
     <div className={styles.viewport} ref={viewport} onScroll={(e) => {
@@ -224,7 +248,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
         if (!session) return null
         return <PendingCard key={r.id} request={r} session={session} alias={starts.get(session.roomStartedSeq ?? 0)?.payload.alias ?? workspaces.data?.find((w) => w.path === session.cwd)?.alias ?? (session.roomStartedSeq ? session.cwd.split('/').pop() : undefined)} />
       })}</div>}
-      {reset.error && <div role="alert" className={styles.error}>{reset.error.message}</div>}
+      {!newTopicOpen && reset.error && <div role="alert" className={styles.error}>{reset.error.message}</div>}
       {stop.error && <div className={styles.error}>{stop.error.message}</div>}
       {configure.error && <div role="alert" className={styles.error}>{configure.error.message}</div>}
       {settings.error && <div role="alert" className={styles.error}>{settings.error.message}</div>}
@@ -232,7 +256,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
       <RoomComposer skills={skills.data?.skills ?? []} workspace={room.workspace} desktop={desktop} hasConversation={room.hasConversation} roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} settings={settings.data} configuring={configure.isPending}
         onToggle={(p) => configure.mutate({ enabled: room.config.enabled.includes(p) ? room.config.enabled.filter((m) => m !== p) : [...room.config.enabled, p] })}
         connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
-        onNewTopic={() => reset.mutate()} resetting={reset.isPending}
+        onNewTopic={() => { reset.reset(); setNewTopicOpen(true) }} resetting={reset.isPending}
         onSent={() => { refreshRooms(); pinned.current = true; if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }} />
     </div></footer>}
     </div>

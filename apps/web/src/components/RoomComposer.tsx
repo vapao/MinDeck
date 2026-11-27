@@ -295,7 +295,7 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
             <button type="button" className={composer.fresh} onClick={() => openProjectFinder(workspace.path)} aria-label="Open in Finder" title="Open this project folder in Finder"><FolderOpen size={16} /></button>
             <button type="button" className={composer.fresh} onClick={() => openProjectTerminal(workspace.path)} aria-label="Open in Terminal" title="Open a terminal in this project"><SquareTerminal size={16} /></button>
           </>}
-          <button type="button" className={composer.fresh} aria-label="New topic"
+          <button type="button" className={composer.fresh} aria-label="New topic" aria-haspopup="dialog"
             title={running ? 'Wait for Room members to finish' : 'Start a new topic in this Room'} disabled={!connected || running || resetting}
             onClick={onNewTopic}><MessageSquarePlus size={16} /></button>
           {running && !hasDraft && !clarifying ? (

@@ -177,7 +177,7 @@ sequenceDiagram
 
 ### 5.3 手动开启新话题
 
-点击输入框底栏的 `New topic` 即追加一条 `topic.reset`，时间线保留分隔线两侧的消息和任务卡。成员处于 `running` 或 `waiting_user` 时按钮禁用，服务端也会返回 409。后台 Worker 可继续运行，仍可在原卡查看结果、处理审批。
+点击输入框底栏的 `New topic` 后，确认才会追加一条 `topic.reset`。时间线保留分隔线两侧的消息和任务卡，输入框保留草稿。成员处于 `running` 或 `waiting_user` 时按钮禁用，服务端也会返回 409。后台 Worker 可继续运行，仍可在原卡查看结果、处理审批。
 
 最近一条分隔线的 `seq` 是本 Room 自动补课的下界。若任务的 `task.started` 早于分隔线，其后抵达的完成记录仍会落库、更新原卡；该结果和运行提示均排除在新话题上下文之外，完成或重启恢复时也不会唤醒新话题 Lead。
 
@@ -261,7 +261,7 @@ WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, afterSeq }`。省�
    - 待处理审批/提问区（仅在后台任务 `waiting_user` 时固定浮现，内嵌原 `ApprovalCard` / `QuestionCard`）；
    - 成员出场栏（单行轻量无边框开关，选中用 `--accent-bg-2` / `--accent` 浅底高亮，展示 Lead 星标与实时额度百分比）；
    - 项目 Room 在行首或空白后的 `@` 弹出 Members 和 Files 两组，隐藏无匹配的组。成员与 `all` 按前缀匹配，文件按项目相对路径搜索。空查询或末尾的 `/` 列出该目录的直接子项，目录排在文件前。选目录可继续下钻；选文件插入相对路径及尾随空格，路径含空格时用双引号包裹；选成员插入 `@name `。上下键跨组移动，Enter / Tab 选择，Escape 关闭。Global Room 保留纯成员列表；
-   - 输入框底栏左侧是附件，右侧是 `New topic` 和一个共用按钮位。有非空白文字或附件时显示 Send，运行中也可以发送追加消息；草稿为空时，运行中显示 Stop，空闲时显示禁用的 Send。`New topic` 直接开启新话题，等待连接、成员忙碌或重置请求进行中时禁用。
+   - 输入框底栏左侧是附件，右侧是 `New topic` 和一个共用按钮位。有非空白文字或附件时显示 Send，运行中也可以发送追加消息；草稿为空时，运行中显示 Stop，空闲时显示禁用的 Send。`New topic` 打开确认弹窗，等待连接、成员忙碌或重置请求进行中时禁用。
    - 文字草稿、已上传附件和消息引用填充按 Room 隔离。Global 沿用 `draft:room` 和 `draft:room:attachments`，项目使用 `draft:room:<roomId>` 和 `draft:room:<roomId>:attachments`。
 
 ---
