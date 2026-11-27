@@ -20,21 +20,21 @@ const choices = {
 } as const
 type Kind = RoomReviewBody['kind']
 
-export function RoomWorkflows({ page, setPage, roomId, project, config, available, reviewer, hasConversation, disabled, running, onClarify, onStarted }: {
+export function RoomWorkflows({ page, setPage, roomId, topicId, project, config, available, reviewer, hasConversation, disabled, running, onClarify, onStarted }: {
   page: Kind | 'menu' | null; setPage: (page: Kind | 'menu' | null) => void
-  roomId: string; project: boolean; config: RoomConfig; available: RoomProvider[]; reviewer?: RoomProvider; hasConversation: boolean
+  topicId: string; roomId: string; project: boolean; config: RoomConfig; available: RoomProvider[]; reviewer?: RoomProvider; hasConversation: boolean
   running: boolean; disabled: boolean; onClarify: () => void; onStarted: () => void
 }) {
   const [selected, setSelected] = useState<RoomProvider>()
   const [focus, setFocus] = useState('')
   const panel = useRef<HTMLElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
-  const status = useQuery({ queryKey: ['roomReviewStatus', roomId], queryFn: () => api.roomReviewStatus(roomId),
+  const status = useQuery({     queryKey: ['roomReviewStatus', roomId], queryFn: () => api.roomReviewStatus(roomId, topicId),
     enabled: project && !!page && page !== 'plan' && page !== 'decision', refetchInterval: 5000 })
   const recommended = page === 'code' ? reviewer : defaultRoomReviewer(page === 'plan' ? 'plan' : 'simplify', config, available)
   const provider = available.find(p => p === (selected ?? recommended))
   const start = useMutation({
-    mutationFn: (body: RoomReviewBody) => api.startRoomReview(roomId, body),
+    mutationFn: (body: RoomReviewBody) => api.startRoomReview(roomId, topicId, body),
     onSuccess: () => { setPage(null); onStarted() },
     onError: () => { if (project) void status.refetch() },
   })

@@ -1,5 +1,4 @@
 import { useRoomDraft } from './session/drafts'
-import { useMarkRoomsSeen, useRoomSeen } from './session/roomSeen'
 import type { ReactNode } from 'react'
 import { globalRoomId, type RoomSummary } from '@mindeck/shared'
 import { useQuery } from '@tanstack/react-query'
@@ -43,7 +42,6 @@ export default function App() {
   const notifications = useNotifications(screenLock.locked)
 
   const rooms = useQuery({ queryKey: ['rooms'], queryFn: api.listRooms, ...readRetry, refetchInterval: 10_000 })
-  useMarkRoomsSeen(rooms.data, roomId)
   const pending = inboxCount(inbox.data)
   const primary = <PrimaryNavigation pathname={pathname} mobile={!desktop} pending={pending} rooms={rooms.data} now={rooms.dataUpdatedAt} />
   const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/sessions' ? <SessionListPage /> : <InboxPage />
@@ -159,8 +157,7 @@ function RoomLink({ room, current, mobile, now }: { room?: RoomSummary; current:
   const path = roomPath(id)
   const label = room?.workspace?.alias ?? 'Global'
   const detail = roomDetail(room, useRoomDraft(id))
-  const seen = useRoomSeen(id)
-  const unread = !current && seen !== null && (room?.lastNonUserSeq ?? 0) > Number(seen)
+  const unread = (room?.unread ?? 0) > 0
   return <a href={path} className={`${styles.primaryItem} ${styles.roomItem}`} data-on={current || undefined}
     aria-current={current ? 'page' : undefined} onClick={(e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return

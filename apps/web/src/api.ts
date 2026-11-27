@@ -44,20 +44,25 @@ export const fileTargetUrl = (target: FileTarget) => 'sessionId' in target
   ? '/api/sessions/' + encodeURIComponent(target.sessionId)
   : '/api/workspaces/' + encodeURIComponent(target.workspaceId)
 const roomUrl = (roomId: string) => '/api/rooms/' + encodeURIComponent(roomId)
+const topicUrl = (id: string, topicId: string) => roomUrl(id) + '/topics/' + encodeURIComponent(topicId)
+
 export const api = {
   listRooms: ({ signal, timeoutMs }: ReadOptions = {}) => request<RoomSummary[]>('/api/rooms', { signal, timeoutMs }),
-  resetRoom: (roomId: string) => request<{ seq: number }>(roomUrl(roomId) + '/reset', { method: 'POST' }),
-  room: (roomId: string, options?: ReadOptions) => request<RoomResponse>(roomUrl(roomId), options),
+  addTopic: (id: string) => request<{ id: string }>(roomUrl(id) + '/topics', { method: 'POST' }),
+  closeTopic: (id: string, topicId: string) => request<{ id: string }>(topicUrl(id, topicId), { method: 'DELETE' }),
+  readTopic: (id: string, topicId: string, seq: number) => request(topicUrl(id, topicId) + '/read', { method: 'POST', body: JSON.stringify({ seq }) }),
+  resetRoom: (id: string, topicId: string) => request<{ id: string }>(topicUrl(id, topicId) + '/reset', { method: 'POST' }),
+  room: (id: string, topicId: string, options?: ReadOptions) => request<RoomResponse>(topicUrl(id, topicId), options),
   roomMemories: (roomId: string) => request<RoomMemory[]>(roomUrl(roomId) + '/memories'),
   createMemory: (roomId: string, text: string) => request<RoomMemory>(roomUrl(roomId) + '/memories', { method: 'POST', body: JSON.stringify({ text }) }),
   updateMemory: (roomId: string, id: string, text: string) => request<{ ok: true }>(roomUrl(roomId) + '/memories/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify({ text }) }),
   deleteMemory: (roomId: string, id: string) => request<{ ok: true }>(roomUrl(roomId) + '/memories/' + encodeURIComponent(id), { method: 'DELETE' }),
-  roomEntries: (roomId: string, before: number) => request<RoomPage>(`${roomUrl(roomId)}/entries?beforeSeq=${before}`),
-  configureRoom: (roomId: string, body: UpdateRoomConfigBody) => request<RoomConfig>(roomUrl(roomId) + '/config', { method: 'PATCH', body: JSON.stringify(body) }),
-  roomReviewStatus: (roomId: string) => request<RoomReviewStatus>(roomUrl(roomId) + '/reviews/status'),
-  startRoomReview: (roomId: string, body: RoomReviewBody) => request(roomUrl(roomId) + '/reviews', { method: 'POST', body: JSON.stringify(body) }),
-  roomMessage: (roomId: string, body: RoomMessageBody) => request<RoomMessageResponse>(roomUrl(roomId) + '/messages', { method: 'POST', body: JSON.stringify(body) }),
-  interruptRoom: (roomId: string, provider?: RoomProvider) => request<InterruptResponse>(roomUrl(roomId) + '/interrupt', { method: 'POST', body: JSON.stringify({ provider }) }),
+  roomEntries: (roomId: string, topicId: string, before: number) => request<RoomPage>(`${topicUrl(roomId, topicId)}/entries?beforeSeq=${before}`),
+  configureRoom: (roomId: string, topicId: string, body: UpdateRoomConfigBody) => request<RoomConfig>(topicUrl(roomId, topicId) + '/config', { method: 'PATCH', body: JSON.stringify(body) }),
+  roomReviewStatus: (roomId: string, topicId: string) => request<RoomReviewStatus>(topicUrl(roomId, topicId) + '/reviews/status'),
+  startRoomReview: (roomId: string, topicId: string, body: RoomReviewBody) => request(topicUrl(roomId, topicId) + '/reviews', { method: 'POST', body: JSON.stringify(body) }),
+  roomMessage: (roomId: string, topicId: string, body: RoomMessageBody) => request<RoomMessageResponse>(topicUrl(roomId, topicId) + '/messages', { method: 'POST', body: JSON.stringify(body) }),
+  interruptRoom: (roomId: string, topicId: string, provider?: RoomProvider) => request<InterruptResponse>(topicUrl(roomId, topicId) + '/interrupt', { method: 'POST', body: JSON.stringify({ provider }) }),
   uploadRoomAttachment: (file: File) => {
     const form = new FormData()
     form.append('file', file)

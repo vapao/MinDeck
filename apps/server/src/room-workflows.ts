@@ -4,7 +4,7 @@ import type { Store } from './store/db';
 
 export const challengeKey = (roomId: string) => `room.${roomId}.independentChallenge`;
 export function isIndependentChallenger(store: Store, session: Session) {
-  return session.roomKind === 'advisor' && store.getState<{ sessionId: string }>(challengeKey(session.roomId ?? globalRoomId))?.sessionId === session.id;
+  return session.roomKind === 'advisor' && store.getState<{ sessionId: string }>(challengeKey(session.topicId ?? session.roomId ?? globalRoomId))?.sessionId === session.id;
 }
 
 const field = z.string().trim().max(4000);

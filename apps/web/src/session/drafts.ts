@@ -1,7 +1,8 @@
-import { globalRoomId, type Attachment } from '@mindeck/shared'
+import { type RoomSummary, type Attachment } from '@mindeck/shared'
+import { useQuery } from '@tanstack/react-query'
 import { useSyncExternalStore } from 'react'
 
-export const roomDraftKey = (roomId: string) => roomId === globalRoomId ? 'room' : 'room:' + roomId
+export const roomDraftKey = (topicId: string) => 'room-topic:' + topicId
 
 export const readDraft = (sessionId: string) => localStorage.getItem(`draft:${sessionId}`) ?? ''
 
@@ -19,12 +20,17 @@ export function saveDraftAttachments(key: string, attachments: Attachment[]) {
 }
 
 export function useRoomDraft(roomId: string) {
-  const key = roomDraftKey(roomId)
+  const { data: rooms } = useQuery<RoomSummary[]>({ queryKey: ['rooms'], enabled: false })
+  const topics = rooms?.find(room => room.roomId === roomId)?.topics
   return useSyncExternalStore(subscribe, () => {
-    const text = readDraft(key).trim()
-    if (text) return text.replace(/\s+/g, ' ').slice(0, 120)
-    const files: Attachment[] = JSON.parse(readDraft(key + ':attachments') || '[]')
-    return files.length > 1 ? `${files.length} attachments` : files[0]?.name ?? ''
+    for (const topic of topics ?? []) {
+      const key = roomDraftKey(topic.id)
+      const text = readDraft(key).trim()
+      if (text) return text.replace(/\s+/g, ' ').slice(0, 120)
+      const files: Attachment[] = JSON.parse(readDraft(key + ':attachments') || '[]')
+      if (files.length) return files.length > 1 ? `${files.length} attachments` : files[0]!.name
+    }
+    return ''
   })
 }
 

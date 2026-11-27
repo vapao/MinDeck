@@ -77,12 +77,12 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   const repositoryWrites = new Map<string, string>();
   const writeBlocked = (cwd: string) => [...repositoryWrites].find(([root]) => overlaps(root, workspacePath(cwd)))?.[1];
   const preparingRoomReviews = new Set<string>();
-  function repositoryBusyReason(root: string, operation: 'write' | 'review' = 'write', dispatchingLead?: string): string | undefined {
+  function repositoryBusyReason(root: string, operation: 'write' | 'review' = 'write'): string | undefined {
     if (writeBlocked(root)) return 'A file operation is already in progress';
     const path = workspacePath(root);
     const active = store.listSessions().filter(s =>
-      // Hub 数据目录可能在项目内；正在发起派审的 Lead 只讨论，不会修改文件。
-      s.id !== dispatchingLead &&
+      // 源码运行时，纯讨论成员的工作目录也可能位于仓库内。
+      s.roomKind !== 'lead' && s.roomKind !== 'advisor' &&
       (s.status === 'running' || s.status === 'waiting_user' || (background.get(s.id) ?? 0) > 0) &&
       overlaps(path, workspacePath(s.cwd)));
     if (operation === 'review' && (active.some(s => s.roomKind === 'execute') ||
@@ -666,14 +666,14 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     },
     resolveSessionConfig,
     requireAvailable,
-    createSession(provider: Session['provider'], cwd: string, override: { model?: string; effort?: string; permissionMode?: PermissionMode; parentId?: string; scheduleId?: string; roomKind?: Session['roomKind']; roomId?: string } = {}): Session {
+    createSession(provider: Session['provider'], cwd: string, override: { model?: string; effort?: string; permissionMode?: PermissionMode; parentId?: string; scheduleId?: string; roomKind?: Session['roomKind']; roomId?: string; topicId?: string } = {}): Session {
       requireAvailable(provider);
       // cwd 只能是 UI 里添加过的工作区（方案 §11.3 allowlist）
       const discussion = override.roomKind === 'lead' || override.roomKind === 'advisor';
       if (!discussion && !store.getWorkspaceByPath(cwd)) throw new HubError(400, `cwd is not a registered workspace`);
       const { model, effort, permissionMode } = resolveSessionConfig(provider, override);
       const now = new Date().toISOString();
-      const session: Session = { id: randomUUID(), provider, cwd, providerSessionId: null, status: 'idle', title: null, model, effort, permissionMode, archivedAt: null, parentId: override.parentId ?? null, scheduleId: override.scheduleId ?? null, roomKind: override.roomKind ?? null, roomId: override.roomKind ? override.roomId ?? globalRoomId : null, spawnGranted: override.roomKind === 'lead', createdAt: now, updatedAt: now };
+      const session: Session = { id: randomUUID(), provider, cwd, providerSessionId: null, status: 'idle', title: null, model, effort, permissionMode, archivedAt: null, parentId: override.parentId ?? null, scheduleId: override.scheduleId ?? null, topicId: override.topicId, roomKind: override.roomKind ?? null, roomId: override.roomKind ? override.roomId ?? globalRoomId : null, spawnGranted: override.roomKind === 'lead', createdAt: now, updatedAt: now };
       store.createSession(session, discussion ? null : settings().sessionInstructions || null);
       return session;
     },
@@ -832,6 +832,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         scheduleId: null,
         roomKind: null,
         roomId: null,
+        topicId: null,
         roomStartedSeq: null,
         // 原地回退是替身不是分支；第一轮前分叉就是新对话，都不记来源
         forkedFrom: rewind || !lastStart ? null : { id: source.id, seq: kept.at(-1)!.seq },

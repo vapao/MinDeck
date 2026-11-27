@@ -166,7 +166,7 @@ export function registerTtsRoutes(app: FastifyInstance, store: Store, settings: 
   app.post<{ Body: TtsRequest }>('/api/tts', async (req) => {
     const ref = req.body;
     const valid = ref?.source === 'session' ? typeof ref.sessionId === 'string' && Number.isSafeInteger(ref.eventSeq)
-      : ref?.source === 'room' && typeof ref.roomId === 'string' && Number.isSafeInteger(ref.entrySeq);
+      : ref?.source === 'room' && typeof ref.roomId === 'string' && typeof ref.topicId === 'string' && Number.isSafeInteger(ref.entrySeq);
     if (!valid) throw new HubError(400, 'Expected an assistant message reference');
     if (ref.mode !== undefined && ref.mode !== 'summary' && ref.mode !== 'full') throw new HubError(400, 'Invalid read aloud mode');
     const key = store.getTtsKey();

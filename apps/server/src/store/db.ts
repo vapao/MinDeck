@@ -16,7 +16,6 @@ const nonUserRoomKinds = "('assistant'),('task.started'),('task.completed'),('er
 function roomPreview(entry: RoomEntry): string | null {
   let text: string;
   switch (entry.kind) {
-    case 'topic.reset': return null;
     case 'user': text = entry.payload.text.trim() || entry.payload.attachments.map((a) => a.name).join(', '); break;
     case 'assistant': text = entry.payload.text; break;
     case 'task.started': text = entry.payload.title || entry.payload.goal; break;
@@ -163,7 +162,7 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
     }
   }
 
-  // 重建 CHECK 和复合主键。复制原 seq，使任务引用、成员游标和 FTS rowid 继续指向同一条记录。
+  // 旧 Room 时间线及成员游标在同一事务内重建，项目记忆和普通会话独立保存。
   transaction(() => {
     if (!sessionCols.has('room_id')) db.exec(`
       ALTER TABLE sessions ADD COLUMN room_id TEXT;
@@ -193,25 +192,31 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       }
       db.exec('DELETE FROM room_memories WHERE room_id IS NULL');
     }
-    const oldEntries = legacy('room_entries');
-    const oldMembers = legacy('room_members');
-    if (oldEntries) db.exec(`
+    if (!sessionCols.has('topic_id')) db.exec('ALTER TABLE sessions ADD COLUMN topic_id TEXT');
+    const entryColumns = db.prepare('PRAGMA table_info(room_entries)').all();
+    if (entryColumns.length && !entryColumns.some(c => c.name === 'topic_id')) db.exec(`
       DROP VIEW IF EXISTS room_search_text;
-      DROP TRIGGER IF EXISTS room_index_entry;
       DROP TABLE IF EXISTS room_fts;
-      ALTER TABLE room_entries RENAME TO old_room_entries;
+      DROP TABLE room_entries;
+      DROP TABLE IF EXISTS room_members;
+      DELETE FROM settings WHERE key GLOB 'room.*independentChallenge' OR key GLOB 'room.*lastDeliveredResult' OR key GLOB 'room.*lastDispatch.*';
     `);
-    if (oldMembers) db.exec('ALTER TABLE room_members RENAME TO old_room_members');
     db.exec(`
+      CREATE TABLE IF NOT EXISTS room_topics (
+        id TEXT PRIMARY KEY, room_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','closed')),
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT, read_seq INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS room_active_topics ON room_topics(room_id,status);
       CREATE TABLE IF NOT EXISTS room_entries (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        room_id TEXT NOT NULL DEFAULT 'global',
-        kind TEXT NOT NULL CHECK (kind IN ('user','assistant','task.started','task.completed','error','topic.reset')),
+        room_id TEXT NOT NULL, topic_id TEXT NOT NULL REFERENCES room_topics(id),
+        kind TEXT NOT NULL CHECK (kind IN ('user','assistant','task.started','task.completed','error')),
         provider TEXT, model TEXT, session_id TEXT, payload TEXT NOT NULL, created_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS room_members (
-        room_id TEXT NOT NULL DEFAULT 'global', provider TEXT NOT NULL, session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
-        last_synced_seq INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY(room_id,provider)
+        room_id TEXT NOT NULL, topic_id TEXT NOT NULL REFERENCES room_topics(id), provider TEXT NOT NULL, session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+        last_synced_seq INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY(topic_id,provider)
       );
     `);
     const memberColumns = db.prepare('PRAGMA table_info(room_members)').all();
@@ -221,19 +226,9 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
     if (!memberColumns.some((c) => c.name === 'instructions_hash')) {
       db.exec('ALTER TABLE room_members ADD COLUMN instructions_hash TEXT');
     }
-    if (oldEntries) db.exec(`
-      INSERT INTO room_entries(seq,kind,provider,model,session_id,payload,created_at)
-        SELECT seq,kind,provider,model,session_id,payload,created_at FROM old_room_entries;
-      DROP TABLE old_room_entries;
-    `);
-    if (oldMembers) db.exec(`
-      INSERT INTO room_members(provider,session_id,last_synced_seq,updated_at)
-        SELECT provider,session_id,last_synced_seq,updated_at FROM old_room_members;
-      DROP TABLE old_room_members;
-    `);
     db.exec(`
-      CREATE INDEX IF NOT EXISTS room_timeline ON room_entries(room_id,seq);
-      CREATE INDEX IF NOT EXISTS idx_room_timeline_room_kind_seq ON room_entries(room_id,kind,seq);
+      CREATE INDEX IF NOT EXISTS room_timeline ON room_entries(topic_id,seq);
+      CREATE INDEX IF NOT EXISTS idx_room_timeline_room_kind_seq ON room_entries(topic_id,kind,seq);
       CREATE TRIGGER IF NOT EXISTS room_entries_no_update BEFORE UPDATE ON room_entries
         BEGIN SELECT RAISE(ABORT, 'room_entries is append-only'); END;
       CREATE TRIGGER IF NOT EXISTS room_entries_no_delete BEFORE DELETE ON room_entries
@@ -286,8 +281,8 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
   }
 
   const insertSession = db.prepare(
-    `INSERT INTO sessions (id, provider, cwd, provider_session_id, status, model, effort, permission_mode, parent_id, schedule_id, global_instructions, room_kind, room_id, room_started_seq, spawn_granted_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO sessions (id, provider, cwd, provider_session_id, status, model, effort, permission_mode, parent_id, schedule_id, global_instructions, room_kind, room_id, topic_id, room_started_seq, spawn_granted_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   // 已保存的标题优先，缺省时在读取时取首条用户消息。
   const sessionColumns = `sessions.*, (
@@ -398,6 +393,7 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
     archivedAt: (r.archived_at as string | null) ?? null,
     parentId: (r.parent_id as string | null) ?? null,
     scheduleId: (r.schedule_id as string | null) ?? null,
+    topicId: r.topic_id as string | null,
     roomId: r.room_id as string | null,
     roomKind: r.room_kind as Session['roomKind'],
     roomStartedSeq: r.room_started_seq as number | null,
@@ -476,59 +472,77 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       session.id, session.provider, session.cwd, session.providerSessionId,
       session.status, session.model, session.effort, session.permissionMode,
       session.parentId, session.scheduleId ?? null, sessionInstructions,
-      session.roomKind ?? null, session.roomId ?? (session.roomKind ? globalRoomId : null), session.roomStartedSeq ?? null, session.roomKind === 'lead' ? session.createdAt : null, session.createdAt, session.updatedAt,
+      session.roomKind ?? null, session.roomId ?? (session.roomKind ? globalRoomId : null), session.topicId ?? null, session.roomStartedSeq ?? null, session.roomKind === 'lead' ? session.createdAt : null, session.createdAt, session.updatedAt,
     );
   }
 
   const roomEntry = (r: Record<string, unknown>): RoomEntry => ({
-    roomId: r.room_id, seq: r.seq, kind: r.kind, provider: r.provider, model: r.model, sessionId: r.session_id,
+    roomId: r.room_id, topicId: r.topic_id, seq: r.seq, kind: r.kind, provider: r.provider, model: r.model, sessionId: r.session_id,
     payload: JSON.parse(r.payload as string), createdAt: r.created_at,
   }) as RoomEntry;
+  function newTopic(roomId: string, id: string = randomUUID()) {
+    const now = new Date().toISOString();
+    db.prepare('INSERT INTO room_topics(id,room_id,created_at,updated_at) VALUES (?,?,?,?)').run(id, roomId, now, now);
+    return id;
+  }
+  function activeTopics(roomId: string) {
+    const query = db.prepare("SELECT id,title,read_seq AS readSeq FROM room_topics WHERE room_id=? AND status='active' ORDER BY rowid ASC");
+    if (!query.get(roomId)) newTopic(roomId, db.prepare("SELECT 1 FROM room_topics WHERE id=?").get(roomId) ? randomUUID() : roomId);
+    return query.all(roomId) as { id: string; title: string; readSeq: number }[];
+  }
+  function topicRoomId(topicId: string) {
+    const row = db.prepare("SELECT room_id FROM room_topics WHERE id=? AND status='active'").get(topicId);
+    if (row) return row.room_id as string;
+    // 直接写入首个话题的调用方也走懒初始化。
+    newTopic(topicId, topicId);
+    return topicId;
+  }
   return {
-    transaction,
-    appendRoomEntry<K extends keyof RoomPayloads>(roomId: string, kind: K, payload: RoomPayloads[K], session?: Session, model = session?.model ?? null): RoomEntry<K> {
-      const row = db.prepare('INSERT INTO room_entries (room_id,kind,payload,session_id,provider,model,created_at) VALUES (?,?,?,?,?,?,?) RETURNING *')
-        .get(roomId, kind, JSON.stringify(payload), session?.id ?? null, session?.provider ?? null, model, new Date().toISOString())!;
-      return roomEntry(row) as RoomEntry<K>;
+    transaction, newTopic, activeTopics,
+    topicUnread(id: string, seq: number) { return Number(db.prepare("SELECT count(*) AS n FROM room_entries WHERE topic_id=? AND seq>? AND kind!='user'").get(id, seq)!.n); },
+    markTopicRead(id: string, seq: number) {
+      db.prepare('UPDATE room_topics SET read_seq=max(read_seq,?) WHERE id=?').run(seq, id);
     },
-    hasRoomReply(roomId: string, id: string, messageId: string) {
-      return !!db.prepare("SELECT 1 FROM room_entries WHERE room_id=? AND kind='assistant' AND session_id=? AND json_extract(payload,'$.messageId')=?").get(roomId, id, messageId);
+    closeTopic(id: string) {
+      const now = new Date().toISOString();
+      db.prepare("UPDATE room_topics SET status='closed',closed_at=?,updated_at=? WHERE id=?").run(now, now, id);
+      db.prepare('DELETE FROM room_members WHERE topic_id=?').run(id);
+      db.prepare('DELETE FROM settings WHERE key=? OR instr(key,?)=1').run(`room.${id}.lastDeliveredResult`, `room.${id}.lastDispatch.`);
     },
-    lastRoomResultSeq(roomId: string, topicFloorSeq: number) {
-      return Number(db.prepare("SELECT max(seq) AS seq FROM room_entries WHERE room_id=? AND kind='task.completed' AND json_extract(payload,'$.startedSeq') > ?").get(roomId, topicFloorSeq)!.seq);
+    appendRoomEntry<K extends keyof RoomPayloads>(topicId: string, kind: K, payload: RoomPayloads[K], session?: Session, model = session?.model ?? null): RoomEntry<K> {
+      const append = () => {
+        const row = db.prepare('INSERT INTO room_entries (room_id,topic_id,kind,payload,session_id,provider,model,created_at) VALUES (?,?,?,?,?,?,?,?) RETURNING *')
+          .get(topicRoomId(topicId), topicId, kind, JSON.stringify(payload), session?.id ?? null, session?.provider ?? null, model, new Date().toISOString())!;
+        const entry = roomEntry(row);
+        const title = entry.kind === 'user' ? (markdownPreview(entry.payload.text.trim().split(/[。！？!?\n]|\.\s/)[0] ?? '') || entry.payload.attachments[0]?.name || '').replace(/\s+/g, ' ').slice(0, 48) : '';
+        db.prepare("UPDATE room_topics SET updated_at=?,title=CASE WHEN title='' THEN ? ELSE title END WHERE id=?").run(entry.createdAt, title, topicId);
+        return entry as RoomEntry<K>;
+      };
+      return db.isTransaction ? append() : transaction(append);
     },
-    roomHistorySummary(roomId: string) {
-      const row = db.prepare('SELECT * FROM room_entries WHERE room_id=? ORDER BY seq DESC LIMIT 1').get(roomId);
+    hasRoomReply(topicId: string, id: string, messageId: string) {
+      return !!db.prepare("SELECT 1 FROM room_entries WHERE topic_id=? AND kind='assistant' AND session_id=? AND json_extract(payload,'$.messageId')=?").get(topicId, id, messageId);
+    },
+    lastRoomResultSeq(topicId: string) {
+      return Number(db.prepare("SELECT max(seq) AS seq FROM room_entries WHERE topic_id=? AND kind='task.completed'").get(topicId)!.seq);
+    },
+    roomHistorySummary(topicId: string) {
+      const row = db.prepare('SELECT * FROM room_entries WHERE topic_id=? ORDER BY seq DESC LIMIT 1').get(topicId);
       if (!row) return { lastSeq: 0, lastEntryAt: null, lastNonUserSeq: 0, lastPreview: null };
       const last = roomEntry(row);
-      // 各 kind 只取索引末尾的一条，避免沿时间线倒扫连续的用户消息和话题分隔线。
-      const nonUser = last.kind === 'user' || last.kind === 'topic.reset'
+      // 各 kind 只取索引末尾的一条，避免沿时间线倒扫连续的用户消息。
+      const nonUser = last.kind === 'user'
         ? db.prepare(`WITH kinds(kind) AS (VALUES ${nonUserRoomKinds})
-            SELECT max((SELECT max(seq) FROM room_entries e WHERE e.room_id=? AND e.kind=kinds.kind)) AS seq FROM kinds`).get(roomId)!.seq
+            SELECT max((SELECT max(seq) FROM room_entries e WHERE e.topic_id=? AND e.kind=kinds.kind)) AS seq FROM kinds`).get(topicId)!.seq
         : last.seq;
-      let preview: RoomEntry | undefined = last;
-      if (last.kind === 'task.completed') {
-        const floor = this.topicFloorSeq(roomId);
-        // 旧话题的任务仍会结算到原卡，摘要保留新话题最近的动态。
-        if (last.payload.startedSeq <= floor) {
-          const current = db.prepare(`WITH kinds(kind) AS (VALUES ('user'),${nonUserRoomKinds})
-            SELECT * FROM room_entries WHERE seq=(SELECT max((SELECT max(seq) FROM room_entries e
-              WHERE e.room_id=? AND e.kind=kinds.kind AND e.seq>?
-              AND (kinds.kind!='task.completed' OR json_extract(e.payload,'$.startedSeq')>?))) FROM kinds)`).get(roomId, floor, floor);
-          preview = current && roomEntry(current);
-        }
-      }
       return { lastSeq: last.seq, lastEntryAt: last.createdAt, lastNonUserSeq: Number(nonUser ?? 0),
-        lastPreview: preview ? roomPreview(preview) : null };
+        lastPreview: roomPreview(last)       };
     },
-    topicFloorSeq(roomId: string) {
-      return Number(db.prepare("SELECT max(seq) AS seq FROM room_entries WHERE room_id=? AND kind='topic.reset'").get(roomId)!.seq);
+    roomHasConversation(topicId: string) {
+      return !!db.prepare("SELECT 1 FROM room_entries WHERE topic_id=? AND kind IN ('user','assistant') LIMIT 1").get(topicId);
     },
-    roomHasConversation(roomId: string) {
-      return !!db.prepare("SELECT 1 FROM room_entries WHERE room_id=? AND seq > ? AND kind IN ('user','assistant') LIMIT 1").get(roomId, this.topicFloorSeq(roomId));
-    },
-    roomPage(roomId: string, before: number, limit: number) {
-      const rows = db.prepare('SELECT * FROM room_entries WHERE room_id=? AND seq < ? ORDER BY seq DESC LIMIT ?').all(roomId, before, limit + 1);
+    roomPage(topicId: string, before: number, limit: number) {
+      const rows = db.prepare('SELECT * FROM room_entries WHERE topic_id=? AND seq < ? ORDER BY seq DESC LIMIT ?').all(topicId, before, limit + 1);
       return { entries: rows.slice(0, limit).reverse().map(roomEntry), hasMore: rows.length > limit };
     },
     searchRoomHistory(roomId: string, query: string, limit: number) {
@@ -546,48 +560,48 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       const newer = db.prepare('SELECT * FROM room_entries WHERE room_id=? AND seq >= ? ORDER BY seq LIMIT ?').all(roomId, seq, limit - before);
       return [...older.reverse(), ...newer].map(roomEntry);
     },
-    *roomAfter(roomId: string, seq: number) {
-      for (const row of db.prepare('SELECT * FROM room_entries WHERE room_id=? AND seq > ? ORDER BY seq').iterate(roomId, seq)) yield roomEntry(row);
+    *roomAfter(topicId: string, seq: number) {
+      for (const row of db.prepare('SELECT * FROM room_entries WHERE topic_id=? AND seq > ? ORDER BY seq').iterate(topicId, seq)) yield roomEntry(row);
     },
-    *roomContext(roomId: string, topicFloorSeq: number, after: number, through: number) {
+    *roomContext(topicId: string, after: number, through: number) {
       // 按 seq 归并三段索引，调用方取够上下文后即可停止，不必排序整个话题。
       const rows = db.prepare(`WITH entries AS (
-          SELECT * FROM room_entries INDEXED BY idx_room_timeline_room_kind_seq WHERE room_id=? AND seq > ? AND seq <= ?
+          SELECT * FROM room_entries INDEXED BY idx_room_timeline_room_kind_seq WHERE topic_id=? AND seq > ? AND seq <= ?
         )
         SELECT * FROM entries WHERE kind='user'
         UNION ALL SELECT * FROM entries WHERE kind='assistant'
-        UNION ALL SELECT * FROM entries WHERE kind='task.completed' AND json_extract(payload,'$.startedSeq') > ?
+        UNION ALL SELECT * FROM entries WHERE kind='task.completed'
         ORDER BY seq DESC`);
-      for (const row of rows.iterate(roomId, Math.max(after, topicFloorSeq), through, topicFloorSeq)) yield roomEntry(row);
+      for (const row of rows.iterate(topicId, after, through)) yield roomEntry(row);
     },
-    roomMembers(roomId?: string) {
+    roomMembers(topicId?: string) {
       const sql = 'SELECT room_id AS roomId,provider,session_id AS sessionId,last_synced_seq AS lastSyncedSeq,instructions_hash AS instructionsHash,auto_review_sent AS autoReviewSent FROM room_members WHERE session_id IS NOT NULL';
-      return (roomId === undefined ? db.prepare(sql).all() : db.prepare(sql + ' AND room_id=?').all(roomId)) as
+      return (topicId === undefined ? db.prepare(sql).all() : db.prepare(sql + ' AND topic_id=?').all(topicId)) as
         { roomId: string; provider: RoomProvider; sessionId: string; lastSyncedSeq: number; instructionsHash: string | null; autoReviewSent: number }[];
     },
-    syncRoomMember(roomId: string, provider: RoomProvider, id: string, seq: number, instructionsHash: string | null = null, autoReviewSent = false) {
-      db.prepare(`INSERT INTO room_members (room_id,provider,session_id,last_synced_seq,updated_at,instructions_hash,auto_review_sent) VALUES (?,?,?,?,?,?,?)
-        ON CONFLICT(room_id,provider) DO UPDATE SET session_id=excluded.session_id,last_synced_seq=excluded.last_synced_seq,updated_at=excluded.updated_at,instructions_hash=excluded.instructions_hash,auto_review_sent=excluded.auto_review_sent`)
-        .run(roomId, provider, id, seq, new Date().toISOString(), instructionsHash, Number(autoReviewSent));
+    syncRoomMember(topicId: string, provider: RoomProvider, id: string, seq: number, instructionsHash: string | null = null, autoReviewSent = false) {
+      db.prepare(`INSERT INTO room_members (room_id,topic_id,provider,session_id,last_synced_seq,updated_at,instructions_hash,auto_review_sent) VALUES (?,?,?,?,?,?,?,?)
+        ON CONFLICT(topic_id,provider) DO UPDATE SET session_id=excluded.session_id,last_synced_seq=excluded.last_synced_seq,updated_at=excluded.updated_at,instructions_hash=excluded.instructions_hash,auto_review_sent=excluded.auto_review_sent`)
+        .run(topicRoomId(topicId), topicId, provider, id, seq, new Date().toISOString(), instructionsHash, Number(autoReviewSent));
     },
-    openRoomTasks(roomId: string) {
+    openRoomTasks(topicId: string) {
       // startedSeq 写入 JSON 时是整数。+ 保留 seq 的整数值，去掉列亲和性，让 SQLite 能按 room_task_end 点查。
-      return db.prepare(`SELECT s.* FROM room_entries s WHERE s.room_id=? AND s.kind='task.started' AND NOT EXISTS
+      return db.prepare(`SELECT s.* FROM room_entries s WHERE s.topic_id=? AND s.kind='task.started' AND NOT EXISTS
         (SELECT 1 FROM room_entries e WHERE e.kind='task.completed' AND json_extract(e.payload,'$.startedSeq') = +s.seq) ORDER BY s.seq`)
-        .all(roomId).map((r) => roomEntry(r) as RoomEntry<'task.started'>);
+        .all(topicId).map((r) => roomEntry(r) as RoomEntry<'task.started'>);
     },
     openRoomTaskPaths(mode: 'review' | 'execute'): string[] {
-      return db.prepare(`SELECT DISTINCT s.cwd FROM sessions s JOIN room_entries r ON r.seq=s.room_started_seq
+      return db.prepare(`SELECT DISTINCT s.cwd FROM sessions s JOIN room_entries r ON r.seq=s.room_started_seq AND r.topic_id=s.topic_id
         WHERE json_extract(r.payload,'$.mode')=? AND NOT EXISTS
         (SELECT 1 FROM room_entries e WHERE e.kind='task.completed' AND json_extract(e.payload,'$.startedSeq') = +r.seq)`)
         .all(mode).map(row => row.cwd as string);
     },
-    recentRoomTasks(roomId: string) {
-      const ends = db.prepare("SELECT * FROM room_entries WHERE room_id=? AND kind='task.completed' ORDER BY seq DESC LIMIT 20").all(roomId);
-      const startBySeq = db.prepare("SELECT * FROM room_entries WHERE room_id=? AND seq=? AND kind='task.started'");
+    recentRoomTasks(topicId: string) {
+      const ends = db.prepare("SELECT * FROM room_entries WHERE topic_id=? AND kind='task.completed' ORDER BY seq DESC LIMIT 20").all(topicId);
+      const startBySeq = db.prepare("SELECT * FROM room_entries WHERE topic_id=? AND seq=? AND kind='task.started'");
       return ends.map((row) => {
         const end = roomEntry(row) as RoomEntry<'task.completed'>;
-        const start = roomEntry(startBySeq.get(roomId, end.payload.startedSeq)!) as RoomEntry<'task.started'>;
+        const start = roomEntry(startBySeq.get(topicId, end.payload.startedSeq)!) as RoomEntry<'task.started'>;
         return { start, end, sessionAvailable: !!selectSession.get(start.sessionId!) };
       });
     },
@@ -884,7 +898,7 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
     getTtsText(ref: TtsReference): string | undefined {
       const row = ref.source === 'session'
         ? db.prepare("SELECT json_extract(payload,'$.text') AS text FROM events WHERE session_id=? AND seq=? AND type='message.completed'").get(ref.sessionId, ref.eventSeq)
-        : db.prepare("SELECT json_extract(payload,'$.text') AS text FROM room_entries WHERE room_id=? AND seq=? AND kind='assistant'").get(ref.roomId, ref.entrySeq);
+        : db.prepare("SELECT json_extract(payload,'$.text') AS text FROM room_entries WHERE room_id=? AND topic_id=? AND seq=? AND kind='assistant'").get(ref.roomId, ref.topicId, ref.entrySeq);
       return row?.text as string | undefined;
     },
     getDeepseekApiKey(): string {

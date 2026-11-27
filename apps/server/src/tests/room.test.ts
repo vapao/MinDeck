@@ -97,7 +97,7 @@ test('worker decisions go to the dispatching Room; only the final Lead reply ann
   reply(lead.id, 'dispatched');
   const approval = hub.createPending(worker.sessionId, { kind: 'approval', toolName: 'Edit', input: { file_path: 'app.ts' }, toolUseId: 'edit',
     suggestions: [], sessionAllowPatterns: [] }, new AbortController().signal);
-  const target = { type: 'notice', key: 'room:项目 A', path: '/room/%E9%A1%B9%E7%9B%AE%20A', roomId };
+  const target = { type: 'notice', key: 'room:项目 A:项目 A', path: '/room/%E9%A1%B9%E7%9B%AE%20A?topic=%E9%A1%B9%E7%9B%AE%20A', roomId };
   assert.deepEqual(notices, [{ ...target, sessionId: worker.sessionId, kind: 'waiting', title: '⏳ Alpha · Claude', body: 'Edit app.ts' }]);
   hub.resolvePending(room.state().pendingRequests[0].id, { kind: 'approval', decision: 'allow_once' });
   await approval;
@@ -126,11 +126,6 @@ test('Room list pins Global, orders active projects, and tracks replies separate
   store.appendRoomEntry('older', 'error', { message: 'Unavailable' });
   assert.deepEqual(ids(), ['global', 'older', 'w', 'empty']);
   t.mock.timers.tick(1000);
-  const reset = store.appendRoomEntry('w', 'topic.reset', {});
-  assert.deepEqual(ids(), ['global', 'w', 'older', 'empty']);
-  assert.equal(summary().lastNonUserSeq, start.seq);
-  assert.equal(summary().lastSeq, reset.seq);
-  assert.equal(summary().lastPreview, null);
   const reply = store.appendRoomEntry('w', 'assistant', { text: '## **Checked**\n- [release](https://example.org)   `build_id`',
     messageId: 'm', durationMs: null, costUsd: null });
   assert.equal(summary().lastPreview, 'Checked release build_id');
@@ -140,13 +135,13 @@ test('Room list pins Global, orders active projects, and tracks replies separate
   assert.equal(summary().lastNonUserSeq, reply.seq);
   const late = store.appendRoomEntry('w', 'task.completed', { ...start.payload, startedSeq: start.seq, outcome: 'failed', summary: 'Old failure' });
   assert.equal(summary().lastNonUserSeq, late.seq);
-  assert.equal(summary().lastPreview, 'Follow up');
+  assert.equal(summary().lastPreview, 'Old failure');
   const error = store.appendRoomEntry('w', 'error', { message: 'a'.repeat(300) });
   assert.equal(summary().lastNonUserSeq, error.seq);
   assert.equal(summary().lastPreview, 'a'.repeat(119) + '…');
 });
 
-test('Room summaries find every non-user, non-reset kind across trailing user entries and topic resets', (t) => {
+test('Room summaries find every non-user kind across trailing user entries', (t) => {
   const { store, project } = fixture(t);
   const task = { mode: 'execute', workspace: project, alias: 'Project', title: 'task.started', goal: 'Check' } as const;
   const start = store.appendRoomEntry('w', 'task.started', task);
@@ -155,13 +150,11 @@ test('Room summaries find every non-user, non-reset kind across trailing user en
     'task.started': task,
     'task.completed': { ...task, startedSeq: start.seq, outcome: 'completed', summary: 'task.completed' },
     error: { message: 'error' },
-  } satisfies Omit<RoomPayloads, 'user' | 'topic.reset'>;
+  } satisfies Omit<RoomPayloads, 'user'>;
   for (const kind of Object.keys(payloads) as (keyof typeof payloads)[]) {
     const entry = store.appendRoomEntry('w', kind, payloads[kind]);
     store.appendRoomEntry('w', 'user', { text: 'next', attachments: [] });
     store.appendRoomEntry('global', 'error', { message: 'another room' });
-    assert.equal(store.roomHistorySummary('w').lastNonUserSeq, entry.seq, kind);
-    store.appendRoomEntry('w', 'topic.reset', {});
     assert.equal(store.roomHistorySummary('w').lastNonUserSeq, entry.seq, kind);
   }
 });
@@ -202,7 +195,7 @@ test('two members ending in the same event loop emit one completion for the Glob
   reply(codex!.id, 'first');
   reply(claude!.id, 'last');
   await setImmediate();
-  assert.deepEqual(notices, [{ type: 'notice', kind: 'completed', key: 'room:global', roomId: 'global', path: '/room',
+  assert.deepEqual(notices, [{     type: 'notice', kind: 'completed', key: 'room:global:global', roomId: 'global', path: '/room?topic=global',
     title: '✅ Global Room', body: 'last', sessionId: claude!.id }]);
 });
 
@@ -243,7 +236,7 @@ test('Room questions, secrets and member failures arrive immediately even while 
   await room.interrupt('codex');
   await setImmediate();
   assert.equal(notices.length, 3);
-  assert.ok(notices.every((n) => n.key === 'room:global' && n.path === '/room' && n.roomId === 'global'));
+  assert.ok(notices.every((n) => n.key === 'room:global:global' && n.path === '/room?topic=global' && n.roomId === 'global'));
 });
 
 test('a completed Room message is published before dispatch and is not duplicated at turn end or recovery', async (t) => {
@@ -509,17 +502,12 @@ test('a hot member excludes its own long reply from catch-up while a replacement
   assert.match(live.get(replacement.id)!.sent[0].text, /recent answer/);
 });
 
-test('Room history backfills R1 and indexes new entries atomically, with literal trigram and short queries', (t) => {
+test('Room history indexes new entries atomically, with literal trigram and short queries', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'mindeck-room-index-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, 'room.db');
-  const legacy = new DatabaseSync(path);
-  legacy.exec(`CREATE TABLE room_entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, provider TEXT, model TEXT, session_id TEXT, payload TEXT, created_at TEXT)`);
-  legacy.prepare("INSERT INTO room_entries(kind,payload,created_at) VALUES('user',?,?)").run(JSON.stringify({
-    text: '轮换方案 contains "a+b" 50%_ and \\', attachments: [{ name: '会议照片.png' }],
-  }), new Date().toISOString());
-  legacy.close();
   let store = openStore(path);
+  const needle = store.appendRoomEntry('global', 'user', { text: '轮换方案 contains "a+b" 50%_ and ' + String.fromCharCode(92), attachments: [{ name: '会议照片.png' } as RoomPayloads['user']['attachments'][number]] });
   const reply = store.appendRoomEntry('global', 'assistant', { text: 'Timeline evidence', messageId: 'msg', durationMs: null, costUsd: null });
   const task = { workspace: '/code/fizee', alias: '测试工程', mode: 'scout' } as const;
   const start = store.appendRoomEntry('global', 'task.started', { ...task, title: 'unindexed', goal: 'unindexed' });
@@ -534,7 +522,7 @@ test('Room history backfills R1 and indexes new entries atomically, with literal
   try {
     for (const term of ['轮换方', '照片', '议', '会议照片', '"a+b"', '%_', '\\']) {
       const hits = store.searchRoomHistory('global', term, 2);
-      assert.deepEqual(hits.map((h) => h.seq), [1], term);
+      assert.deepEqual(hits.map((h) => h.seq), [needle.seq], term);
       assert.ok(String(hits[0].snippet).includes(term));
     }
     for (const term of ['测试工程', 'fizee', 'Recovered']) assert.deepEqual(store.searchRoomHistory('global', term, 2).map((h) => h.seq), [end.seq]);
@@ -835,15 +823,13 @@ test('recover wakes the current lead for an undelivered result only once across 
   } finally { recovered.close(); }
 });
 
-test('R1 migration preserves a delivered callback when the lead changes', async (t) => {
+test('Restart preserves a delivered callback when the lead changes', async (t) => {
   const { room, store, hub, attachments, root, project, reply } = fixture(t);
   await room.send({ text: 'start' });
   const lead = room.state().members.codex!;
   const task = await room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'inspect' });
   reply(task.sessionId, 'already returned');
   room.close();
-  // R1 只有 Codex 成员游标，没有独立回调序号。
-  store.deleteState('room.lastDeliveredResult');
   const upgraded = createRoom(store, hub, attachments, join(root, 'room'));
   try {
     upgraded.configure({ lead: 'claude' });
@@ -944,12 +930,14 @@ test('either ACP provider refreshes both quota groups while preserving native Cl
   assert.equal(reads, 2);
 });
 
-test('multi-Room migration preserves exact timeline seqs, native sessions, cursors and search on reopening', (t) => {
+for (const multiRoom of [false, true]) test(`Active Topics migration preserves durable data from the ${multiRoom ? 'multi-Room' : 'single-Room'} schema`, (t) => {
   const root = mkdtempSync(join(tmpdir(), 'mindeck-room-migration-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, 'legacy.db');
   const legacy = new DatabaseSync(path);
   legacy.exec(`
+    CREATE TABLE room_memories(id TEXT PRIMARY KEY,text TEXT,created_at TEXT,updated_at TEXT,room_id TEXT);
+    INSERT INTO room_memories VALUES ('m','keep me','then','then','w');
     CREATE TABLE sessions(id TEXT PRIMARY KEY, provider TEXT, cwd TEXT, provider_session_id TEXT, status TEXT, created_at TEXT, updated_at TEXT, room_kind TEXT);
     INSERT INTO sessions VALUES ('lead','codex','/room','native','idle','then','then','lead'), ('ordinary','codex','/project',NULL,'idle','then','then',NULL);
     CREATE TABLE room_members(provider TEXT PRIMARY KEY,session_id TEXT REFERENCES sessions(id),last_synced_seq INTEGER,updated_at TEXT);
@@ -964,29 +952,51 @@ test('multi-Room migration preserves exact timeline seqs, native sessions, curso
     INSERT INTO room_entries VALUES (7,'user',NULL,NULL,NULL,'{"text":"legacy needle","attachments":[]}','first'),
       (42,'assistant','codex','model','lead','{"text":"legacy reply","messageId":"m","durationMs":1,"costUsd":null}','last');
   `);
+  if (multiRoom) legacy.exec(`
+    ALTER TABLE sessions ADD COLUMN room_id TEXT;
+    UPDATE sessions SET room_id='w' WHERE id='lead';
+    ALTER TABLE room_entries ADD COLUMN room_id TEXT NOT NULL DEFAULT 'global';
+    UPDATE room_entries SET room_id='w' WHERE seq=42;
+    DROP TABLE room_members;
+    CREATE TABLE room_members(room_id TEXT NOT NULL,provider TEXT NOT NULL,session_id TEXT REFERENCES sessions(id),
+      last_synced_seq INTEGER,updated_at TEXT,auto_review_sent INTEGER DEFAULT 0,instructions_hash TEXT,PRIMARY KEY(room_id,provider));
+    INSERT INTO room_members VALUES ('w','codex','lead',42,'then',0,NULL),('global','codex',NULL,7,'then',0,NULL);
+    CREATE TABLE workspaces(id TEXT PRIMARY KEY,path TEXT UNIQUE,alias TEXT,created_at TEXT);
+    INSERT INTO workspaces VALUES ('w','/project','Project','then');
+    CREATE TABLE schedules(id TEXT PRIMARY KEY,config TEXT,next_run_at TEXT,last_run_at TEXT,last_session_id TEXT,last_error TEXT,created_at TEXT);
+    INSERT INTO schedules VALUES ('daily','{}',NULL,'then','ordinary',NULL,'then');
+    CREATE TABLE todos(id TEXT PRIMARY KEY,title TEXT,note TEXT,cwd TEXT,session_id TEXT,remind_on TEXT,created_at TEXT,done_at TEXT);
+    INSERT INTO todos VALUES ('todo','Follow up','','/project','ordinary',NULL,'then',NULL);
+    CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+    INSERT INTO settings VALUES ('defaults','{"roomInstructions":"Keep"}'),('room.lead','"codex"'),('room.w.lead','"claude"'),
+      ('room.independentChallenge','{}'),('room.w.lastDispatch.codex','{}'),('room.w.lastDeliveredResult','42');
+  `);
   legacy.close();
   const store = openStore(path);
   assert.equal(store.getSession('lead')?.providerSessionId, 'native');
-  assert.equal(store.getSession('lead')?.roomId, 'global');
+  assert.equal(store.getSession('lead')?.roomId, multiRoom ? 'w' : 'global');
   assert.equal(store.getSession('ordinary')?.roomId, null);
-  assert.deepEqual(store.roomMembers().map((m) => ({ ...m })), [{ roomId: 'global', provider: 'codex', sessionId: 'lead', lastSyncedSeq: 42, instructionsHash: null, autoReviewSent: 0 }]);
-  assert.deepEqual(store.roomPage('global', 100, 10).entries.map((e) => [e.seq, e.roomId, e.createdAt, e.payload]),
-    [[7, 'global', 'first', { text: 'legacy needle', attachments: [] }], [42, 'global', 'last', { text: 'legacy reply', messageId: 'm', durationMs: 1, costUsd: null }]]);
-  const reset = store.appendRoomEntry('global', 'topic.reset', {});
+  assert.deepEqual(store.roomMembers(), []);
+  assert.deepEqual(store.roomPage('global', 100, 10).entries, []);
+  assert.equal(store.listMemories('w')[0].text, 'keep me');
   const entry = store.appendRoomEntry('w', 'user', { text: 'other needle', attachments: [] });
-  assert.equal(reset.seq, 43);
-  assert.equal(entry.seq, 44);
   store.close();
   const reopened = openStore(path);
   t.after(() => reopened.close());
-  assert.deepEqual(reopened.searchRoomHistory('global', 'needle', 10).map((h) => h.seq), [7]);
-  assert.deepEqual(reopened.searchRoomHistory('w', 'needle', 10).map((h) => h.seq), [44]);
-  assert.equal(reopened.topicFloorSeq('global'), 43);
+  assert.deepEqual(reopened.searchRoomHistory('global', 'needle', 10), []);
+  assert.deepEqual(reopened.searchRoomHistory('w', 'needle', 10).map(h => h.seq), [entry.seq]);
   const db = new DatabaseSync(path);
   try {
-    assert.deepEqual(db.prepare("PRAGMA index_info('idx_room_timeline_room_kind_seq')").all().map((r) => r.name), ['room_id', 'kind', 'seq']);
-    assert.throws(() => db.exec('DELETE FROM room_entries WHERE seq=7'), /append-only/);
-    assert.throws(() => db.exec("UPDATE room_entries SET room_id='w' WHERE seq=7"), /append-only/);
+    if (multiRoom) {
+      assert.deepEqual(reopened.getWorkspace('w'), { id: 'w', path: '/project', alias: 'Project', createdAt: 'then' });
+      assert.equal(db.prepare("SELECT last_session_id FROM schedules WHERE id='daily'").get()?.last_session_id, 'ordinary');
+      assert.equal(db.prepare("SELECT title FROM todos WHERE id='todo'").get()?.title, 'Follow up');
+      assert.deepEqual(Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map(r => [r.key, JSON.parse(String(r.value))])),
+        { defaults: { roomInstructions: 'Keep' }, 'room.lead': 'codex', 'room.w.lead': 'claude' });
+    }
+    assert.deepEqual(db.prepare("PRAGMA index_info('idx_room_timeline_room_kind_seq')").all().map((r) => r.name), ['topic_id', 'kind', 'seq']);
+    assert.throws(() => db.exec('DELETE FROM room_entries WHERE seq>0'), /append-only/);
+    assert.throws(() => db.exec("UPDATE room_entries SET room_id='w' WHERE seq>0"), /append-only/);
   } finally { db.close(); }
 });
 
@@ -1012,7 +1022,7 @@ test('project and global Rooms isolate prompts, members, configuration, streams,
   const delta = { type: 'message.delta' as const, messageId: 'd', text: 'chunk' };
   live.get(globalLead.id)!.options.onEvent(delta);
   live.get(localLead.id)!.options.onEvent(delta);
-  assert.deepEqual(localFrames.filter((m) => m.type === 'room.delta'), [{ ...delta, type: 'room.delta', roomId: 'w', provider: 'codex' }]);
+  assert.deepEqual(localFrames.filter((m) => m.type === 'room.delta'), [{ ...delta, type: 'room.delta', topicId: 'w', roomId: 'w', provider: 'codex' }]);
   const client = await connect(localLead.id);
   async function call(name: string, args: Record<string, unknown>) {
     const result = await client.callTool({ name, arguments: args });
@@ -1111,52 +1121,63 @@ test('a new project Room defaults to its available lead independently of global 
   assert.deepEqual(room.config(), { lead: 'gemini', enabled: ['claude', 'gemini'] });
 });
 
-test('topic reset rejects busy members and cuts cold, hot and late-task context while keeping history searchable', async (t) => {
-  const { rooms, room, hub, store, live, reply, push } = fixture(t);
-  const local = rooms.get('w');
-  await room.send({ text: 'independent' });
-  await local.send({ text: 'old-topic question' });
-  const lead = local.state().members.codex!;
-  const worker = await local.dispatch(lead.id, { mode: 'execute', goal: 'old-topic job' });
-  assert.throws(() => local.reset(), { statusCode: 409 });
-  const approval = hub.createPending(lead.id, { kind: 'approval', toolName: 'test', toolUseId: 'a', input: {}, suggestions: [], sessionAllowPatterns: [] }, new AbortController().signal);
-  assert.equal(hub.getSession(lead.id).status, 'waiting_user');
-  assert.throws(() => local.reset(), { statusCode: 409 });
-  hub.resolvePending(local.state().pendingRequests[0].id, { kind: 'approval', decision: 'allow_once' });
-  await approval;
-  reply(lead.id, 'old-topic answer');
-  const frames: RoomServerMessage[] = [];
-  local.subscribe(local.page().entries.at(-1)!.seq, (m) => frames.push(m));
-  const { seq } = local.reset();
-  assert.deepEqual(frames.map((m) => m.type), ['room.state', 'room.entry', 'room.state']);
-  assert.deepEqual(local.page().entries.at(-1), { seq, roomId: 'w', kind: 'topic.reset', provider: null,
-    model: null, sessionId: null, payload: {}, createdAt: local.page().entries.at(-1)!.createdAt });
-  await local.send({ text: 'new-topic question' });
-  const next = local.state().members.codex!;
-  assert.notEqual(next.id, lead.id);
-  const cold = live.get(next.id)!.sent[0].text;
-  assert.match(cold, /new-topic question/);
-  assert.doesNotMatch(cold, /old-topic/);
-  const notices = watchNotices(push);
-  reply(next.id, 'new-topic answer');
-  reply(worker.sessionId, 'old-topic late result');
+test('parallel discussion members allow repository review and writes, and execute forks detach from topics', async t => {
+  const { room, rooms, hub, root, project } = fixture(t);
+  await room.send({ text: '@all Discuss' });
+  await rooms.get('global', rooms.add('global').id).send({ text: 'Discuss separately' });
+  assert.equal(hub.repositoryBusyReason(root, 'review'), undefined);
+  assert.equal(hub.repositoryBusyReason(root, 'write'), undefined);
+  const source = hub.createSession('codex', project, { roomKind: 'execute', roomId: 'global', topicId: room.topicId });
+  const fork = await hub.forkSession(source.id, undefined, false);
+  assert.equal(hub.getSession(fork.id).topicId, null);
+});
+
+test('parallel topics isolate members, preserve callbacks and archive searchable history', async t => {
+  const { rooms, store, hub, live, reply } = fixture(t);
+  const original = rooms.get('w');
+  await original.send({ text: 'original question' });
+  const lead = original.currentLead()!;
+  const worker = await original.dispatch(lead.sessionId, { mode: 'execute', goal: 'original job' });
+  const parallel = rooms.get('w', rooms.add('w').id);
+  assert.deepEqual(store.activeTopics('w').map(t => t.id), [original.topicId, parallel.topicId]);
+  assert.equal(rooms.get('w').topicId, parallel.topicId);
+  assert.deepEqual(parallel.page().entries, []);
+  const pending = hub.createPending(lead.sessionId, { kind: 'question', toolUseId: 'topic-question', questions: [{ question: 'Which?', header: 'Choice', options: [], multiSelect: false }] }, new AbortController().signal);
+  assert.equal(parallel.state().pendingRequests.length, 0);
+  assert.throws(() => rooms.remove('w', original.topicId, false), { statusCode: 409 });
+  hub.resolvePending(original.state().pendingRequests[0]!.id, { kind: 'question', answers: {}, response: 'first' });
+  await pending;
+  assert.throws(() => rooms.remove('w', original.topicId, true), { statusCode: 409 });
+  reply(lead.sessionId, 'original answer');
+  assert.throws(() => rooms.remove('w', original.topicId, false), { statusCode: 409 });
+  await parallel.send({ text: 'parallel question' });
+  const other = parallel.currentLead()!;
+  assert.notEqual(other.sessionId, lead.sessionId);
+  assert.doesNotMatch(live.get(other.sessionId)!.sent[0].text, /original question/);
+  reply(worker.sessionId, 'original result');
   await setImmediate();
-  assert.deepEqual(notices.map((n) => [n.key, n.kind, n.body]), [['room:w', 'completed', 'new-topic answer']]);
-  assert.ok(frames.some((m) => m.type === 'room.entry' && m.entry.kind === 'task.completed' && m.entry.payload.startedSeq === worker.startedSeq));
-  assert.equal(live.get(next.id)!.sent.length, 1);
-  local.recover();
-  assert.equal(live.get(next.id)!.sent.length, 1);
-  await local.send({ text: '@claude fresh advisor' });
-  const advisor = local.state().members.claude!;
-  assert.doesNotMatch(live.get(advisor.id)!.sent[0].text, /old-topic/);
-  assert.match(live.get(advisor.id)!.sent[0].text, /new-topic answer/);
-  reply(advisor.id, 'new-topic advice');
-  await local.send({ text: 'follow up' });
-  assert.equal(local.state().members.codex!.id, next.id);
-  assert.doesNotMatch(live.get(next.id)!.sent.at(-1)!.text, /old-topic/);
-  assert.match(live.get(next.id)!.sent.at(-1)!.text, /new-topic advice/);
-  assert.equal(store.searchRoomHistory('w', 'old-topic', 10).length, 3);
-  assert.equal(store.topicFloorSeq('global'), 0);
+  assert.match(live.get(lead.sessionId)!.sent.at(-1)!.text, /original result/);
+  assert.equal(live.get(other.sessionId)!.sent.length, 1);
+  reply(lead.sessionId, 'original conclusion');
+  store.setState(`room.${parallel.topicId}.lastDispatch.codex`, 12);
+  rooms.remove('w', original.topicId, false);
+  assert.equal(store.getState(`room.${original.topicId}.lastDeliveredResult`), null);
+  assert.equal(store.getState(`room.${original.topicId}.lastDispatch.codex`), null);
+  assert.equal(store.getState(`room.${parallel.topicId}.lastDispatch.codex`), 12);
+  assert.throws(() => rooms.get('w', original.topicId), { statusCode: 404 });
+  assert.ok(store.searchRoomHistory('w', 'original conclusion', 10).length);
+  reply(other.sessionId, 'parallel answer');
+  const beforeRead = rooms.list().find(r => r.roomId === 'w')!;
+  assert.equal(beforeRead.unread, 1);
+  assert.equal(beforeRead.topics[0].title, 'parallel question');
+  store.markTopicRead(parallel.topicId, parallel.page().entries.at(-1)!.seq);
+  assert.equal(rooms.list().find(r => r.roomId === 'w')!.unread, 0);
+  const replacement = rooms.remove('w', parallel.topicId, true);
+  assert.equal(store.activeTopics('w').length, 1);
+  assert.deepEqual(rooms.get('w', replacement.id).page().entries, []);
+  const fallback = rooms.remove('w', replacement.id, false);
+  assert.notEqual(fallback.id, replacement.id);
+  assert.equal(store.activeTopics('w').length, 1);
 });
 
 test('Room rotation uses elapsed idle time across local midnight', async (t) => {
@@ -1174,9 +1195,10 @@ test('Room rotation uses elapsed idle time across local midnight', async (t) => 
   assert.notEqual(room.state().members.codex!.id, first.id);
 });
 
-test('recovery delivers each Room’s outstanding task only to its own lead and persists separate receipts', async (t) => {
-  const { rooms, room, store, hub, attachments, root, live, reply, project } = fixture(t);
+test('recovery delivers each parallel topic’s outstanding task only to its own lead and persists separate receipts', async (t) => {
+  const { rooms, store, hub, attachments, root, live, reply, project } = fixture(t);
   const local = rooms.get('w');
+  const room = rooms.get('w', rooms.add('w').id);
   await local.send({ text: 'local request' });
   await room.send({ text: 'global request' });
   const a = local.state().members.codex!;
@@ -1202,7 +1224,8 @@ test('recovery delivers each Room’s outstanding task only to its own lead and 
 });
 
 test('Room Clarify accepts attachments or current-topic context and Plan review addresses only the selected advisor', async (t) => {
-  const { room, live, reply, attachments } = fixture(t);
+  const { rooms, live, reply, attachments } = fixture(t);
+  let room = rooms.get();
   const clarify = () => room.send({ text: '', workflow: 'clarify' });
   const plan = () => room.review({ kind: 'plan', provider: 'claude', focus: 'Check @all assumptions' });
   await assert.rejects(clarify, /Message or attachments required/);
@@ -1224,7 +1247,7 @@ test('Room Clarify accepts attachments or current-topic context and Plan review 
   assert.match(live.get(advisor.id)!.sent[0].text, /反例/);
   assert.match(live.get(advisor.id)!.sent[0].text, /Check @all assumptions/);
   reply(advisor.id, 'Consider this edge case');
-  room.reset();
+  room = rooms.get('global', rooms.remove('global', room.topicId, true).id);
   assert.equal(room.state().hasConversation, false);
   await assert.rejects(clarify, /Message or attachments required/);
   await assert.rejects(plan, /Start a discussion/);
@@ -1632,6 +1655,8 @@ for (const depth of ['standard', 'high-stakes'] as const) {
     const { claude: previous, codex: lead } = room.state().members;
     await room.review({ kind: 'decision', question: 'What now?', options: 'A or B', constraints: 'Offline', challenger: 'claude', depth });
     const first = room.state().members.claude!;
+    const parallel = rooms.get('w', rooms.add('w').id);
+    assert.throws(() => parallel.configure({ lead: 'claude' }), /independent challenger/);
     assert.notEqual(first.id, previous!.id);
     const { sent, options } = live.get(first.id)!;
     assert.equal(options.resume, undefined);

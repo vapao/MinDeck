@@ -137,7 +137,7 @@ test('Room HTTP summaries, reset conflicts and WS replay and live events stay sc
   }
   const summaries = await (await fetch(url + '/api/rooms')).json();
   const activity = { approvals: 0, questions: 0, pendingTaskTitle: null, taskCount: 0, firstTask: null, lead: 'codex', leadReplying: false };
-  assert.deepEqual(summaries, [
+  assert.deepEqual(summaries.map(({ topics, unread, ...rest }: import('@mindeck/shared').RoomSummary) => rest), [
     { ...activity, roomId: 'global', workspace: null, running: false, pendingCount: 0, lastEntryAt: global.createdAt,
       lastSeq: global.seq, lastNonUserSeq: 0, lastPreview: 'global only' },
     { ...activity, roomId: 'local', workspace: project, running: true, pendingCount: 0, lastEntryAt: null,
@@ -156,23 +156,17 @@ test('Room HTTP summaries, reset conflicts and WS replay and live events stay sc
   const send = (message: object) => ws.send(JSON.stringify(message));
   try {
     await once(ws, 'open');
-    send({ type: 'room.subscribe', roomId: 'local', afterSeq: 0 });
-    const replay = await next();
-    assert.ok(replay.type === 'room.entry' && replay.entry.seq === firstReset.seq && replay.entry.roomId === 'local');
+    send({ type: 'room.subscribe', roomId: 'local', topicId: firstReset.id, afterSeq: 0 });
     const state = await next();
-    assert.ok(state.type === 'room.state' && state.state.roomId === 'local');
-    await fetch(url + '/api/rooms/global/reset', { method: 'POST' });
-    const second = await (await reset()).json();
-    const entry = await next();
-    assert.ok(entry.type === 'room.entry' && entry.entry.roomId === 'local' && entry.entry.seq === second.seq);
-    assert.equal((await next()).type, 'room.state');
-
-    send({ type: 'room.subscribe', roomId: 'global', afterSeq: second.seq });
-    const switched = await next();
-    assert.ok(switched.type === 'room.state' && switched.state.roomId === 'global');
-    await reset();
+    assert.ok(state.type === 'room.state' && state.state.topicId === firstReset.id);
+    await fetch(base + '/topics', { method: 'POST' });
+    assert.equal((await next()).type, 'room.topics');
     send({ type: 'ping' });
     assert.equal((await next()).type, 'pong');
+    send({ type: 'room.subscribe', roomId: 'global', afterSeq: 0 });
+    const replay = await next();
+    assert.ok(replay.type === 'room.entry' && replay.entry.seq === global.seq);
+    assert.equal((await next()).type, 'room.state');
     send({ type: 'room.unsubscribe' });
     send({ type: 'ping' });
     assert.equal((await next()).type, 'pong');

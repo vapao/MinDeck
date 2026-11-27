@@ -32,6 +32,7 @@ export type Session = {
   parentId: string | null;
   /** 由哪个定时任务执行时创建；它不进 Active 侧栏，只在 Automations 的运行记录里，需要用户处理或在跑时才出现。分叉出来的会话不带 */
   scheduleId?: string | null;
+  topicId?: string | null;
   roomKind?: RoomKind | null;
   roomId?: string | null;
   roomStartedSeq?: number | null;
@@ -72,7 +73,7 @@ export type TtsPreferences = { mode: TtsMode; provider: 'minimax'; region: 'cn' 
 export const defaultTts: TtsPreferences = {
   mode: 'summary', provider: 'minimax', region: 'cn', model: 'speech-2.8-turbo', voiceId: 'Chinese (Mandarin)_Warm_Bestie',
 };
-export type TtsReference = { source: 'session'; sessionId: string; eventSeq: number } | { source: 'room'; roomId: string; entrySeq: number };
+export type TtsReference = { source: 'session'; sessionId: string; eventSeq: number } | { source: 'room'; roomId: string; topicId: string; entrySeq: number };
 export type TtsRequest = TtsReference & { mode?: TtsMode };
 export type TtsResponse = { id: string; mode: TtsMode; canSummarize: boolean; summarized: boolean; fallback: boolean };
 export type RoleConfig = { provider: ProviderId; model?: string; effort?: string };
@@ -617,7 +618,10 @@ export type ResolvePendingResponse = { seq: number };
 // ---- Room ----
 
 export const globalRoomId = 'global';
-export const roomPath = (roomId: string) => roomId === globalRoomId ? '/room' : '/room/' + encodeURIComponent(roomId);
+export function roomPath(roomId: string, topicId?: string) {
+  const path = roomId === globalRoomId ? '/room' : '/room/' + encodeURIComponent(roomId);
+  return topicId ? path + '?topic=' + encodeURIComponent(topicId) : path;
+}
 export const roomProviders = ['codex', 'claude', 'gemini', 'deepseek', 'agy-claude'] as const;
 export type RoomProvider = typeof roomProviders[number];
 export const roomMention = /((?<=^|\s)@(?:codex|claude|gemini|deepseek|agy-claude|all)(?![a-z0-9_/-]|\.[\p{L}\p{N}]))/giu;
@@ -636,7 +640,6 @@ export type RoomKind = 'lead' | 'advisor' | 'scout' | 'execute';
 export type RoomConfig = { lead: RoomProvider | null; enabled: RoomProvider[] };
 export type RoomTask = { mode: RoomTaskMode; workspace: string; alias: string };
 export type RoomPayloads = {
-  'topic.reset': Record<string, never>;
   user: { text: string; attachments: Attachment[]; workflow?: 'clarify' | 'plan'; newProject?: Pick<RoomNewProject, 'hasExistingDocs' | 'reviewer'> };
   assistant: { messageId: string; text: string; durationMs: number | null; costUsd: number | null };
   'task.started': RoomTask & { goal: string; title: string };
@@ -644,14 +647,17 @@ export type RoomPayloads = {
   error: { message: string };
 };
 export type RoomEntry<K extends keyof RoomPayloads = keyof RoomPayloads> = {
-  [P in K]: { roomId: string; seq: number; kind: P; provider: ProviderId | null; model: string | null; sessionId: string | null; payload: RoomPayloads[P]; createdAt: string }
+  [P in K]: { roomId: string; topicId: string; seq: number; kind: P; provider: ProviderId | null; model: string | null; sessionId: string | null; payload: RoomPayloads[P]; createdAt: string }
 }[K];
 export type RoomTaskRecord = { start: RoomEntry<'task.started'>; end?: RoomEntry<'task.completed'>; sessionAvailable: boolean };
+export type RoomTopic = { id: string; title: string; busy: boolean; unread: number };
 export type RoomSummary = ReturnType<typeof roomActivity> & {
   roomId: string; workspace: Workspace | null; lastEntryAt: string | null;
+  topics: RoomTopic[]; unread: number;
   lastSeq: number; lastNonUserSeq: number; lastPreview: string | null;
 };
 export type RoomState = {
+  topicId: string;
   roomId: string;
   workspace: Workspace | null;
   hasConversation: boolean;
@@ -702,14 +708,15 @@ export type RoomReviewStatus = { files: number; busy: boolean; busyReason?: stri
 export type RoomMessageResponse = { seq: number; speakers: RoomProvider[] };
 export type RoomDispatchBody = { skills?: string[]; mode: RoomTaskMode; workspace?: string; goal: string; title?: string; provider?: ProviderId };
 export type RoomServerMessage =
+  | { type: 'room.topics'; roomId: string; topicId: string }
   | { type: 'room.entry'; entry: RoomEntry }
-  | { type: 'room.delta'; roomId: string; provider: RoomProvider; messageId: string; text: string }
+  | { type: 'room.delta'; topicId: string; roomId: string; provider: RoomProvider; messageId: string; text: string }
   | { type: 'room.state'; state: RoomState };
 
 // ---- WebSocket ----
 
 export type ClientMessage =
-  | { type: 'room.subscribe'; roomId?: string; afterSeq: number }
+  | { type: 'room.subscribe'; topicId?: string; roomId?: string; afterSeq: number }
   | { type: 'room.unsubscribe' }
   | { type: 'subscribe'; sessionId: string; afterSeq: number }
   | { type: 'unsubscribe'; sessionId: string }

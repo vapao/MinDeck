@@ -46,26 +46,23 @@ function context(entries: Iterable<RoomEntry>, maxCount?: number, ownSessionId?:
   }, maxCount);
 }
 
-export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore, dir: string, roomId: string = globalRoomId) {
+export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore, dir: string, roomId: string = globalRoomId, topicId = store.activeTopics(roomId).at(-1)!.id, notify = (_roomId: string, _topicId: string, _config?: boolean) => { }) {
   // 正在发言或等待审批时不能关原生线程。待换线程的输入保留各自的截止 seq，交付后才推进游标。
   const deferred = new Map<RoomProvider, Array<() => void>>();
   const listeners = new Set<(msg: RoomServerMessage) => void>();
   const watched = new Map<string, () => void>();
-  const tasks = new Map(store.openRoomTasks(roomId).map((entry) => [entry.sessionId!, entry]));
+  const tasks = new Map(store.openRoomTasks(topicId).map((entry) => [entry.sessionId!, entry]));
   const stateKey = (key: string) => roomId === globalRoomId ? `room.${key}` : `room.${roomId}.${key}`;
   type Challenge = { sessionId: string; user: RoomEntry<'user'>; depth: RoomDecision['depth'] };
-  let challenge = store.getState<Challenge>(challengeKey(roomId));
-  const membersBusy = () => store.roomMembers(roomId).some((m) => busy(hub.getSession(m.sessionId)) || hub.pendingRequests(m.sessionId).length);
-  function awaitChallenge() {
-    if (challenge) throw new HubError(409, 'Wait for the independent challenger or stop its reply');
+  let challenge = store.getState<Challenge>(challengeKey(topicId));
+  const membersBusy = () => store.roomMembers(topicId).some((m) => busy(hub.getSession(m.sessionId)) || hub.pendingRequests(m.sessionId).length);
+  let released = false;
+  function awaitChallenge(roomWide = false) {
+    if (released) throw new HubError(409, 'Topic is closed');
+    if (challenge || (roomWide && store.activeTopics(roomId).some(t => store.getState(challengeKey(t.id))))) throw new HubError(409, 'Wait for the independent challenger or stop its reply');
   }
-  const receiptKey = stateKey('lastDeliveredResult');
-  const latestResult = () => store.lastRoomResultSeq(roomId, store.topicFloorSeq(roomId));
-  // 旧版全局 Room 只把任务结果投给 Codex，升级时从它的游标接续。
-  if (roomId === globalRoomId && store.getState<number>(receiptKey) === null) {
-    const oldCursor = store.roomMembers(roomId).find((m) => m.provider === 'codex')?.lastSyncedSeq ?? 0;
-    store.setState(receiptKey, Math.min(latestResult(), oldCursor));
-  }
+  const receiptKey = 'room.' + topicId + '.lastDeliveredResult';
+  const latestResult = () => store.lastRoomResultSeq(topicId);
   const deliveredMemory = new Map<RoomProvider, string>();
   const requireAvailable = hub.requireAvailable;
   function roomOptions(settings = hub.settings()) {
@@ -79,7 +76,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
   const config = (settings?: Settings): RoomConfig => roomOptions(settings).config;
   const currentLead = () => {
     const provider = config().lead;
-    return store.roomMembers(roomId).find((m) => m.provider === provider);
+    return store.roomMembers(topicId).find((m) => m.provider === provider);
   };
   const broadcast = (msg: RoomServerMessage) => { for (const listener of listeners) listener(msg); };
   const publish = (entry: RoomEntry) => broadcast({ type: 'room.entry', entry });
@@ -94,7 +91,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
   }
   const boundWorkspace = () => roomId === globalRoomId ? null : store.getWorkspace(roomId) ?? null;
   function participants() {
-    const cursors = store.roomMembers(roomId);
+    const cursors = store.roomMembers(topicId);
     const members: RoomState['members'] = {};
     for (const m of cursors) members[m.provider] = hub.getSession(m.sessionId);
     const workers = [...tasks].flatMap(([id, start]) => {
@@ -109,13 +106,14 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     for (const member of Object.values(people.members)) {
       if (busy(member)) member.turnStartedAt = store.latestEvent(member.id, 'turn.started')?.createdAt;
     }
-    return { roomId, workspace: boundWorkspace(), hasConversation: store.roomHasConversation(roomId), ...roomOptions(), ...people };
+    return { roomId, topicId, workspace: boundWorkspace(), hasConversation: store.roomHasConversation(topicId), ...roomOptions(), ...people };
   }
-  const changed = () => { if (listeners.size) broadcast({ type: 'room.state', state: state() }); };
+  const refresh = () => { if (listeners.size) broadcast({ type: 'room.state', state: state() }); };
+  const changed = () => { refresh(); notify(roomId, topicId); };
   const unwatch = (id: string) => { watched.get(id)?.(); watched.delete(id); };
   const actualModel = (s: Session) => (store.latestEvent(s.id, 'session.resumed') ?? store.latestEvent(s.id, 'session.started'))?.payload.model ?? s.model;
   function errorEntry(session: Session, error: unknown) {
-    publish(store.appendRoomEntry(roomId, 'error', { message: error instanceof Error ? error.message : String(error) }, session, actualModel(session)));
+    publish(store.appendRoomEntry(topicId, 'error', { message: error instanceof Error ? error.message : String(error) }, session, actualModel(session)));
   }
 
   function lastTurn(id: string) {
@@ -132,7 +130,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     if (!events.some((e) => e.type === 'turn.completed' && e.payload.reason === 'completed') ||
         events.some((e) => e.type === 'message.completed')) return;
     if (s.roomKind === 'lead') {
-      const last = store.getState<{ sessionId: string; turnSeq: number }>(stateKey(`lastDispatch.${s.provider}`));
+      const last = store.getState<{ sessionId: string; turnSeq: number }>((`room.${topicId}.lastDispatch.${s.provider}`));
       if (last?.sessionId === s.id && last.turnSeq === events[0].seq) return;
       // 升级前没有派工回执。按 toolUseId 配对，失败的派工或同轮其他工具成功都不算。
       const dispatchIds = new Set(events.flatMap((e) => e.type === 'tool.started' &&
@@ -147,10 +145,10 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     return kind === 'lead' ? roleOverrides(current, roomLeadRole(current.room), provider) : {};
   }
 
-  function shouldRotate(s: Session, overflow: boolean, kind: 'lead' | 'advisor', lastSyncedSeq: number, topicFloorSeq: number) {
+  function shouldRotate(s: Session, overflow: boolean, kind: 'lead' | 'advisor', lastSyncedSeq: number) {
     const defaults = hub.resolveSessionConfig(s.provider, memberOverrides(s.provider, kind));
     return s.roomKind !== kind || !s.providerSessionId || s.status === 'error' || overflow || s.model !== defaults.model || s.effort !== defaults.effort ||
-      Date.now() - Date.parse(s.updatedAt) > 6 * 3600_000 || lastSyncedSeq < topicFloorSeq ||
+      Date.now() - Date.parse(s.updatedAt) > 6 * 3600_000 || lastSyncedSeq < 0 ||
       (hub.contextTokens(s.id) ?? store.latestEvent(s.id, 'context.updated')?.payload.tokens ?? 0) >= 80_000 ||
       store.latestEvent(s.id, 'turn.completed')?.payload.reason === 'interrupted' ||
       (!busy(s) && !!emptyTurnError(s, lastTurn(s.id)));
@@ -158,19 +156,18 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
 
   function newMember(provider: RoomProvider, kind: 'lead' | 'advisor', previous?: Session) {
     if (previous) { unwatch(previous.id); hub.releaseRoomMember(previous.id); }
-    const cwd = resolve(dir, roomId === globalRoomId ? '.' : roomId, kind === 'lead' ? 'lead' : `advisors/${provider}`);
+    const cwd = resolve(dir, topicId, kind === 'lead' ? 'lead' : `advisors/${provider}`);
     mkdirSync(cwd, { recursive: true });
-    const session = hub.createSession(provider, cwd, { ...memberOverrides(provider, kind), roomId, roomKind: kind, permissionMode: 'approval' });
+    const session = hub.createSession(provider, cwd, { ...memberOverrides(provider, kind), roomId, topicId, roomKind: kind, permissionMode: 'approval' });
     store.setSessionTitle(session.id, `Room · ${provider}`);
-    store.syncRoomMember(roomId, provider, session.id, 0);
+    store.syncRoomMember(topicId, provider, session.id, 0);
     watch(session);
     return session;
   }
 
   function speak(provider: RoomProvider, through: number, user?: RoomEntry<'user'>, fileText = '', speakers: RoomProvider[] = []) {
-    const topicFloorSeq = store.topicFloorSeq(roomId);
-    if (through <= topicFloorSeq) return;
-    const member = store.roomMembers(roomId).find((m) => m.provider === provider);
+    if (through <= 0) return;
+    const member = store.roomMembers(topicId).find((m) => m.provider === provider);
     let session = member && hub.getSession(member.sessionId);
     const settings = hub.settings();
     const reason = getProviderUnavailableReason(settings, provider);
@@ -181,10 +178,10 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const previous = member?.lastSyncedSeq ?? 0;
     const cutoff = user ? through - 1 : through;
     const from = !user && previous >= through ? through - 1 : previous;
-    const delta = context(store.roomContext(roomId, topicFloorSeq, from, cutoff), 30, session?.id);
+    const delta = context(store.roomContext(topicId, from, cutoff), 30, session?.id);
     const overflow = delta.cursor !== undefined || (!!user && (delta.count >= 30 || delta.text.length + user.payload.text.length > 20_000));
     const kind = config(settings).lead === provider ? 'lead' : 'advisor';
-    const cold = !session || shouldRotate(session, overflow, kind, previous, topicFloorSeq);
+    const cold = !session || shouldRotate(session, overflow, kind, previous);
     if (deferred.has(provider) || (session && cold && (busy(session) || hub.pendingRequests(session.id).length))) {
       const pending = deferred.get(provider) ?? [];
       pending.push(user ? () => speak(provider, through, user, fileText, speakers) : () => wakeLead(through));
@@ -193,7 +190,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     }
     if (!session || cold) session = newMember(provider, kind, session);
     const target = session;
-    const history = cold ? context(store.roomContext(roomId, topicFloorSeq, 0, cutoff), undefined, undefined, kind === 'lead').text : delta.text;
+    const history = cold ? context(store.roomContext(topicId, 0, cutoff), undefined, undefined, kind === 'lead').text : delta.text;
     const request = user ? `[用户 #${through}] ${user.payload.text}` : `请核对第 ${through} 条任务结果，按当前约定继续处理。`;
     const memory = roomId === globalRoomId ? '' : '当前项目记忆\n' + (listMemories().map((m) => `- [${m.id}] ${m.text}`).join('\n') || '(empty)');
     const { roomInstructions } = settings;
@@ -211,7 +208,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       (cold || deliveredMemory.get(provider) !== memory) && memory,
       noRepeat,
       '以下按序号区分用户发言、模型建议与后台任务结果。', history,
-      ...[...tasks.values()].filter((t) => t.seq > topicFloorSeq && t.seq <= through).map((t) => `[任务 #${t.seq} 进行中] ${t.payload.alias} · ${t.payload.title}`),
+      ...[...tasks.values()].filter((t) => t.seq <= through).map((t) => `[任务 #${t.seq} 进行中] ${t.payload.alias} · ${t.payload.title}`),
       speakers.length > 1 && `本轮同时发言的成员有 ${speakers.join('、')}。每位成员都会收到这条用户消息并独立回复。`,
       user?.payload.workflow === 'clarify' && '本轮先在群聊中直接提出最关键的澄清问题和待确认边界，等待用户回答。不要立即派工（room_dispatch）或修改代码。',
       user?.payload.workflow === 'plan' && '本轮作为独立审查者，直接在群聊中审视当前话题的方案。' + reviewInstructions.plan + '说明边界与风险；缺少源码证据时可建议 Lead 派 scout 核实。',
@@ -222,7 +219,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         user ? 'user' : 'agent', prompt, undefined, { attachmentOwner: 'room' });
       deliveredMemory.set(provider, memory);
       store.transaction(() => {
-        store.syncRoomMember(roomId, provider, target.id, cold ? through : Math.max(previous, through), instructionsHash, autoReview);
+        store.syncRoomMember(topicId, provider, target.id, cold ? through : Math.max(previous, through), instructionsHash, autoReview);
         if (!user) store.setState(receiptKey, through);
       });
     } catch (error) {
@@ -235,9 +232,9 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     if (!challenge || challenge.sessionId !== session.id || busy(session)) return;
     const { user, depth } = challenge;
     challenge = null;
-    store.deleteState(challengeKey(roomId));
+    store.deleteState(challengeKey(topicId));
     // 这条原生线程从未接收 Room 身份、记忆与历史。恢复普通讨论时须重新冷启动。
-    store.syncRoomMember(roomId, session.provider, session.id, -1);
+    store.syncRoomMember(topicId, session.provider, session.id, -1);
     const events = lastTurn(session.id);
     const end = events.findLast((e) => e.type === 'turn.completed' || e.type === 'turn.failed' || e.type === 'error');
     if (end?.type === 'turn.completed' && end.payload.reason === 'interrupted') {
@@ -256,7 +253,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
 
   function wakeLead(seq: number) {
     const { lead } = config();
-    if (lead && (roomId === globalRoomId || boundWorkspace()) && seq > (store.getState<number>(receiptKey) ?? 0)) speak(lead, seq);
+    if (!released && lead && (roomId === globalRoomId || boundWorkspace()) && seq > (store.getState<number>(receiptKey) ?? 0)) speak(lead, seq);
   }
 
   function finish(start: RoomEntry<'task.started'>, session: Session, outcome: 'completed' | 'interrupted' | 'failed', summary: string) {
@@ -265,13 +262,13 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       const notice = `\n\n[结果已截断，全文见 sessionId=${session.id}]\n\n`;
       summary = summary.slice(0, 6000 - notice.length - 1000) + notice + summary.slice(-1000);
     }
-    const end = store.appendRoomEntry(roomId, 'task.completed', { mode, workspace, alias, startedSeq: start.seq, outcome, summary }, session, actualModel(session));
+    const end = store.appendRoomEntry(topicId, 'task.completed', { mode, workspace, alias, startedSeq: start.seq, outcome, summary }, session, actualModel(session));
     tasks.delete(session.id);
     unwatch(session.id);
     publish(end);
     changed();
     // 回调按 Room 当前成员游标投递，派工时的 Lead 可能已经换过线程。
-    if (start.seq > store.topicFloorSeq(roomId)) wakeLead(end.seq);
+    wakeLead(end.seq);
   }
 
   function settleTask(session: Session, start: RoomEntry<'task.started'>) {
@@ -287,8 +284,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
   }
 
   function publishReply(s: Session, message: EventPayloads['message.completed'], stats?: EventPayloads['turn.completed']) {
-    if (store.hasRoomReply(roomId, s.id, message.messageId)) return;
-    publish(store.appendRoomEntry(roomId, 'assistant', { ...message, durationMs: stats?.durationMs ?? null, costUsd: stats?.costUsd ?? null }, s, actualModel(s)));
+    if (store.hasRoomReply(topicId, s.id, message.messageId)) return;
+    publish(store.appendRoomEntry(topicId, 'assistant', { ...message, durationMs: stats?.durationMs ?? null, costUsd: stats?.costUsd ?? null }, s, actualModel(s)));
   }
 
   function publishReplies(s: Session, events = lastTurn(s.id)) {
@@ -305,7 +302,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const member = s.roomKind === 'lead' || s.roomKind === 'advisor';
     const stop = hub.subscribe(s.id, (msg) => {
       if (msg.type === 'message.delta') {
-        if (member) broadcast({ type: 'room.delta', roomId, provider: s.provider as RoomProvider, messageId: msg.messageId, text: msg.text });
+        if (member) broadcast({ type: 'room.delta', roomId, topicId, provider: s.provider as RoomProvider, messageId: msg.messageId, text: msg.text });
         return;
       }
       const e = msg.event;
@@ -349,15 +346,15 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
 
   function startTask(project: Workspace, { mode, goal, title, skills, provider }: RoomDispatchBody & { provider: RoomProvider },
     { caller, intent, evidence, role }: { caller?: string; intent?: string; evidence?: string; role?: RoleConfig }) {
-    if (mode === 'review') requireReviewIdle(project, caller);
+    if (mode === 'review') requireReviewIdle(project);
     if (mode === 'execute') hub.requireRoomExecuteIdle(project.path);
     const readonly = mode !== 'execute';
     const overrides = role ? roleOverrides(hub.settings(), role, provider) : {};
     const { start, user } = store.transaction(() => {
-      const user = intent ? store.appendRoomEntry(roomId, 'user', { text: intent, attachments: [] }) : undefined;
-      const session = hub.createSession(provider, project.path, { ...overrides, roomId, parentId: caller, roomKind: readonly ? 'scout' : 'execute', ...(readonly && { permissionMode: 'approval' }) });
+      const user = intent ? store.appendRoomEntry(topicId, 'user', { text: intent, attachments: [] }) : undefined;
+      const session = hub.createSession(provider, project.path, { ...overrides, roomId, topicId, parentId: caller, roomKind: readonly ? 'scout' : 'execute', ...(readonly && { permissionMode: 'approval' }) });
       const label = title?.trim() || goal.slice(0, 80);
-      const entry = store.appendRoomEntry(roomId, 'task.started', { mode, workspace: project.path, alias: project.alias, title: label, goal }, session);
+      const entry = store.appendRoomEntry(topicId, 'task.started', { mode, workspace: project.path, alias: project.alias, title: label, goal }, session);
       store.linkRoomTask(session.id, entry.seq);
       store.setSessionTitle(session.id, label);
       return { start: entry, user };
@@ -385,13 +382,13 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     return { sessionId: session.id, startedSeq: start.seq };
   }
 
-  function requireReviewIdle(project: Workspace, dispatchingLead?: string) {
-    const reason = hub.repositoryBusyReason(project.path, 'review', dispatchingLead);
+  function requireReviewIdle(project: Workspace) {
+    const reason = hub.repositoryBusyReason(project.path, 'review');
     if (reason) throw new HubError(409, reason);
   }
 
-  async function startWithReviewChanges(project: Workspace, caller: string | undefined, start: (evidence: string) => ReturnType<typeof startTask>) {
-    requireReviewIdle(project, caller);
+  async function startWithReviewChanges(project: Workspace, start: (evidence: string) => ReturnType<typeof startTask>) {
+    requireReviewIdle(project);
     const release = hub.reserveRoomReview(project.path);
     try {
       return start(await scoutChangesContext(project.path));
@@ -407,10 +404,23 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     return project;
   }
 
-  for (const m of store.roomMembers(roomId)) watch(hub.getSession(m.sessionId));
+  function busyReason() {
+    if (tasks.size) return 'This topic has unfinished tasks';
+    if (challenge || deferred.size) return 'This topic has a pending reply';
+    if (membersBusy()) return 'Room members are busy or waiting for a response';
+    return null;
+  }
+
+  for (const m of store.roomMembers(topicId)) watch(hub.getSession(m.sessionId));
   return {
+    roomId, topicId, refresh,
+    topicsChanged(id: string) { broadcast({ type: 'room.topics', roomId, topicId: id }); },
+    release(members: ReturnType<Store['roomMembers']>) {
+      released = true;
+      for (const m of members) { unwatch(m.sessionId); hub.releaseRoomMember(m.sessionId); }
+    },
     recover() {
-      for (const member of store.roomMembers(roomId)) publishReplies(hub.getSession(member.sessionId));
+      for (const member of store.roomMembers(topicId)) publishReplies(hub.getSession(member.sessionId));
       for (const start of [...tasks.values()]) {
         const session = hub.getSession(start.sessionId!);
         watch(session);
@@ -430,41 +440,31 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       if (!store.deleteMemory(memoryProjectId(), id)) throw new HubError(404, 'Memory not found');
     },
     activity: (settings: Settings) => roomActivity({ config: config(settings), ...participants() }),
-    isQuiet() {
-      const floor = store.topicFloorSeq(roomId);
-      return !deferred.size && ![...tasks.values()].some((start) => start.seq > floor)
-        && !store.roomMembers(roomId).some((m) => busy(hub.getSession(m.sessionId)) || store.pendingBySession(m.sessionId).length);
-    },
+    busyReason,
+    isQuiet: () => !busyReason(),
     taskList: () => [
       ...[...tasks.values()].reverse().map((start) => ({ start, sessionAvailable: true })),
-      ...store.recentRoomTasks(roomId),
+      ...store.recentRoomTasks(topicId),
     ],
-    reset() {
-      if (store.roomMembers(roomId).some((m) => busy(hub.getSession(m.sessionId)))) throw new HubError(409, 'Room members are busy');
-      deferred.clear();
-      const entry = store.appendRoomEntry(roomId, 'topic.reset', {});
-      publish(entry);
-      changed();
-      return { seq: entry.seq };
-    },
     settingsChanged(wasPaused: boolean) {
       changed();
       if (wasPaused) wakeLead(latestResult());
     },
-    page: (before = Number.MAX_SAFE_INTEGER, limit = 40) => store.roomPage(roomId, before, limit),
+    page: (before = Number.MAX_SAFE_INTEGER, limit = 40) => store.roomPage(topicId, before, limit),
     configure({ lead, enabled }: UpdateRoomConfigBody) {
-      if (lead && lead !== config().lead) awaitChallenge();
+      if (lead && lead !== config().lead) awaitChallenge(true);
       if (lead) requireAvailable(lead);
       enabled?.forEach(requireAvailable);
       store.transaction(() => {
         if (lead) store.setState(stateKey('lead'), lead);
         if (enabled) store.setState(stateKey('enabled'), roomProviders.filter((p) => enabled.includes(p)));
       });
-      changed();
+      refresh();
+      notify(roomId, topicId, true);
       return config();
     },
     async send({ text, attachmentIds = [], speakers, workflow }: RoomMessageBody): Promise<RoomMessageResponse> {
-      if (workflow === 'clarify' && !text.trim() && !attachmentIds.length && store.roomHasConversation(roomId)) text = 'Clarify the current discussion.';
+      if (workflow === 'clarify' && !text.trim() && !attachmentIds.length && store.roomHasConversation(topicId)) text = 'Clarify the current discussion.';
       if (!text.trim() && !attachmentIds.length) throw new HubError(400, 'Message or attachments required');
       if (attachmentIds.length > maxAttachmentsPerMessage) throw new HubError(400, 'Too many attachments');
       let files;
@@ -492,7 +492,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       if (selected.has('deepseek') && hub.resolveSessionConfig('deepseek', memberOverrides('deepseek', lead === 'deepseek' ? 'lead' : 'advisor')).model === 'deepseek-v4-pro' && files.some((f) => f.mimeType.startsWith('image/'))) {
         throw new HubError(400, 'DeepSeek Pro does not accept images. Remove the image or deselect DeepSeek.');
       }
-      const user = store.appendRoomEntry(roomId, 'user', { text, attachments: files, ...(workflow && { workflow }) });
+      const user = store.appendRoomEntry(topicId, 'user', { text, attachments: files, ...(workflow && { workflow }) });
       publish(user);
       for (const p of ordered) speak(p, user.seq, user, excerpts.join('\n\n'), ordered);
       changed();
@@ -519,7 +519,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
           if (!statSync(project.path, { throwIfNoEntry: false })?.isDirectory()) throw new HubError(400, 'Project workspace directory is unavailable');
           if (hub.repositoryBusyReason(project.path)) throw new HubError(409, 'Wait for workspace tasks to finish before starting a new project');
           if (body.reviewer) requireAvailable(body.reviewer);
-          const user = store.appendRoomEntry(roomId, 'user', { text: projectBrief(body), attachments: [], newProject: {
+          const user = store.appendRoomEntry(topicId, 'user', {             text: projectBrief(body), attachments: [], newProject: {
             hasExistingDocs: body.hasExistingDocs, reviewer: body.reviewer,
           } });
           publish(user);
@@ -529,16 +529,16 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         }
         if (body.challenger) requireAvailable(body.challenger);
         const independent = body.depth !== 'explore' && body.challenger && body.challenger !== lead ? body.challenger : undefined;
-        if (independent && [...tasks.values()].some((t) => t.seq > store.topicFloorSeq(roomId))) throw new HubError(409, 'Wait for Room tasks to finish');
+        if (independent && tasks.size) throw new HubError(409, 'Wait for Room tasks to finish');
         const brief = decisionBrief(body);
         const text = ['Make a decision · ' + body.depth, independent && 'Independent challenger: ' + providerName[independent], brief].filter(Boolean).join('\n\n');
-        const user = store.appendRoomEntry(roomId, 'user', { text, attachments: [] });
+        const user = store.appendRoomEntry(topicId, 'user', { text, attachments: [] });
         publish(user);
         if (independent) {
-          const member = store.roomMembers(roomId).find((m) => m.provider === independent);
+          const member = store.roomMembers(topicId).find((m) => m.provider === independent);
           const session = newMember(independent, 'advisor', member && hub.getSession(member.sessionId));
           challenge = { sessionId: session.id, user, depth: body.depth };
-          store.setState(challengeKey(roomId), challenge);
+          store.setState(challengeKey(topicId), challenge);
           try {
             hub.sendMessage(session.id, text, [], 'user', challengeInstructions + '\n\n' + brief, undefined, { attachmentOwner: 'room' });
           } catch (error) {
@@ -557,8 +557,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       const title = kind === 'plan' ? 'Plan review' : reviewTitles[kind];
       const text = [title + ' · ' + providerName[provider], focus?.trim()].filter(Boolean).join('\n\n');
       if (kind === 'plan') {
-        if (!store.roomHasConversation(roomId)) throw new HubError(400, 'Start a discussion in this topic first');
-        const user = store.appendRoomEntry(roomId, 'user', { text, attachments: [], workflow: 'plan' });
+        if (!store.roomHasConversation(topicId)) throw new HubError(400, 'Start a discussion in this topic first');
+        const user = store.appendRoomEntry(topicId, 'user', { text, attachments: [], workflow: 'plan' });
         publish(user);
         speak(provider, user.seq, user);
         changed();
@@ -573,7 +573,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         requireAvailable(provider);
         return startTask(project, { mode: kind === 'code' ? 'review' : 'scout', title, goal, provider }, { intent: text, evidence, role });
       };
-      if (kind === 'code' && provider !== 'codex') return startWithReviewChanges(project, undefined, start);
+      if (kind === 'code' && provider !== 'codex') return startWithReviewChanges(project, start);
       if (kind === 'simplify' && isAcpProvider(provider)) {
         requireReviewIdle(project);
         const { entries } = await listEntries(project.path, '');
@@ -584,7 +584,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     async interrupt(provider?: RoomProvider) {
       if (provider) deferred.delete(provider);
       else deferred.clear();
-      await Promise.all(store.roomMembers(roomId).filter((m) => (!provider || provider === m.provider) && busy(hub.getSession(m.sessionId))).map((m) => hub.interrupt(m.sessionId)));
+      await Promise.all(store.roomMembers(topicId).filter((m) => (!provider || provider === m.provider) && busy(hub.getSession(m.sessionId))).map((m) => hub.interrupt(m.sessionId)));
       return { ok: true };
     },
     async dispatch(caller: string, { workspace, mode, goal, title, skills, provider: selected }: RoomDispatchBody) {
@@ -600,22 +600,21 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       const turnSeq = store.latestEvent(caller, 'turn.started')?.seq;
       const start = (evidence?: string) => {
         const result = startTask(project, { mode, goal, title, provider, skills }, { caller, role, evidence });
-        if (turnSeq !== undefined) store.setState(stateKey(`lastDispatch.${lead.provider}`), { sessionId: caller, turnSeq });
+        if (turnSeq !== undefined) store.setState((`room.${topicId}.lastDispatch.${lead.provider}`), { sessionId: caller, turnSeq });
         return result;
       };
       if (mode !== 'review' || provider === 'codex') return start();
-      const topic = store.topicFloorSeq(roomId);
       const callerStatus = hub.getSession(caller).status;
-      return startWithReviewChanges(project, caller, evidence => {
+      return startWithReviewChanges(project, evidence => {
         awaitChallenge();
-        if (currentLead()?.sessionId !== caller || store.topicFloorSeq(roomId) !== topic ||
+        if (currentLead()?.sessionId !== caller ||
             store.latestEvent(caller, 'turn.started')?.seq !== turnSeq || hub.getSession(caller).status !== callerStatus ||
             store.getWorkspace(project.id)?.path !== project.path) throw new HubError(409, 'Room or workspace changed during review preparation');
         return start(evidence);
       });
     },
     subscribe(afterSeq: number, send: (msg: RoomServerMessage) => void) {
-      for (const entry of store.roomAfter(roomId, afterSeq)) send({ type: 'room.entry', entry });
+      for (const entry of store.roomAfter(topicId, afterSeq)) send({ type: 'room.entry', entry });
       send({ type: 'room.state', state: state() });
       listeners.add(send);
       return () => { listeners.delete(send); };
@@ -631,12 +630,24 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
 
 export function createRooms(store: Store, hub: Hub, attachments: AttachmentStore, dir: string) {
   const rooms = new Map<string, ReturnType<typeof createRoom>>();
-  function get(roomId: string = globalRoomId) {
+  function notify(roomId: string, topicId: string, configChanged = false) {
+    for (const other of rooms.values()) {
+      if (other.roomId !== roomId || other.topicId === topicId) continue;
+      if (configChanged) other.refresh();
+      other.topicsChanged(topicId);
+    }
+  }
+  function get(roomId: string = globalRoomId, selected?: string) {
     if (roomId !== globalRoomId && (typeof roomId !== 'string' || !store.getWorkspace(roomId))) throw new HubError(404, 'Room not found');
-    let room = rooms.get(roomId);
+    const cached = selected ? rooms.get(selected) : undefined;
+    if (cached?.roomId === roomId) return cached;
+    const topics = store.activeTopics(roomId);
+    const topicId = selected ?? topics.at(-1)!.id;
+    if (!topics.some(t => t.id === topicId)) throw new HubError(404, 'Topic not found');
+    let room = rooms.get(topicId);
     if (!room) {
-      room = createRoom(store, hub, attachments, dir, roomId);
-      rooms.set(roomId, room);
+      room = createRoom(store, hub, attachments, dir, roomId, topicId, notify);
+      rooms.set(topicId, room);
     }
     return room;
   }
@@ -644,25 +655,61 @@ export function createRooms(store: Store, hub: Hub, attachments: AttachmentStore
     const roomId = session.roomId ?? globalRoomId;
     const worker = session.roomKind === 'scout' || session.roomKind === 'execute';
     if (worker && (kind === 'completed' || kind === 'error')) return;
-    if (kind === 'completed' && !rooms.get(roomId)?.isQuiet()) return;
+    if (kind === 'completed' && !rooms.get(session.topicId ?? roomId)?.isQuiet()) return;
     const name = roomId === globalRoomId ? 'Global Room' : store.getWorkspace(roomId)?.alias ?? roomId;
     const title = kind === 'completed' ? name : `${name} · ${providerName[session.provider]}`;
-    return { key: `room:${roomId}`, path: roomPath(roomId), roomId, title };
+    const topicId = session.topicId ?? roomId;
+    return { key: `room:${roomId}:${topicId}`, path: roomPath(roomId, topicId), roomId, title };
   };
   hub.setRoomNoticeResolver(noticeTarget);
   const roomIds = () => [globalRoomId, ...store.listWorkspaces().map((w) => w.id)];
   return {
     get,
+    add(roomId: string) {
+      get(roomId);
+      const id = store.newTopic(roomId);
+      notify(roomId, id);
+      return { id };
+    },
+    remove(roomId: string, id: string | undefined, replace: boolean) {
+      const room = get(roomId, id);
+      const reason = room.busyReason();
+      if (reason) throw new HubError(409, reason);
+      const members = store.roomMembers(room.topicId);
+      const next = store.transaction(() => {
+        store.closeTopic(room.topicId);
+        if (replace) return store.newTopic(roomId);
+        return store.activeTopics(roomId).at(-1)!.id;
+      });
+      room.release(members);
+      room.topicsChanged(room.topicId);
+      notify(roomId, room.topicId);
+      room.close();
+      rooms.delete(room.topicId);
+      return { id: next };
+    },
     list(): RoomSummary[] {
       const settings = hub.settings();
       const summary = (workspace: Workspace | null): RoomSummary => {
         const roomId = workspace?.id ?? globalRoomId;
-        return { roomId, workspace, ...get(roomId).activity(settings), ...store.roomHistorySummary(roomId) };
+        const rows = store.activeTopics(roomId).map(t => {
+          const room = get(roomId, t.id);
+          const history = store.roomHistorySummary(t.id);
+          const topic = { id: t.id, title: t.title, busy: !room.isQuiet(), unread: store.topicUnread(t.id, t.readSeq) };
+          return { topic, history, activity: room.activity(settings) };
+        });
+        const latest = rows.reduce((a, b) => a.history.lastSeq >= b.history.lastSeq ? a : b);
+        const activity = { ...latest.activity };
+        for (const key of ['running', 'leadReplying'] as const) activity[key] = rows.some(r => r.activity[key]);
+        for (const key of ['taskCount', 'pendingCount', 'approvals', 'questions'] as const) activity[key] = rows.reduce((n, r) => n + r.activity[key], 0);
+        activity.firstTask = rows.find(r => r.activity.firstTask)?.activity.firstTask ?? null;
+        activity.pendingTaskTitle = rows.find(r => r.activity.pendingTaskTitle)?.activity.pendingTaskTitle ?? null;
+        return { roomId, workspace, ...activity, ...latest.history, topics: rows.map(r => r.topic), unread: rows.reduce((n, r) => n + r.topic.unread, 0) };
       };
       const projects = store.listWorkspaces().map(summary);
       return [summary(null), ...projects.sort((a, b) => (b.lastEntryAt ?? '').localeCompare(a.lastEntryAt ?? ''))];
     },
-    recover() { for (const roomId of roomIds()) get(roomId).recover(); },
+    recover() { for (const roomId of roomIds()) for (const t of store.activeTopics(roomId)) get(roomId, t.id).recover(); },
     settingsChanged(wasPaused: boolean) { for (const room of rooms.values()) room.settingsChanged(wasPaused); },
     close() { for (const room of rooms.values()) room.close(); },
   };

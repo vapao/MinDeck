@@ -9,9 +9,12 @@ export const notificationsSupported = 'Notification' in window
 const isForeground = () => document.visibilityState === 'visible' && document.hasFocus()
 
 function atTarget(notice: Notice, pathname: string) {
-  return pathname === notice.path || (notice.roomId
-    ? notice.roomId === roomIdFromPath(pathname)
-    : !!notice.sessionId && pathname === `/s/${notice.sessionId}`)
+  if (notice.roomId) {
+    const topic = new URL(notice.path, location.origin).searchParams.get('topic')
+    const selected = new URLSearchParams(location.search).get('topic') ?? localStorage.getItem('mindeck.activeTopic:' + notice.roomId)
+    return notice.roomId === roomIdFromPath(pathname) && (!topic || topic === selected)
+  }
+  return pathname === notice.path || (!!notice.sessionId && pathname === `/s/${notice.sessionId}`)
 }
 
 /** 通知权限；requestPermission 必须由用户手势触发，所以由按钮调用 */

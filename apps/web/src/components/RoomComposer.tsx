@@ -24,10 +24,10 @@ function savedFiles(filesKey: string): DraftFile[] {
   return files.map((a) => ({ key: a.id, name: a.name, mimeType: a.mimeType, attachment: a }))
 }
 
-export function RoomComposer({ roomId, workspace, desktop, hasConversation, roomName, draftKey, config, available, skills, members, settings, configuring, onToggle, connected, running, onStop, stopping, onNewTopic, resetting, onSent }: {
+export function RoomComposer({ roomId, topicId, workspace, desktop, hasConversation, roomName, draftKey, config, available, skills, members, settings, configuring, onToggle, connected, running, onStop, stopping, onNewTopic, topicBusy, resetting, onSent }: {
   skills: SkillSummary[]; workspace: RoomState['workspace']; desktop: boolean; hasConversation: boolean
-  roomId: string; roomName: string; draftKey: string; config: RoomConfig; available: RoomProvider[]; members: RoomState['members']; settings?: Settings; configuring: boolean; onToggle: (p: RoomProvider) => void
-  connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onNewTopic: () => void; resetting: boolean; onSent: () => void
+  topicId: string; roomId: string; roomName: string; draftKey: string; config: RoomConfig; available: RoomProvider[]; members: RoomState['members']; settings?: Settings; configuring: boolean; onToggle: (p: RoomProvider) => void
+  connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onNewTopic: () => void; topicBusy: boolean; resetting: boolean; onSent: () => void
 }) {
   const filesKey = `draft:${draftKey}:attachments`
   const [text, setText] = useState(() => readDraft(draftKey))
@@ -154,7 +154,7 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
     setError('')
     setMention(null)
     try {
-      await api.roomMessage(roomId, { text: text.trim(), ...(clarifying && { workflow: 'clarify' }), attachmentIds: files.map((f) => f.attachment!.id) })
+      await api.roomMessage(roomId, topicId, { text: text.trim(), ...(clarifying && { workflow: 'clarify' }), attachmentIds: files.map((f) => f.attachment!.id) })
       // 离开页面期间也可能收到回执。只清除仍属于这次提交的草稿。
       if (readDraft(draftKey) === text) saveDraft(draftKey, '')
       if (localStorage.getItem(filesKey) === JSON.stringify(files.map((f) => f.attachment))) saveDraftAttachments(filesKey, [])
@@ -288,7 +288,7 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
               </button>
             })}</div>
           </section>}
-          <RoomWorkflows page={panel === 'members' ? null : panel} setPage={setPanel} running={running} roomId={roomId} project={!!workspace} available={available} config={config} reviewer={settings?.reviewer.provider} hasConversation={hasConversation}
+          <RoomWorkflows page={panel === 'members' ? null : panel} setPage={setPanel} running={running} roomId={roomId} topicId={topicId} project={!!workspace} available={available} config={config} reviewer={settings?.reviewer.provider} hasConversation={hasConversation}
             disabled={!connected || !config.lead || sending || configuring || resetting}
             onClarify={() => { setClarifying(true); input.current?.focus() }} onStarted={() => { setClarifying(false); onSent() }} />
           {desktop && workspace && <>
@@ -296,7 +296,7 @@ export function RoomComposer({ roomId, workspace, desktop, hasConversation, room
             <button type="button" className={composer.fresh} onClick={() => openProjectTerminal(workspace.path)} aria-label="Open in Terminal" title="Open a terminal in this project"><SquareTerminal size={16} /></button>
           </>}
           <button type="button" className={composer.fresh} aria-label="New topic" aria-haspopup="dialog"
-            title={running ? 'Wait for Room members to finish' : 'Start a new topic in this Room'} disabled={!connected || running || resetting}
+            title={topicBusy ? 'Wait for members and tasks to finish' : 'Start a new topic in this Room'} disabled={topicBusy}
             onClick={onNewTopic}><MessageSquarePlus size={16} /></button>
           {running && !hasDraft && !clarifying ? (
             <button className={composer.stop} aria-label="Stop all replies" title="Stop all replies" disabled={!connected || stopping} onClick={onStop}><Square size={12} /></button>

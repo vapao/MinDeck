@@ -440,33 +440,45 @@ app.delete<{ Params: MemoryParams }>(memoryPath + '/:id', (req) => {
 });
 
 app.get('/api/rooms', () => rooms.list());
-type RoomParams = { roomId?: string };
+type RoomParams = { roomId?: string; topicId?: string };
 const speakerList = { type: 'array', items: { type: 'string', enum: roomProviders }, uniqueItems: true };
-for (const base of ['/api/room', '/api/rooms/:roomId']) {
+for (const base of ['/api/room', '/api/rooms/:roomId', '/api/rooms/:roomId/topics/:topicId']) {
   app.get<{ Params: RoomParams }>(base, (req, reply) => {
-    const room = rooms.get(req.params.roomId);
+    const room = rooms.get(req.params.roomId, req.params.topicId);
     return reply.header('cache-control', 'no-store').send({ ...room.state(), ...room.page(undefined, 30) });
   });
   app.get<{ Params: RoomParams }>(`${base}/tasks`, (req, reply) =>
-    reply.header('cache-control', 'no-store').send(rooms.get(req.params.roomId).taskList()));
+    reply.header('cache-control', 'no-store').send(rooms.get(req.params.roomId, req.params.topicId).taskList()));
   app.get<{ Params: RoomParams; Querystring: { beforeSeq?: number; limit?: number } }>(`${base}/entries`, {
     schema: { querystring: { type: 'object', properties: { beforeSeq: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1, maximum: 200 } } } },
-  }, (req) => rooms.get(req.params.roomId).page(req.query.beforeSeq, req.query.limit));
+  }, (req) => rooms.get(req.params.roomId, req.params.topicId).page(req.query.beforeSeq, req.query.limit));
   app.patch<{ Params: RoomParams; Body: UpdateRoomConfigBody }>(`${base}/config`, {
     schema: { body: { type: 'object', anyOf: [{ required: ['lead'] }, { required: ['enabled'] }], properties: { lead: { type: 'string', enum: roomProviders }, enabled: speakerList } } },
-  }, (req) => rooms.get(req.params.roomId).configure(req.body));
+  }, (req) => rooms.get(req.params.roomId, req.params.topicId).configure(req.body));
   app.post<{ Params: RoomParams; Body: RoomMessageBody }>(`${base}/messages`, {
     schema: { body: { type: 'object', required: ['text'], properties: { text: { type: 'string' }, speakers: speakerList, workflow: { const: 'clarify' },
       attachmentIds: { type: 'array', maxItems: maxAttachmentsPerMessage, items: { type: 'string' } } } } },
-  }, async (req, reply) => reply.code(202).send(await rooms.get(req.params.roomId).send(req.body)));
+  }, async (req, reply) => reply.code(202).send(await rooms.get(req.params.roomId, req.params.topicId).send(req.body)));
   app.post<{ Params: RoomParams; Body: RoomReviewBody }>(`${base}/reviews`, async (req, reply) =>
-    reply.code(202).send(await rooms.get(req.params.roomId).review(req.body)));
+    reply.code(202).send(await rooms.get(req.params.roomId, req.params.topicId).review(req.body)));
   app.post<{ Params: RoomParams; Body: RoomInterruptBody }>(`${base}/interrupt`, {
     schema: { body: { type: 'object', properties: { provider: { type: 'string', enum: roomProviders } } } },
-  }, (req) => rooms.get(req.params.roomId).interrupt(req.body.provider));
+  }, (req) => rooms.get(req.params.roomId, req.params.topicId).interrupt(req.body.provider));
 }
-app.get<{ Params: { roomId: string } }>('/api/rooms/:roomId/reviews/status', (req) => rooms.get(req.params.roomId).reviewStatus());
-app.post<{ Params: { roomId: string } }>('/api/rooms/:roomId/reset', (req) => rooms.get(req.params.roomId).reset());
+for (const base of ['/api/rooms/:roomId', '/api/rooms/:roomId/topics/:topicId']) {
+  app.get<{ Params: RoomParams }>(base + '/reviews/status', req => rooms.get(req.params.roomId, req.params.topicId).reviewStatus());
+  app.post<{ Params: { roomId: string; topicId?: string } }>(base + '/reset', req => rooms.remove(req.params.roomId, req.params.topicId, true));
+}
+type TopicParams = { roomId: string; topicId: string };
+app.post<{ Params: TopicParams }>('/api/rooms/:roomId/topics', req => rooms.add(req.params.roomId));
+app.delete<{ Params: TopicParams }>('/api/rooms/:roomId/topics/:topicId', req => rooms.remove(req.params.roomId, req.params.topicId, false));
+app.post<{ Params: TopicParams; Body: { seq: number } }>('/api/rooms/:roomId/topics/:topicId/read', {
+  schema: { body: { type: 'object', required: ['seq'], properties: { seq: { type: 'integer', minimum: 0 } } } }
+}, req => {
+  const room = rooms.get(req.params.roomId, req.params.topicId);
+  store.markTopicRead(room.topicId, Math.min(req.body.seq, store.roomHistorySummary(room.topicId).lastSeq));
+  return { ok: true };
+});
 
 registerMcpRoute(app, hub, store, services, scheduler, rooms);
 
@@ -496,7 +508,7 @@ app.get('/ws', { websocket: true, preValidation: (req, reply, done) => (checkOri
         if (!Number.isSafeInteger(msg.afterSeq) || msg.afterSeq < 0) return send({ type: 'error', code: 'bad_cursor', message: 'Invalid Room cursor' });
         let room;
         try {
-          room = rooms.get(msg.roomId);
+          room = rooms.get(msg.roomId, msg.topicId);
         } catch (error) {
           if (error instanceof HubError && error.statusCode === 404) return send({ type: 'error', code: 'not_found', message: error.message });
           throw error;

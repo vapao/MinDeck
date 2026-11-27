@@ -1,10 +1,10 @@
 import { useChatViewport } from '../session/useChatViewport'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
-import { BookOpen, MessagesSquare, PanelRight, Square } from 'lucide-react'
+import { Plus, X, BookOpen, MessagesSquare, PanelRight, Square } from 'lucide-react'
 import { globalRoomId, skillToken, roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
 import { api } from '../api'
-import { navigate } from '../router'
+import { navigate, roomPath, useRoomTopicParam } from '../router'
 import { formatModel, formatTime, providerName } from '../format'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { AssistantMessage, CopyMessage } from '../components/AssistantMessage'
@@ -14,10 +14,10 @@ import { ConnectionBanner } from '../components/ConnectionBanner'
 import { ErrorCard } from '../components/ErrorCard'
 import { Loading } from '../components/Loading'
 import { ChangesPanel } from '../components/ChangesPanel'
-import { ContentDialog } from '../components/Dialog'
 import { useSidebarToggle } from '../components/ProjectSidebar'
-import { RoomMemoryDialog } from '../components/RoomMemoryDialog'
+import { ContentDialog } from '../components/Dialog'
 import modal from '../components/Dialog.module.css'
+import { RoomMemoryDialog } from '../components/RoomMemoryDialog'
 import icons from '../styles/IconButton.module.css'
 import { RoomTaskCard } from '../components/RoomTaskCard'
 import { LiveElapsed } from '../components/TurnRow'
@@ -39,7 +39,7 @@ function replyModelLabel(provider: RoomReply['provider'], model: string | null) 
   return label.startsWith(prefix) ? label.slice(prefix.length) : label
 }
 
-function RoomReplyRow({ reply, roomId, draftKey, member, onStop, disabled }: { reply: RoomReply; roomId: string; draftKey: string; member: RoomState['members'][RoomProvider]; onStop: () => void; disabled: boolean }) {
+function RoomReplyRow({ reply, roomId, topicId, draftKey, member, onStop, disabled }: { reply: RoomReply; roomId: string; topicId: string; draftKey: string; member: RoomState['members'][RoomProvider]; onStop: () => void; disabled: boolean }) {
   const model = replyModelLabel(reply.provider, reply.model)
   const running = member?.status === 'running'
   return <article className={styles.reply}>
@@ -50,7 +50,7 @@ function RoomReplyRow({ reply, roomId, draftKey, member, onStop, disabled }: { r
         {reply.createdAt && <span className={styles.replyTime}><span className={styles.separator} aria-hidden="true">·</span>{formatTime(reply.createdAt)}</span>}
         {reply.durationMs != null && reply.durationMs > 0 && <span className={styles.replyDuration}><span className={styles.separator} aria-hidden="true">·</span>{formatElapsed(Math.round(reply.durationMs / 1000))}</span>}
         {reply.text && <CopyMessage text={reply.text} className={styles.replyCopy} />}
-        {reply.text && reply.seq && <ReadAloudButton reference={{ source: 'room', roomId, entrySeq: reply.seq }} text={reply.text} className={styles.replyCopy} />}
+        {reply.text && reply.seq && <ReadAloudButton reference={{ source: 'room', roomId, topicId, entrySeq: reply.seq }} text={reply.text} className={styles.replyCopy} />}
       </> : <>
         <span className={styles.separator} aria-hidden="true">·</span>
         <span className={styles.replyStatus} data-running={running || undefined}>
@@ -87,18 +87,37 @@ function ActiveTaskRow({ worker, waiting, connected }: { worker: RoomState['task
 }
 
 export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryResult<RoomSummary[]> }) {
-  const [memoryOpen, setMemoryOpen] = useState(false)
-  const [newTopicOpen, setNewTopicOpen] = useState(false)
-  const resetInFlight = useRef(false)
-  const client = useQueryClient()
-  const { state, snapshot, prepend, notFound } = useRoomStream(roomId)
-  const listed = rooms.data?.some((r) => r.roomId === roomId)
-  const { data: initialRoom, refetch } = snapshot
+  const key = 'mindeck.activeTopic:' + roomId
+  const linkedTopic = useRoomTopicParam()
+  const preferred = linkedTopic ?? localStorage.getItem(key)
+  const topics = rooms.data?.find(r => r.roomId === roomId)?.topics
+  const selected = topics?.find(t => t.id === preferred) ?? topics?.at(-1)
   useEffect(() => {
-    // 其他设备移除项目时，已打开的订阅可能仍然在线。以快照的 404 确认。
-    if (listed === false && initialRoom && !notFound) void refetch()
-  }, [listed, initialRoom, notFound, refetch])
-  const draftKey = roomDraftKey(roomId)
+    if (!selected) return
+    localStorage.setItem(key, selected.id)
+    if (linkedTopic && linkedTopic !== selected.id) navigate(roomPath(roomId, selected.id), { replace: true })
+  }, [key, roomId, linkedTopic, selected?.id])
+  const select = (id: string) => navigate(roomPath(roomId, id), { replace: true })
+  if (!selected) return <div className={styles.page}>
+    <header className={styles.topbar}><h1><NavigationTitle>Room</NavigationTitle></h1></header>
+    <div className={styles.stream}>{rooms.error ? <>
+      <ErrorCard message={rooms.error.message} />
+      <button className={styles.control} onClick={() => void rooms.refetch()}>Retry Room list</button>
+    </> : rooms.isPending ? <Loading label="Loading Room…" /> : <div className={styles.empty}>
+      <h2>Room not found</h2>
+      <button className={styles.control} onClick={() => navigate('/room', { replace: true })}>Back to Global Room</button>
+    </div>}</div>
+  </div>
+  return <TopicPage key={selected.id} roomId={roomId} rooms={rooms} topicId={selected.id} select={select} />
+}
+
+function TopicPage({ roomId, rooms, topicId, select }: { roomId: string; rooms: UseQueryResult<RoomSummary[]>; topicId: string; select: (id: string) => void }) {
+  const topics = rooms.data!.find(r => r.roomId === roomId)!.topics
+  const [newTopicOpen, setNewTopicOpen] = useState(false)
+  const [memoryOpen, setMemoryOpen] = useState(false)
+  const client = useQueryClient()
+  const { state, snapshot, prepend, notFound } = useRoomStream(roomId, topicId)
+  const draftKey = roomDraftKey(topicId)
   const { room, items } = state
   const connected = state.connection === 'open'
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces, enabled: !!room?.pendingRequests.length })
@@ -115,14 +134,14 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
   const skills = useQuery({ queryKey: ['skills', 'managed'], queryFn: api.skills })
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
   const available = room?.available ?? []
-  const configure = useMutation({ mutationFn: (body: UpdateRoomConfigBody) => api.configureRoom(roomId, body) })
+  const configure = useMutation({ mutationFn: (body: UpdateRoomConfigBody) => api.configureRoom(roomId, topicId, body) })
   function changeLead(next: RoomProvider) {
     if (!room || next === room.config.lead || !available.includes(next)) return
     const { lead, enabled } = room.config
     const members = enabled.length === 1 && enabled[0] === lead ? [next] : [...new Set([...enabled, next])]
     configure.mutate({ lead: next, enabled: members })
   }
-  const stop = useMutation({ mutationFn: (provider?: RoomProvider) => api.interruptRoom(roomId, provider) })
+  const stop = useMutation({ mutationFn: (provider?: RoomProvider) => api.interruptRoom(roomId, topicId, provider) })
   useAutoHideScrollbar(viewport)
   async function older() {
     if (!state.hasMore || loading.current) return
@@ -130,7 +149,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
     setPaging(true)
     setPageError('')
     try {
-      const page = await api.roomEntries(roomId, state.first)
+      const page = await api.roomEntries(roomId, topicId, state.first)
       const top = viewport.current?.getBoundingClientRect().top ?? 0
       const first = [...(column.current?.querySelectorAll<HTMLElement>('[data-row]') ?? [])].find((el) => el.getBoundingClientRect().bottom > top)
       if (first) anchor.current = { key: first.dataset.row!, top: first.getBoundingClientRect().top }
@@ -166,12 +185,23 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
     if (it.kind === 'task.completed') ends.set(it.payload.startedSeq, it)
   }
   const refreshRooms = () => { void client.invalidateQueries({ queryKey: ['rooms'] }) }
-  const reset = useMutation({
-    mutationFn: () => api.resetRoom(roomId),
-    onSuccess: () => { setNewTopicOpen(false); refreshRooms() },
-    onSettled: () => { resetInFlight.current = false },
+  const changeTopic = useMutation({
+    mutationFn: (id?: string) => id ? api.closeTopic(roomId, id) : api.addTopic(roomId),
+    onSuccess: async (result, id) => {
+      await client.invalidateQueries({ queryKey: ['rooms'] })
+      if (!id || id === topicId) select(result.id)
+    }
   })
-  const newTopicDisabled = !connected || active.length > 0 || reset.isPending
+  const tabBar = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    tabBar.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [topicId])
+  const add = <button className={icons.button} aria-label="Open parallel topic" title="Open parallel topic" disabled={changeTopic.isPending} onClick={() => changeTopic.mutate(undefined)}><Plus size={16} /></button>
+  const reset = useMutation({
+    mutationFn: () => api.resetRoom(roomId, topicId),
+    onSuccess: async result => { await client.invalidateQueries({ queryKey: ['rooms'] }); select(result.id) },
+  })
+  const newTopicDisabled = !connected || topics.find(t => t.id === topicId)?.busy || !!room?.tasks.length || !!room?.pendingRequests.length || active.length > 0 || reset.isPending
   const roomName = roomId === globalRoomId ? 'Global' : rooms.data?.find((r) => r.roomId === roomId)?.workspace?.alias ?? room?.workspace?.alias
   return <div ref={pageRef} className={styles.page}>
     <header className={styles.topbar}>
@@ -183,27 +213,27 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
             options={available.map((p) => ({ value: p, label: providerName[p] }))}
             disabled={!available.length || !connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
         </div>}
-        <AutoReadAloudButton />
+        {add}<AutoReadAloudButton />
         {room?.workspace && <button type="button" className={icons.button} aria-label="Project memory" title="Project memory" onClick={() => setMemoryOpen(true)}><BookOpen size={16} /></button>}
         {desktop && room?.workspace && <button type="button" className={icons.button} data-active={showPanel || undefined} aria-label="Room panel" aria-expanded={showPanel} onClick={togglePanel} title="Show / hide Room panel"><PanelRight size={16} /></button>}
       </div>
     </header>
-    {room?.workspace && memoryOpen && <RoomMemoryDialog roomId={roomId} onClose={() => setMemoryOpen(false)} />}
+    {topics.length > 1 && <nav ref={tabBar} aria-label="Active topics" className={styles.topicBar}>{topics.map(t => <div key={t.id} data-selected={t.id === topicId}>
+      <button aria-pressed={topicId === t.id} onClick={() => select(t.id)}><span data-busy={t.busy} data-unread={!!t.unread} /><span className={styles.topicLabel}>{t.title || 'New topic'}</span></button>
+      <button aria-label={'Close ' + (t.title || 'topic')} disabled={t.busy || changeTopic.isPending} title={t.busy ? 'Wait for members and tasks to finish' : 'Close topic'} onClick={() => changeTopic.mutate(t.id)}><X size={13} /></button>
+    </div>)}</nav>}
+    {changeTopic.error && <div role="alert" className={styles.topicError}>{changeTopic.error.message}</div>}
     {newTopicOpen && <ContentDialog title="Start a new topic?" onClose={() => setNewTopicOpen(false)}>
-      <form onSubmit={(e) => {
-        e.preventDefault()
-        if (newTopicDisabled || resetInFlight.current) return
-        resetInFlight.current = true
-        reset.mutate()
-      }}>
-        <div className={modal.message}>Room members will start with fresh conversation context. Your history and draft stay here, and existing tasks continue in the background.</div>
-        {reset.error && <div className={modal.message}><div role="alert" className={styles.error}>{reset.error.message}</div></div>}
-        <div className={modal.actions}>
-          <button type="button" className={modal.secondary} autoFocus disabled={reset.isPending} onClick={() => setNewTopicOpen(false)}>Cancel</button>
-          <button type="submit" className={modal.primary} disabled={newTopicDisabled}>{reset.isPending ? 'Starting…' : 'Start new topic'}</button>
-        </div>
-      </form>
+      <div className={modal.message}>This will archive the current topic and open a blank topic.</div>
+      <div className={modal.actions}>
+        <button type="button" className={modal.secondary} autoFocus onClick={() => setNewTopicOpen(false)}>Cancel</button>
+        <button type="button" className={modal.primary} disabled={newTopicDisabled} onClick={() => {
+          setNewTopicOpen(false)
+          reset.mutate()
+        }}>Start new topic</button>
+      </div>
     </ContentDialog>}
+    {room?.workspace && memoryOpen && <RoomMemoryDialog roomId={roomId} onClose={() => setMemoryOpen(false)} />}
     <div className={styles.body}><div className={styles.chat}>
     <ConnectionBanner connection={state.connection} replay={state.replay} />
     <div className={styles.viewport} ref={viewport} onScroll={(e) => {
@@ -222,7 +252,7 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
         {room && !items.length && <div className={styles.empty}><MessagesSquare size={28} /><h2>Start a conversation in {roomName} Room</h2>
           <p>{room.config.lead ? <>{providerName[room.config.lead]} is the lead. Mention <code>@all</code> to ask everyone.</> : 'Enable a provider in Settings to send a message.'}</p></div>}
         {items.map((it) => {
-          if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow reply={it} roomId={roomId} draftKey={draftKey} member={room?.members[it.provider]}
+            if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow reply={it} topicId={topicId} roomId={roomId} draftKey={draftKey} member={room?.members[it.provider]}
             onStop={() => stop.mutate(it.provider as RoomProvider)} disabled={!connected || stop.isPending} /></div>
           if (it.kind === 'task.started' || it.kind === 'task.completed') {
             const seq = it.kind === 'task.started' ? it.seq : it.payload.startedSeq
@@ -230,9 +260,6 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
             return <div key={'task-' + seq} data-row={'task-' + seq} className={styles.row}><RoomTaskCard draftKey={draftKey} start={starts.get(seq)} end={ends.get(seq)} worker={room?.tasks.find((s) => s.id === it.sessionId)}
               pending={!!room?.pendingRequests.some((r) => r.sessionId === it.sessionId)} /></div>
           }
-          if (it.kind === 'topic.reset') return <div key={it.seq} data-row={it.seq} className={styles.topic}>
-            New topic <time dateTime={it.createdAt}>{formatTime(it.createdAt)}</time>
-          </div>
           return <div key={it.seq} data-row={it.seq} className={styles.row}>{it.kind === 'user' ?
             <UserMessage room skill={skills.data?.skills.find((s) => s.name === skillToken(it.payload.text))?.name} {...it.payload} workflow={it.payload.workflow === 'clarify' ? { kind: 'clarify' } : undefined} at={it.createdAt} source={{ kind: 'user' }} /> : <ErrorCard message={[it.provider, it.payload.message].filter(Boolean).join(' · ')} />}</div>
         })}
@@ -248,15 +275,15 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
         if (!session) return null
         return <PendingCard key={r.id} request={r} session={session} alias={starts.get(session.roomStartedSeq ?? 0)?.payload.alias ?? workspaces.data?.find((w) => w.path === session.cwd)?.alias ?? (session.roomStartedSeq ? session.cwd.split('/').pop() : undefined)} />
       })}</div>}
-      {!newTopicOpen && reset.error && <div role="alert" className={styles.error}>{reset.error.message}</div>}
+        {reset.error && <div role="alert" className={styles.error}>{reset.error.message}</div>}
       {stop.error && <div className={styles.error}>{stop.error.message}</div>}
       {configure.error && <div role="alert" className={styles.error}>{configure.error.message}</div>}
       {settings.error && <div role="alert" className={styles.error}>{settings.error.message}</div>}
       <ReadAloudBar />
-      <RoomComposer skills={skills.data?.skills ?? []} workspace={room.workspace} desktop={desktop} hasConversation={room.hasConversation} roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} settings={settings.data} configuring={configure.isPending}
+        <RoomComposer topicId={topicId} skills={skills.data?.skills ?? []} workspace={room.workspace} desktop={desktop} hasConversation={room.hasConversation} roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} settings={settings.data} configuring={configure.isPending}
         onToggle={(p) => configure.mutate({ enabled: room.config.enabled.includes(p) ? room.config.enabled.filter((m) => m !== p) : [...room.config.enabled, p] })}
         connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
-        onNewTopic={() => { reset.reset(); setNewTopicOpen(true) }} resetting={reset.isPending}
+          onNewTopic={() => setNewTopicOpen(true)} resetting={reset.isPending} topicBusy={!!newTopicDisabled}
         onSent={() => { refreshRooms(); pinned.current = true; if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }} />
     </div></footer>}
     </div>

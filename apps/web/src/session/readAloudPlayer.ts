@@ -5,7 +5,7 @@ const rates = [1, 1.25, 1.5, 2]
 // 8 kHz、8 位 PCM 静音。直接在点击手势中播放，复用同一个媒体元素。
 const silence = 'data:audio/wav;base64,UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQgAAACAgICAgICAgA=='
 type Reply = { reference: TtsReference; text: string }
-type Track = { key: string; title: string; loading: boolean; summarizing: boolean; automatic: boolean }
+type Track = { reference: TtsReference; key: string; title: string; loading: boolean; summarizing: boolean; automatic: boolean }
 
 function mediaAction(action: MediaSessionAction, handler: MediaSessionActionHandler | null) {
   try { navigator.mediaSession?.setActionHandler(action, handler) } catch (error) {
@@ -90,7 +90,7 @@ export function createReadAloudPlayer(
   async function start({ reference, text }: Reply, automatic: boolean) {
     reset()
     const element = sharedAudio()
-    const current = { key: JSON.stringify(reference), title: text.trim().replace(/^#+\s*/, '').split('\n')[0]!.slice(0, 90),
+    const current = {       reference, key: JSON.stringify(reference), title: text.trim().replace(/^#+\s*/, '').split('\n')[0]!.slice(0, 90),
       loading: true, summarizing: defaultMode() === 'summary' && canSummarizeSpeech(cleanSpeechText(text)), automatic }
     track = current
     update()
@@ -151,6 +151,13 @@ export function createReadAloudPlayer(
       queue.length = 0
       if (track?.key === JSON.stringify(reference)) togglePlayback()
       else void start({ reference, text }, false)
+    },
+    leaveTopic(topicId: string) {
+      const belongs = (ref: TtsReference) => ref.source === 'room' && ref.topicId === topicId
+      for (let i = queue.length - 1; i >= 0; i--) {
+        if (belongs(queue[i]!.reference)) queue.splice(i, 1)
+      }
+      if (track && belongs(track.reference)) { reset(); next() }
     },
     close() { queue.length = 0; reset() },
     togglePlayback,

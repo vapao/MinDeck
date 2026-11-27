@@ -1,8 +1,7 @@
 import { useEffect, useReducer } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { roomActivity, roomProviders, type RoomEntry, type RoomPage, type RoomResponse, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { roomProviders, type RoomEntry, type RoomPage, type RoomResponse, type RoomServerMessage, type RoomState, type Session } from '@mindeck/shared'
 import { useReadAloud } from '../components/ReadAloud'
-import { markRoomSeen } from './roomSeen'
 import { api, fileTargetUrl, readRetry } from '../api'
 import type { StreamState } from './useSessionStream'
 import { onStreamResume, openStream } from './streamConnection'
@@ -36,6 +35,7 @@ function mergeReply(items: Item[], next: RoomReply) {
 
 function reduce(s: State, a: Action): State {
   switch (a.type) {
+    case 'room.topics': return s
     case 'initial': return { ...initial, room: a.data, items: a.data.entries.map(item), first: a.data.entries[0]?.seq ?? 0,
       last: a.data.entries.at(-1)?.seq ?? 0, hasMore: a.data.hasMore }
     case 'older': {
@@ -72,35 +72,37 @@ function reduce(s: State, a: Action): State {
   }
 }
 
-const isRoomProgress = (entry: RoomEntry) => entry.kind !== 'user' && entry.kind !== 'topic.reset'
 const isNotFound = (e: Error | null) => !!e && 'status' in e && e.status === 404
 
-export function useRoomStream(roomId: string) {
-  const { enqueue } = useReadAloud()
+export function useRoomStream(roomId: string, topicId: string) {
+  const { enqueue, leaveTopic } = useReadAloud()
+  useEffect(() => () => leaveTopic(topicId), [topicId, leaveTopic])
   const client = useQueryClient()
   const [state, dispatch] = useReducer(reduce, initial)
-  const snapshot = useQuery({ queryKey: ['room', 'initial', roomId], queryFn: ({ signal }) => api.room(roomId, { signal }), gcTime: 0,
+  const snapshot = useQuery({     queryKey: ['room', 'initial', roomId, topicId], queryFn: ({ signal }) => api.room(roomId, topicId, { signal }), gcTime: 0,
     ...readRetry, refetchOnReconnect: false, refetchOnWindowFocus: false })
   const missing = isNotFound(snapshot.error)
   const needsSnapshot = !missing && !snapshot.isSuccess
   useEffect(() => {
     if (!needsSnapshot) return
-    const query = { queryKey: ['room', 'initial', roomId], exact: true }
+    const query = { queryKey: ['room', 'initial', roomId, topicId], exact: true }
     return onStreamResume(() => {
       // 首次请求尚无缓存时，refetch 会复用挂起的请求，先取消才能在新网络上重发。
       const latest = client.getQueryState(query.queryKey)
       if (latest?.status === 'success' || isNotFound(latest?.error ?? null)) return
       void client.cancelQueries(query).then(() => client.refetchQueries({ ...query, type: 'active' }))
     })
-  }, [needsSnapshot, roomId, client])
+  }, [needsSnapshot, roomId, topicId, client])
 
   useEffect(() => {
-    if (missing) { dispatch({ type: 'missing' }); return }
+    if (missing) {
+      dispatch({ type: 'missing' })
+      void client.invalidateQueries({ queryKey: ['rooms'] })
+      return
+    }
     const data = snapshot.data
     if (!data) return
     dispatch({ type: 'initial', data })
-    const newestReply = data.entries.findLast(isRoomProgress)
-    if (newestReply && document.visibilityState === 'visible') markRoomSeen(roomId, newestReply.seq)
     let latest = data.entries.at(-1)?.seq ?? 0
     let dismiss: ReturnType<typeof setTimeout>
     let disconnected = false
@@ -112,7 +114,7 @@ export function useRoomStream(roomId: string) {
         subscribing = true
         after = latest
         replayed = 0
-        ws.send(JSON.stringify({ type: 'room.subscribe', roomId, afterSeq: after }))
+        ws.send(JSON.stringify({ type: 'room.subscribe', roomId, topicId, afterSeq: after }))
       },
       onDisconnect() {
         disconnected = true
@@ -125,8 +127,12 @@ export function useRoomStream(roomId: string) {
           void client.invalidateQueries({ queryKey: ['rooms'] })
           return
         }
+        if (msg.type === 'room.topics') {
+          void client.invalidateQueries({ queryKey: ['rooms'] })
+          return
+        }
         if (msg.type === 'room.entry') {
-          if (msg.entry.roomId !== roomId || msg.entry.seq <= latest) return
+          if (msg.entry.topicId !== topicId || msg.entry.roomId !== roomId || msg.entry.seq <= latest) return
           if (msg.entry.kind === 'task.completed') {
             const target = { workspaceId: roomId }
             void client.invalidateQueries({ queryKey: ['changes', target] })
@@ -134,26 +140,21 @@ export function useRoomStream(roomId: string) {
           }
           latest = msg.entry.seq
           if (!subscribing && msg.entry.kind === 'assistant') {
-            enqueue({ source: 'room', roomId, entrySeq: latest }, msg.entry.payload.text)
+            enqueue({ source: 'room', roomId, topicId, entrySeq: latest }, msg.entry.payload.text)
           }
-          if (document.visibilityState === 'visible' && isRoomProgress(msg.entry)) {
-            markRoomSeen(roomId, latest)
-          }
+
           if (!subscribing) void client.invalidateQueries({ queryKey: ['rooms'] })
           if (disconnected) replayed++
         } else if (msg.type === 'room.delta') {
-          if (msg.roomId !== roomId) return
+          if (msg.roomId !== roomId || msg.topicId !== topicId) return
         } else if (msg.type === 'room.state') {
-          if (msg.state.roomId !== roomId) return
+          if (msg.state.roomId !== roomId || msg.state.topicId !== topicId) return
         } else return
         dispatch(msg)
         if (msg.type === 'room.state') {
           // 初次快照和重连回放共用一次列表刷新，避免逐条重放触发请求。
-          if (subscribing) void client.invalidateQueries({ queryKey: ['rooms'] })
           subscribing = false
-          const activity = roomActivity(msg.state)
-          client.setQueryData<RoomSummary[]>(['rooms'], (rooms) => rooms?.map((r) =>
-            r.roomId === roomId ? { ...r, ...activity } : r))
+          void client.invalidateQueries({ queryKey: ['rooms'] })
           if (disconnected) {
             disconnected = false
             dispatch({ type: 'replayed', from: after, to: latest, count: replayed })
@@ -167,6 +168,19 @@ export function useRoomStream(roomId: string) {
       clearTimeout(dismiss)
       stream.stop()
     }
-  }, [snapshot.data, roomId, client, missing, enqueue])
+  }, [snapshot.data, roomId, topicId, client, missing, enqueue])
+  const { mutate: markRead } = useMutation({
+    mutationFn: (seq: number) => api.readTopic(roomId, topicId, seq),
+    retry: 1,
+    onSuccess: () => client.invalidateQueries({ queryKey: ['rooms'] }),
+  })
+  useEffect(() => {
+    const mark = () => {
+      if (state.last && document.visibilityState === 'visible') markRead(state.last)
+    }
+    mark()
+    document.addEventListener('visibilitychange', mark)
+    return () => document.removeEventListener('visibilitychange', mark)
+  }, [state.last, state.connection, markRead])
   return { state, snapshot, notFound: state.notFound || missing, prepend: (page: RoomPage) => dispatch({ type: 'older', page }) }
 }

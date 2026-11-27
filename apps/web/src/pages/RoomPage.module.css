@@ -19,9 +19,6 @@
 .taskElapsed { color: var(--text-3); }
 .topbar { flex: none; height: calc(var(--topbar-h) + env(safe-area-inset-top)); display: flex; align-items: center; gap: 10px; padding: env(safe-area-inset-top) 20px 0; background: var(--panel); border-bottom: 1px solid var(--border); color: var(--text-2); }
 .topbar h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; font-size: 16px; font-weight: 600; color: var(--text-strong); }
-.topic { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12px; }
-.topic::before, .topic::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
-.topic time { color: var(--text-3); font-size: 11px; }
 .empty .control { margin-top: 12px; }
 .activity { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-3); }
 .lead { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--text-2); font: 11px var(--font-mono); }
@@ -131,6 +128,7 @@
 .pending { display: grid; gap: 8px; overflow: auto; max-height: min(36dvh, 360px); }
 .pendingLabel { margin: 2px 0 4px; color: var(--text-2); font: 11px var(--font-mono); }
 .error { color: var(--danger); font-size: 12px; }
+.topicError { composes: error; padding-inline: 12px; }
 @media (display-mode: window-controls-overlay) and (min-width: 1024px) {
   .lead, .topbar button { -webkit-app-region: no-drag; }
   .topbar { -webkit-app-region: drag; padding-right: max(20px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px)); }
@@ -164,3 +162,16 @@
   letter-spacing: .06em;
   text-transform: uppercase;
 }
+
+.topicBar { display: flex; align-items: center; gap: 4px; padding: 4px 12px; min-width: 0; max-width: 100%; overflow-x: auto; scroll-behavior: smooth; flex: none; }
+.topicBar > div { display: flex; flex: none; align-items: center; border-radius: var(--radius-control); }
+.topicBar > div[data-selected="true"] { background: var(--selected); }
+.topicBar button { display: inline-flex; align-items: center; gap: 5px; font: inherit; border: 0; background: transparent; color: var(--text-2); padding: 4px; cursor: pointer; }
+.topicBar button:disabled { opacity: .4; cursor: default; }
+.topicLabel { white-space: nowrap; max-width: min(18rem, 55vw); overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1023px) {
+  .topicBar button { min-width: 44px; min-height: 44px; justify-content: center; }
+}
+.topicBar [data-busy] { width: 6px; height: 6px; border-radius: 50%; background: var(--border); }
+.topicBar span[data-unread="true"] { background: var(--ok); }
+.topicBar span[data-busy="true"] { background: var(--running); }

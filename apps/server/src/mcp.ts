@@ -116,7 +116,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   if (caller?.roomKind === 'lead' && rooms) tool('room_dispatch', {
     description: 'Delegate a Room task to a registered workspace path. A project Room defaults to its own workspace. The global Room requires an explicit workspace. Scout and execute default to the configured Worker. Use scout first for read-only investigation. Select Codex for online checks of APIs, databases and logs. Only if scout reports a specific sandbox blocker (e.g. a Unix socket, SSH agent or required temporary file), dispatch execute for the same check without asking again about network access. State the read-only limits in its goal: side-effect-free GET, SELECT or log reads only, with no changes to the project or service. Use review for an independent read-only assessment of workspace changes. It defaults to the configured Reviewer and works without user approvals. After dispatch succeeds, end your current turn immediately. The result returns to this Room and wakes its lead if the topic is still current. Do not wait or poll with get_session or search_room_history.',
     inputSchema: { mode: z.enum(['scout', 'execute', 'review']), skills: z.array(z.string().regex(new RegExp(skillNamePattern))).optional().describe('MinDeck skills to include in the first worker message'), workspace: z.string().optional(), goal: z.string().trim().min(1), title: z.string().optional(), provider: z.enum(providerIds).optional() },
-  }, async (args) => json(await rooms.get(caller.roomId ?? globalRoomId).dispatch(callerId, args)));
+  }, async (args) => json(await rooms.get(caller.roomId ?? globalRoomId, caller.topicId ?? undefined).dispatch(callerId, args)));
 
   tool('list_workspaces', {
     description: 'List MinDeck projects. New sessions can only be created in one of these paths.',
@@ -391,7 +391,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
 
   const leadRoomId = caller?.roomKind === 'lead' ? caller.roomId ?? globalRoomId : undefined;
   function checkScheduleLead() {
-    if (leadRoomId !== undefined && rooms?.get(leadRoomId).currentLead()?.sessionId !== callerId) {
+    if (leadRoomId !== undefined && rooms?.get(leadRoomId, caller?.topicId ?? undefined).currentLead()?.sessionId !== callerId) {
       throw new HubError(403, 'Only the current Room lead can manage scheduled tasks');
     }
   }

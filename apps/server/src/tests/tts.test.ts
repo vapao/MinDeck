@@ -76,7 +76,7 @@ test('旧设置更新保留朗读偏好和独立密钥，只有显式读取才�
   const reveal = await app.inject({ method: 'POST', url: '/api/settings/tts/reveal-key' });
   assert.equal(reveal.headers['cache-control'], 'no-store');
   assert.deepEqual(reveal.json(), { apiKey: 'unit-test-value' });
-  const request = { method: 'POST' as const, url: '/api/tts', payload: { source: 'room', roomId: 'global', entrySeq: 1 } };
+  const request = { method: 'POST' as const, url: '/api/tts', payload: { source: 'room', roomId: 'global', topicId: 'global', entrySeq: 1 } };
   store.appendRoomEntry('global', 'user', { text: 'private', attachments: [] });
   assert.equal((await app.inject(request)).statusCode, 404);
   const entry = store.appendRoomEntry('global', 'assistant', { text: '![image](a)', messageId: 'a', costUsd: null, durationMs: null });
