@@ -1,3 +1,4 @@
+import { syncVisualViewport } from '../session/useChatViewport'
 import { useLayoutEffect, useRef } from 'react'
 import { navigation } from '../router'
 
@@ -29,12 +30,24 @@ export function useModal(dismiss: () => void, intercept?: () => boolean) {
     // 保留 top layer 和焦点隔离，系统返回交给历史；旧浏览器走 cancel。
     el.setAttribute('closedby', 'none')
     el.showModal()
+    const phone = window.matchMedia('(max-width: 600px)')
+    let stopSync: (() => void) | undefined
+    const syncSheet = () => {
+      stopSync?.()
+      stopSync = phone.matches ? syncVisualViewport(el) : undefined
+    }
+    if (el.hasAttribute('data-form-sheet')) {
+      syncSheet()
+      phone.addEventListener('change', syncSheet)
+    }
     el.addEventListener('keydown', overlayEscape)
     const cancel = (e: Event) => { e.preventDefault(); navigation.dismissTop() }
     el.addEventListener('cancel', cancel)
     return () => {
       el.removeEventListener('keydown', overlayEscape)
       el.removeEventListener('cancel', cancel)
+      phone.removeEventListener('change', syncSheet)
+      stopSync?.()
       el.close()
     }
   }, [])

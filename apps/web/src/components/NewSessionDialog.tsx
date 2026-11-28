@@ -77,8 +77,7 @@ function NewSessionDialog({ initialCwd }: { initialCwd?: string }) {
   }))
 
   return (
-    // 下拉弹层要能伸出弹窗边界，modal <dialog> 默认 overflow: auto 会把它裁掉
-    <dialog ref={el} className={modal.dialog} style={{ overflow: 'visible' }} onClick={(e) => e.target === el.current && closeNewSession()}>
+    <dialog data-form-sheet ref={el} className={modal.dialog} onClick={(e) => e.target === el.current && closeNewSession()}>
       <div className={modal.box}>
         <div className={modal.head}>
           <div className={modal.title}>New session</div>
@@ -86,7 +85,7 @@ function NewSessionDialog({ initialCwd }: { initialCwd?: string }) {
             <X size={16} />
           </button>
         </div>
-        <div className={styles.body}>
+        <div data-sheet-body className={styles.body}>
           <div className={styles.field}>
             <span className={styles.labelRow}>
               Workspace

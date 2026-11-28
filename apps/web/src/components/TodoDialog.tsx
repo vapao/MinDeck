@@ -46,12 +46,21 @@ export const localDay = (offset = 0) => {
 }
 
 function TodoDialog({ init }: { init: Init }) {
-  const el = useModal(closeTodo)
   const todo = init.todo
   const [title, setTitle] = useState(todo?.title ?? '')
   const [note, setNote] = useState(todo?.note ?? '')
   const [cwd, setCwd] = useState(todo?.cwd ?? null)
   const [remindOn, setRemindOn] = useState(todo?.remindOn ?? null)
+  const dirty = title !== (todo?.title ?? '') || note !== (todo?.note ?? '') ||
+    cwd !== (todo?.cwd ?? null) || remindOn !== (todo?.remindOn ?? null)
+  async function dismiss() {
+    if (!dirty || await dialog.confirm({ title: 'Discard unsaved changes?', ok: 'Discard', danger: true })) closeTodo()
+  }
+  const el = useModal(closeTodo, () => {
+    if (!dirty) return false
+    void dismiss()
+    return true
+  })
   const sessionId = todo?.sessionId ?? null
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
   const queryClient = useQueryClient()
@@ -79,15 +88,15 @@ function TodoDialog({ init }: { init: Init }) {
   ]
 
   return (
-    <dialog ref={el} className={modal.dialog} style={{ overflow: 'visible', width: 'min(calc(100vw - 32px), 520px)' }} onClick={(e) => e.target === el.current && closeTodo()}>
+    <dialog data-form-sheet ref={el} className={`${modal.dialog} ${modal.editorWidth}`} onClick={(e) => e.target === el.current && dismiss()}>
       <div className={modal.box}>
         <div className={modal.head}>
           <div className={modal.title}>{todo ? 'Edit todo' : 'New todo'}</div>
-          <button type="button" className={modal.close} onClick={closeTodo} aria-label="Close">
+          <button type="button" className={modal.close} onClick={dismiss} aria-label="Close">
             <X size={16} />
           </button>
         </div>
-        <div className={form.body}>
+        <div data-sheet-body className={form.body}>
           <label className={form.field}>
             <span>Title</span>
             <input className={manage.input} value={title} autoFocus placeholder="What needs doing" onChange={(e) => setTitle(e.target.value)} />
@@ -127,7 +136,7 @@ function TodoDialog({ init }: { init: Init }) {
               Delete
             </button>
           )}
-          <button type="button" className={modal.secondary} onClick={closeTodo}>
+          <button type="button" className={modal.secondary} onClick={dismiss}>
             Cancel
           </button>
           <button type="button" className={modal.primary} disabled={!title.trim() || save.isPending} onClick={() => save.mutate()}>

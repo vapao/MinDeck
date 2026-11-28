@@ -13,3 +13,6 @@
 .candidates { overflow-y: auto; max-height: 55dvh; padding: 0 16px; }
 .candidate { display: flex; gap: 8px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--border); }
 .result { padding: 8px 16px 0; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .candidates { max-height: none; overflow: visible; }
+}

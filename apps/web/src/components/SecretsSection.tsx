@@ -92,7 +92,7 @@ function SecretDialog({ secret, onClose, onSaved }: { secret: Secret | null; onC
   const valid = secret ? true : new RegExp(secretNamePattern).test(name) && value.length > 0
 
   return (
-    <dialog ref={el} className={modal.dialog} style={{ overflow: 'visible', width: 'min(calc(100vw - 32px), 520px)' }} onClick={(e) => e.target === el.current && onClose()}>
+    <dialog data-form-sheet ref={el} className={`${modal.dialog} ${modal.editorWidth}`} onClick={(e) => e.target === el.current && onClose()}>
       <div className={modal.box}>
         <div className={modal.head}>
           <div className={modal.title}>{secret ? `Edit ${secret.name}` : 'Add secret'}</div>
@@ -100,7 +100,7 @@ function SecretDialog({ secret, onClose, onSaved }: { secret: Secret | null; onC
             <X size={16} />
           </button>
         </div>
-        <div className={form.body}>
+        <div data-sheet-body className={form.body}>
           {!secret && (
             <label className={form.field}>
               <span>Name</span>

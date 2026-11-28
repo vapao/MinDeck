@@ -1,4 +1,4 @@
-import { useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { useModal } from './useOverlay'
 import { X } from 'lucide-react'
 import styles from './Dialog.module.css'
@@ -55,6 +55,10 @@ function Modal({ request }: { request: Request }) {
   }
   const dismiss = () => finish(request.kind === 'alert' ? undefined : null)
   const el = useModal(dismiss)
+  const safeFocus = useRef<HTMLButtonElement>(null)
+  const danger = request.kind === 'confirm' && request.danger
+  const focusClose = danger && (request.cancelDisabled || (request.cancel && request.cancel !== 'Cancel'))
+  useLayoutEffect(() => { safeFocus.current?.focus() }, [])
   const cancel = () => {
     finish(request.kind === 'confirm' ? false : null)
   }
@@ -73,7 +77,7 @@ function Modal({ request }: { request: Request }) {
       <form className={styles.box} onSubmit={onSubmit}>
         <div className={styles.head}>
           <div className={styles.title}>{request.title}</div>
-          <button type="button" className={styles.close} onClick={dismiss} aria-label="Close">
+          <button type="button" ref={focusClose ? safeFocus : undefined} className={styles.close} onClick={dismiss} aria-label="Close">
             <X size={16} />
           </button>
         </div>
@@ -90,11 +94,11 @@ function Modal({ request }: { request: Request }) {
         )}
         <div className={styles.actions}>
           {request.kind !== 'alert' && (
-            <button type="button" className={styles.secondary} onClick={cancel} disabled={request.kind === 'confirm' && request.cancelDisabled} autoFocus={request.kind === 'confirm' && request.okDisabled}>
+            <button type="button" ref={danger && !focusClose ? safeFocus : undefined} className={styles.secondary} onClick={cancel} disabled={request.kind === 'confirm' && request.cancelDisabled} autoFocus={request.kind === 'confirm' && request.okDisabled}>
               {request.cancel ?? 'Cancel'}
             </button>
           )}
-          <button type="submit" className={styles.primary} data-danger={(request.kind === 'confirm' && request.danger) || undefined} disabled={request.kind === 'confirm' && request.okDisabled} autoFocus={request.kind !== 'prompt' && !(request.kind === 'confirm' && request.okDisabled)}>
+          <button type="submit" className={styles.primary} data-danger={(request.kind === 'confirm' && request.danger) || undefined} disabled={request.kind === 'confirm' && request.okDisabled} autoFocus={!danger && request.kind !== 'prompt' && !(request.kind === 'confirm' && request.okDisabled)}>
             {request.ok ?? 'OK'}
           </button>
         </div>
@@ -103,9 +107,9 @@ function Modal({ request }: { request: Request }) {
   )
 }
 
-export function ContentDialog({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
-  const ref = useModal(onClose)
-  return <dialog ref={ref} className={styles.dialog} aria-label={title} onClick={(e) => { if (e.target === ref.current) onClose() }}>
+export function ContentDialog({ title, children, onClose, className, interceptDismiss, formSheet }: { title: string; children: ReactNode; onClose: () => void; className?: string; formSheet?: boolean; interceptDismiss?: () => boolean }) {
+  const ref = useModal(onClose, interceptDismiss)
+  return <dialog ref={ref} data-form-sheet={formSheet || undefined} className={`${styles.dialog} ${className ?? ''}`} aria-label={title} onClick={(e) => { if (e.target === ref.current) onClose() }}>
     <div className={styles.box}>
       <div className={styles.head}><span className={styles.title}>{title}</span><button type="button" className={styles.close} aria-label="Close" onClick={onClose}><X size={16} /></button></div>
       {children}

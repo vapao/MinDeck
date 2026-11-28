@@ -113,7 +113,7 @@ function DirPicker({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <dialog ref={el} className={modal.dialog} style={{ width: 'min(calc(100vw - 32px), 560px)' }} onClick={(e) => e.target === el.current && onClose()}>
+    <dialog data-form-sheet ref={el} className={`${modal.dialog} ${modal.projectWidth}`} onClick={(e) => e.target === el.current && onClose()}>
       <div className={modal.box}>
         <div className={modal.head}>
           <div className={modal.title}>Add project</div>
@@ -121,7 +121,7 @@ function DirPicker({ onClose }: { onClose: () => void }) {
             <X size={16} />
           </button>
         </div>
-        <div className={styles.dialogBody}>
+        <div data-sheet-body className={styles.dialogBody}>
           <div className={styles.rows}>
             <div className={styles.crumb}>{current ?? '…'}</div>
             <div className={styles.dirList}>

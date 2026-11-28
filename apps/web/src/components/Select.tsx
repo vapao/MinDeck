@@ -1,5 +1,5 @@
 import { useOverlay } from './useOverlay'
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import styles from './Select.module.css'
 
@@ -26,10 +26,46 @@ export function Select({ value, options, onChange, disabled, ariaLabel, variant 
   const [query, setQuery] = useState('')
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
   const listId = useId()
   const current = options.find((o) => o.value === value)
   const q = query.trim().toLowerCase()
   const shown = q ? options.filter((o) => o.label.toLowerCase().includes(q) || o.hint?.toLowerCase().includes(q)) : options
+
+  useLayoutEffect(() => {
+    const list = menu.current
+    const button = trigger.current
+    if (!open || !list || !button?.closest('[data-form-sheet]')) return
+    const desktop = window.matchMedia('(min-width: 601px)')
+    function position() {
+      if (!list || !button) return
+      if (!desktop.matches) {
+        if (list.matches(':popover-open')) list.hidePopover()
+        list.removeAttribute('popover')
+        list.removeAttribute('style')
+        return
+      }
+      list.setAttribute('popover', 'manual')
+      if (!list.matches(':popover-open')) list.showPopover()
+      const rect = button.getBoundingClientRect()
+      const below = window.innerHeight - rect.bottom - 8
+      const above = rect.top - 8
+      const up = below < Math.min(list.scrollHeight, 280) && above > below
+      Object.assign(list.style, {
+        position: 'fixed', margin: '0', left: rect.left + 'px', right: 'auto', width: rect.width + 'px',
+        top: up ? 'auto' : rect.bottom + 4 + 'px',
+        bottom: up ? window.innerHeight - rect.top + 4 + 'px' : 'auto',
+        maxHeight: Math.max(0, Math.min(280, up ? above : below)) + 'px',
+      })
+    }
+    position()
+    window.addEventListener('resize', position)
+    window.addEventListener('scroll', position, true)
+    return () => {
+      window.removeEventListener('resize', position)
+      window.removeEventListener('scroll', position, true)
+    }
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -108,7 +144,7 @@ export function Select({ value, options, onChange, disabled, ariaLabel, variant 
         <ChevronDown size={14} className={styles.chevron} />
       </button>
       {open && (
-        <div className={styles.list}>
+        <div ref={menu} className={styles.list}>
           {searchable && (
             <input
               className={styles.search}

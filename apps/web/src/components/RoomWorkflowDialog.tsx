@@ -20,13 +20,13 @@ export function DiscussionReviewDialog({ available, lead, lastResponder, hasConv
   const [blind, setBlind] = useState(false)
   const selected = reviewers.filter(p => available.includes(p))
   const blocked = !!busy || pending || !selected.length || (!hasConversation && !text.trim())
-  return <ContentDialog title="Review & decide" onClose={close}>
+  return <ContentDialog formSheet title="Review & decide" onClose={close}>
     <form onSubmit={e => {
       e.preventDefault()
       if (!blocked) start({ kind: 'review-decide', reviewers: selected,
         ...(hasConversation ? { focus: text.trim(), blind: !!lastResponder && blind } : { question: text.trim() }) })
     }}>
-      <fieldset className={styles.body} disabled={pending}>
+      <fieldset data-sheet-body className={styles.body} disabled={pending}>
         {!hasConversation && <label className={styles.field}>Question / topic<textarea className={styles.input} rows={2}
           autoFocus required value={text} maxLength={4000} onChange={e => setText(e.target.value)} /></label>}
         <div className={styles.field}><span>Reviewers</span><div className={styles.options}>{available.map(p =>
@@ -65,9 +65,9 @@ export function RoomWorkflowDialog({ advisors, busy, pending, error, close, star
     start({ kind: 'new-project', summary: goal.trim(), mustHaves: details.mustHaves, nonGoals: details.nonGoals, hasExistingDocs: existing,
       ...(step === 2 && { flags, platforms: details.platforms, constraints: details.constraints, reviewer: selected }) })
   }
-  return <ContentDialog title="New project" onClose={close}>
+  return <ContentDialog formSheet title="New project" onClose={close}>
     <form onSubmit={e => { e.preventDefault(); submit() }}>
-      <fieldset className={styles.body} disabled={pending}>
+      <fieldset data-sheet-body className={styles.body} disabled={pending}>
         <h3>{step === 1 ? '1 / 2 · What & Scope' : '2 / 2 · Boundaries & Review'}</h3>
         {step === 1 && <label className={styles.field}>Project summary
           <textarea className={styles.input} autoFocus required rows={2} maxLength={4000} value={goal} onChange={e => setGoal(e.target.value)}

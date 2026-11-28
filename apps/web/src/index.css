@@ -111,6 +111,11 @@ textarea {
   }
 }
 
+/* 手机输入字号是全站下限，优先于组件的紧凑字号。 */
+@media (max-width: 600px) {
+  input, textarea, select { font-size: 16px !important; }
+}
+
 code,
 pre {
   font-family: var(--font-mono);

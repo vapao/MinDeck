@@ -146,3 +146,47 @@
     height: 44px;
   }
 }
+
+.dialog.editorWidth { width: min(calc(100vw - 32px), 520px); }
+.dialog.projectWidth { width: min(calc(100vw - 32px), 560px); }
+
+@media (max-width: 600px) {
+  dialog.dialog[data-form-sheet][open] {
+    position: fixed;
+    inset: var(--viewport-top, 0px) 0 auto;
+    width: 100%;
+    height: var(--viewport-height, 100dvh);
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    overflow: hidden;
+  }
+  [data-form-sheet] > .box { height: 100%; max-height: none; }
+  [data-form-sheet] > .box > form {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+  }
+  [data-form-sheet] .head { flex: none; padding-top: env(safe-area-inset-top); }
+  [data-form-sheet] .close { width: 44px; height: 44px; }
+  [data-form-sheet] [data-sheet-body] {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  [data-form-sheet] .actions {
+    flex: none;
+    flex-direction: row;
+    margin-top: 0;
+    padding: 8px 16px calc(8px + env(safe-area-inset-bottom));
+  }
+  [data-form-sheet] .actions > button { width: auto; min-height: 44px; }
+}
+@media (max-width: 600px) and (prefers-reduced-motion: no-preference) {
+  .dialog[data-form-sheet][open] { animation: sheetIn 180ms ease-out; }
+}
+@keyframes sheetIn { from { transform: translateY(100%); } }

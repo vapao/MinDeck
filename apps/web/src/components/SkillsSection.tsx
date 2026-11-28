@@ -55,9 +55,9 @@ function SkillEditor({ skill, onClose, onSaved }: { skill?: SkillDetail; onClose
   const [input, setInput] = useState<SkillInput>(skill ?? { name: '', description: '', trigger: 'manual', content: '' })
   const [preview, setPreview] = useState(false)
   const save = useMutation({ mutationFn: () => api.saveSkill(input, skill?.name), onSuccess: async () => { await onSaved(); onClose() } })
-  return <ContentDialog title={skill ? 'Edit skill' : 'New skill'} onClose={onClose}>
+  return <ContentDialog formSheet title={skill ? 'Edit skill' : 'New skill'} onClose={onClose}>
     <form onSubmit={(e) => { e.preventDefault(); save.mutate() }}>
-      <div className={form.body}>
+      <div data-sheet-body className={form.body}>
         <label className={form.field}>Name<input className={manage.input} required maxLength={100} pattern={skillNamePattern} title="Lowercase letters, digits, hyphens and underscores" readOnly={!!skill} spellCheck={false} autoCapitalize="none" value={input.name} onChange={(e) => setInput({ ...input, name: e.target.value })} /></label>
         <label className={form.field}>Description<input className={manage.input} value={input.description} onChange={(e) => setInput({ ...input, description: e.target.value })} /></label>
         <div className={form.field}><span>Trigger</span><div className={styles.switch} role="group" aria-label="Trigger">
@@ -85,22 +85,24 @@ function ImportSkills({ onClose, onImported }: { onClose: () => void; onImported
     await Promise.all([onImported(), candidates.refetch()])
   } })
   const error = candidates.error ?? batch.error
-  return <ContentDialog title="Import from local" onClose={onClose}>
-    <div className={styles.candidates}>
-      {candidates.isPending && <p>Scanning local skills…</p>}
-      {candidates.data?.length === 0 && <p>No local skills found</p>}
-      {candidates.data?.map((s) => <label className={styles.candidate} key={s.sourcePath}>
-        <input type="checkbox" aria-label={s.name + ' from ' + s.source} disabled={s.alreadyExists || batch.isPending} checked={selected.includes(s.sourcePath)}
-          onChange={(e) => setSelected(e.target.checked ? [...selected, s.sourcePath] : selected.filter((p) => p !== s.sourcePath))} />
-        <span className={styles.info}><code>{s.name}</code><small>{[s.source, s.extraFileCount ? extras(s.extraFileCount) : '', s.alreadyExists ? 'Already exists' : ''].filter(Boolean).join(' · ')}</small>
-          {s.description && <span>{s.description}</span>}</span>
-      </label>)}
+  return <ContentDialog formSheet title="Import from local" onClose={onClose}>
+    <div data-sheet-body>
+      <div className={styles.candidates}>
+        {candidates.isPending && <p>Scanning local skills…</p>}
+        {candidates.data?.length === 0 && <p>No local skills found</p>}
+        {candidates.data?.map((s) => <label className={styles.candidate} key={s.sourcePath}>
+          <input type="checkbox" aria-label={s.name + ' from ' + s.source} disabled={s.alreadyExists || batch.isPending} checked={selected.includes(s.sourcePath)}
+            onChange={(e) => setSelected(e.target.checked ? [...selected, s.sourcePath] : selected.filter((p) => p !== s.sourcePath))} />
+          <span className={styles.info}><code>{s.name}</code><small>{[s.source, s.extraFileCount ? extras(s.extraFileCount) : '', s.alreadyExists ? 'Already exists' : ''].filter(Boolean).join(' · ')}</small>
+            {s.description && <span>{s.description}</span>}</span>
+        </label>)}
+      </div>
+      {error && <p className={manage.error} role="alert">{error.message}</p>}
+      {batch.data && <div className={styles.result} role="status">
+        {batch.data.filter((r) => r.status === 'imported').length} imported · {batch.data.filter((r) => r.status === 'skipped').length} skipped
+        {batch.data.filter((r) => r.status === 'failed').map((r) => <div key={r.sourcePath}>{r.sourcePath} — {r.message}</div>)}
+      </div>}
     </div>
-    {error && <p className={manage.error} role="alert">{error.message}</p>}
-    {batch.data && <div className={styles.result} role="status">
-      {batch.data.filter((r) => r.status === 'imported').length} imported · {batch.data.filter((r) => r.status === 'skipped').length} skipped
-      {batch.data.filter((r) => r.status === 'failed').map((r) => <div key={r.sourcePath}>{r.sourcePath} — {r.message}</div>)}
-    </div>}
     <div className={modal.actions}>
       <button className={modal.secondary} onClick={onClose}>{batch.data ? 'Done' : 'Cancel'}</button>
       <button className={modal.primary} disabled={!selected.length || batch.isPending} onClick={() => batch.mutate()}>{batch.isPending ? 'Importing…' : `Import selected (${selected.length})`}</button>

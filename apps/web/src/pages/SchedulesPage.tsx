@@ -202,7 +202,7 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
   }
 
   return (
-    <dialog ref={el} className={`${modal.dialog} ${own.dialog}`} onClick={(e) => e.target === el.current && onClose()}>
+    <dialog data-form-sheet ref={el} className={`${modal.dialog} ${own.dialog}`} onClick={(e) => e.target === el.current && onClose()}>
       <div className={`${modal.box} ${own.dialogBox}`}>
         <div className={modal.head}>
           <div className={modal.title}>{schedule ? 'Edit scheduled task' : 'New scheduled task'}</div>
@@ -210,7 +210,7 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
             <X size={16} />
           </button>
         </div>
-        <div className={`${form.body} ${own.dialogBody}`}>
+        <div data-sheet-body className={`${form.body} ${own.dialogBody}`}>
           <label className={form.field}>
             <span>Name</span>
             <input className={styles.input} value={draft.name} placeholder="Daily report" onChange={(e) => set({ name: e.target.value })} />
