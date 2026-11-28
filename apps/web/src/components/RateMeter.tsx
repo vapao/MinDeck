@@ -19,7 +19,7 @@ export const shownTypes = ['five_hour', 'seven_day', 'primary', 'secondary']
 
 // 周窗口按时间均匀消耗时"此刻应用到"的比例；用量超过它就是在透支后面几天的额度。5h 窗口太短，不标
 export function weekPace(u: UsageInfo) {
-  if (label(u) !== 'week' || !u.resetsAt) return null
+  if (label(u) !== 'week' || u.resetsAt == null || u.resetsAt <= 0) return null
   return Math.min(1, Math.max(0, 1 - (u.resetsAt * 1000 - Date.now()) / (7 * 86400_000)))
 }
 export function RateMeter() {
@@ -38,17 +38,18 @@ export function RateMeter() {
           <span className={styles.provider}>{providerName[g.provider]}</span>
           {g.items.map((u) => {
             const pct = Math.round(u.utilization * 100)
+            const countdown = u.resetsAt != null && u.resetsAt > 0 ? formatUntil(u.resetsAt) : ''
             const pace = weekPace(u)
             const over = pace !== null && u.utilization > pace
             return (
-              <div key={u.rateLimitType} className={styles.meter} title={`${label(u)} usage ${pct}%${u.resetsAt ? `, resets in ${formatUntil(u.resetsAt)}` : ''}`}>
+              <div key={u.rateLimitType} className={styles.meter} title={`${label(u)} usage ${pct}%${countdown ? `, resets in ${countdown}` : ''}`}>
                 <span className={styles.label}>{label(u)}</span>
                 <div className={styles.bar}>
                   <div className={`${styles.fill} ${over ? styles.over : ''}`} style={{ width: `${Math.min(100, pct)}%` }} />
                   {pace !== null && <div className={styles.pace} style={{ left: `${pace * 100}%` }} />}
                 </div>
                 <code className={`${styles.value} ${over ? styles.over : ''}`}>{pct}%</code>
-                {u.resetsAt && <code className={styles.reset}>{formatUntil(u.resetsAt)}</code>}
+                <code className={styles.reset}>{countdown}</code>
               </div>
             )
           })}

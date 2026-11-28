@@ -898,7 +898,7 @@ test('either ACP provider refreshes both quota groups while preserving native Cl
   let reads = 0;
   const snapshots = () => quotaWindows({
     'gemini-5h': { remaining_fraction: 0.8 }, 'gemini-weekly': { remaining_fraction: 0.7 },
-    '3p-5h': { remaining_fraction: 0.5 }, '3p-weekly': { remaining_fraction: 0.25 },
+    '3p-5h': { remaining_fraction: 0.5, reset_time: '1970-01-01T00:00:00Z' }, '3p-weekly': { remaining_fraction: 0.25 },
     unrelated: { remaining_fraction: 1 },
   });
   const { hub, project, reply, live } = fixture(t, async () => { reads++; return snapshots(); });
@@ -916,6 +916,7 @@ test('either ACP provider refreshes both quota groups while preserving native Cl
   await setImmediate();
   assert.equal(reads, 1);
   assert.deepEqual(Object.keys(hub.usage).sort(), ['3p-5h', '3p-weekly', 'five_hour', 'gemini-5h', 'gemini-weekly']);
+  assert.equal(hub.usage['3p-5h'].resetsAt, null);
   for (const [key, value] of Object.entries(hub.usage)) {
     if (key === 'five_hour') assert.deepEqual(value, native);
     else assert.equal(value.provider, key.startsWith('3p-') ? 'agy-claude' : 'gemini');

@@ -13,10 +13,10 @@ export function quotaWindows(buckets: Record<string, Bucket>): UsageInfo[] {
     const provider = rateLimitType.startsWith('gemini-') ? 'gemini'
       : rateLimitType === '3p-5h' || rateLimitType === '3p-weekly' ? 'agy-claude' : null;
     if (!provider || bucket.disabled || typeof left !== 'number' || !(left >= 0 && left <= 1)) return [];
-    const reset = Date.parse(bucket.reset_time ?? '');
+    const resetSeconds = Math.floor(Date.parse(bucket.reset_time ?? '') / 1000);
     return [{
       provider, rateLimitType, utilization: 1 - left,
-      resetsAt: Number.isFinite(reset) ? Math.floor(reset / 1000) : null,
+      resetsAt: resetSeconds > 0 ? resetSeconds : null,
       windowMinutes: rateLimitType.endsWith('-weekly') ? 7 * 1440 : rateLimitType.endsWith('-5h') ? 300 : null,
     }];
   });
