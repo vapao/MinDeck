@@ -55,7 +55,8 @@ if (process.argv[2] !== '--worker') {
   closeSync(lock);
   process.once('exit', () => rmSync(lockPath, { force: true }));
 
-  const deadline = Date.now() + 10 * 60 * 1000;
+  const idleTimeoutMinutes = 30;
+  const deadline = Date.now() + idleTimeoutMinutes * 60 * 1000;
   const baseUrl = `http://127.0.0.1:${process.env.MINDECK_PORT ?? 8004}`;
   const status = { id: randomUUID(), pid: process.pid, requestedAt: new Date().toISOString() };
   const report = (message) => console.log(`[${new Date().toISOString()} PID ${process.pid}] ${message}`);
@@ -96,7 +97,7 @@ if (process.argv[2] !== '--worker') {
       if (sessions.every((session) => (session.status === 'idle' || session.status === 'error') && !session.backgroundTasks)) return;
       await setTimeout(2000);
     }
-    throw new Error('Timed out waiting for idle sessions (10 minutes); Hub was not restarted');
+    throw new Error(`Timed out waiting for idle sessions (${idleTimeoutMinutes} minutes); Hub was not restarted`);
   };
   const run = (command, args) => new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: root, stdio: 'inherit' });
