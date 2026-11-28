@@ -280,9 +280,9 @@ function TopicPage({ roomId, rooms, topicId, select }: { roomId: string; rooms: 
       {configure.error && <div role="alert" className={styles.error}>{configure.error.message}</div>}
       {settings.error && <div role="alert" className={styles.error}>{settings.error.message}</div>}
       <ReadAloudBar />
-        <RoomComposer topicId={topicId} skills={skills.data?.skills ?? []} workspace={room.workspace} desktop={desktop} hasConversation={room.hasConversation} roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} settings={settings.data} configuring={configure.isPending}
+        <RoomComposer topicId={topicId} skills={skills.data?.skills ?? []} workspace={room.workspace} desktop={desktop} hasConversation={room.hasConversation} lastResponder={room.lastResponder} roomId={roomId} roomName={roomName ?? 'Project'} draftKey={draftKey} config={room.config} available={available} members={room.members} settings={settings.data} configuring={configure.isPending}
         onToggle={(p) => configure.mutate({ enabled: room.config.enabled.includes(p) ? room.config.enabled.filter((m) => m !== p) : [...room.config.enabled, p] })}
-        connected={connected} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
+        connected={connected} tasksRunning={!!room?.tasks.length} running={!!active.length} onStop={() => stop.mutate(undefined)} stopping={stop.isPending}
           onNewTopic={() => setNewTopicOpen(true)} resetting={reset.isPending} topicBusy={!!newTopicDisabled}
         onSent={() => { refreshRooms(); pinned.current = true; if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }} />
     </div></footer>}

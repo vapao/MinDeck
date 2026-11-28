@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { defaultTts, acpDefaults, globalRoomId, getProviderUnavailableReason, isAcpProvider, defaultRoomWorker, mergeSettingsPatch, roomLeadRole, roleOverrides, type RoleConfig, providerIds, isImageMime, skillToken, formatAttachmentSize, getEffortOptions, isCompactCommand, modelOptions, permissionModeOptions, type AgentEvent, type MessageDelta, type Notice, type PendingRequest, type PendingRequestBody, type PermissionMode, type ProviderEvent, type ProviderOutput, type CreateTodoBody, type Report, type Resolution, type Todo, type UpdateTodoBody, type Wakeup, type Session, type SessionStatus, type Settings, type PatchSettingsBody, type UsageInfo } from '@mindeck/shared';
-import { isIndependentChallenger } from './room-workflows';
+import { batchKey } from './room-workflows';
 import type { Store } from './store/db';
 import type { AttachmentStore } from './store/attachments';
 import type { MindeckMcp, OutgoingMessage, ProviderSession, StartOptions } from './providers/types';
@@ -550,7 +550,9 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
    */
   function sendMessage(sessionId: string, text: string, attachmentIds: string[], origin: 'user' | 'agent' | { sessionId: string } = 'user', providerText = text, workflow?: InlineWorkflow, delivery: { attachmentOwner?: 'room'; skills?: string[] } = {}): { seq: number; steered: boolean } {
     const session = getSession(sessionId);
-    if (!delivery.attachmentOwner && isIndependentChallenger(store, session)) throw new HubError(409, 'Wait for the independent challenger to finish');
+    if (!delivery.attachmentOwner && session.topicId && (session.roomKind === 'lead' || session.roomKind === 'advisor') && store.getState(batchKey(session.topicId))) {
+      throw new HubError(409, 'Wait for the review batch to finish');
+    }
     const sender = typeof origin === 'object' ? getSession(origin.sessionId) : undefined;
     const fileOperation = writeBlocked(session.cwd);
     if (fileOperation) throw new HubError(409, `${fileOperation} in this workspace; try again when it finishes`);

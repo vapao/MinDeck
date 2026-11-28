@@ -24,10 +24,10 @@ function savedFiles(filesKey: string): DraftFile[] {
   return files.map((a) => ({ key: a.id, name: a.name, mimeType: a.mimeType, attachment: a }))
 }
 
-export function RoomComposer({ roomId, topicId, workspace, desktop, hasConversation, roomName, draftKey, config, available, skills, members, settings, configuring, onToggle, connected, running, onStop, stopping, onNewTopic, topicBusy, resetting, onSent }: {
-  skills: SkillSummary[]; workspace: RoomState['workspace']; desktop: boolean; hasConversation: boolean
+export function RoomComposer({ roomId, topicId, workspace, desktop, hasConversation, lastResponder, roomName, draftKey, config, available, skills, members, settings, configuring, onToggle, connected, running, tasksRunning, onStop, stopping, onNewTopic, topicBusy, resetting, onSent }: {
+  skills: SkillSummary[]; workspace: RoomState['workspace']; desktop: boolean; hasConversation: boolean; lastResponder?: RoomProvider
   topicId: string; roomId: string; roomName: string; draftKey: string; config: RoomConfig; available: RoomProvider[]; members: RoomState['members']; settings?: Settings; configuring: boolean; onToggle: (p: RoomProvider) => void
-  connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onNewTopic: () => void; topicBusy: boolean; resetting: boolean; onSent: () => void
+  tasksRunning: boolean; connected: boolean; running: boolean; onStop: () => void; stopping: boolean; onNewTopic: () => void; topicBusy: boolean; resetting: boolean; onSent: () => void
 }) {
   const filesKey = `draft:${draftKey}:attachments`
   const [text, setText] = useState(() => readDraft(draftKey))
@@ -95,7 +95,7 @@ export function RoomComposer({ roomId, topicId, workspace, desktop, hasConversat
     ? skills.filter((s) => s.name.includes(mention.query.toLowerCase())).map((s) => ({ kind: 'skill', ...s }))
     : [...memberOptions, ...fileOptions]
   const loading = projectMention && entries.isPending
-  useOverlay(!!panel && panel !== 'decision' && panel !== 'new-project', () => setPanel(null))
+  useOverlay(!!panel && panel !== 'review-decide' && panel !== 'new-project', () => setPanel(null))
   useOverlay(!!mention, () => setMention(null))
   const selectedIndex = Math.min(index, Math.max(0, options.length - 1))
   const list = useRef<HTMLDivElement>(null)
@@ -288,7 +288,7 @@ export function RoomComposer({ roomId, topicId, workspace, desktop, hasConversat
               </button>
             })}</div>
           </section>}
-          <RoomWorkflows page={panel === 'members' ? null : panel} setPage={setPanel} running={running} roomId={roomId} topicId={topicId} project={!!workspace} available={available} config={config} reviewer={settings?.reviewer.provider} hasConversation={hasConversation}
+          <RoomWorkflows page={panel === 'members' ? null : panel} setPage={setPanel} tasksRunning={tasksRunning} running={running} roomId={roomId} topicId={topicId} project={!!workspace} available={available} config={config} reviewer={settings?.reviewer.provider} hasConversation={hasConversation} lastResponder={lastResponder}
             disabled={!connected || !config.lead || sending || configuring || resetting}
             onClarify={() => { setClarifying(true); input.current?.focus() }} onStarted={() => { setClarifying(false); onSent() }} />
           {desktop && workspace && <>

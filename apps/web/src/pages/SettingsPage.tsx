@@ -21,12 +21,12 @@ const instructionFields = [
   {
     key: 'sessionInstructions',
     label: 'Session Instructions',
-    help: 'Applies to new sessions, automations, Room workers, and reviews across all providers. Excludes Room leads, advisors, and independent challengers.',
+    help: 'Applies to new sessions, automations, Room workers, and reviews across all providers. Excludes Room leads, advisors, and blind reviewers.',
   },
   {
     key: 'roomInstructions',
     label: 'Room Instructions',
-    help: 'Share personal background across projects and set how leads and advisors discuss topics and delegate work in every Room, including Global Room. Changes apply the next time each member speaks, even in active Rooms. Excludes independent challengers.',
+    help: 'Share personal background across projects and set how leads and advisors discuss topics and delegate work in every Room, including Global Room. Changes apply the next time each member speaks, even in active Rooms. Excludes blind reviewers.',
   },
 ] as const
 type InstructionKey = (typeof instructionFields)[number]['key']

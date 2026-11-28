@@ -165,14 +165,14 @@ sequenceDiagram
    - 未同步的缺席消息 `(last_synced_seq, current_seq]` 超过 **20,000 字符**（或超过 30 条）；
    - Settings 中该 Provider 的默认 `model` 或 `effort` 已改变（或 R2 切换了 Lead 身份）。
 3. **新底层线程冷启动（复用有界背景摘取）**：
-   - 复用 `apps/server/src/review.ts:47`（`reviewContext`）的**从最新条目向前、按 20,000 字符预算截断**的有界背景组装策略（单条超长保留尾部并标注截断）：
+   - 历史预算为 20,000 字符。超限时保留首条用户消息的开头（最多 2,500 字符），其余预算从最新记录向前分配，并标出省略位置。
      - 首条发送给 Provider 的底层文本前置注入：`角色系统说明` + Room Instructions（如有）+ 项目记忆（仅项目 Room）+ `有界最近 Room 记录（区分用户确认、各模型建议与 task.completed 实证结果）`，同时将 `last_synced_seq` 对齐至 `current_seq`。
 4. **热线程增量补课（Delta Sync）**：
    - 无需换血时，提取 `(last_synced_seq, current_seq]` 之间新增的 `user`、`assistant` 与 `task.completed` 条目（跳过纯过程态 `task.started`，若任务仍在跑则附一行运行中提示），格式化为带清晰署名的群聊增量块发送给该 Provider，随后更新 `last_synced_seq = current_seq`。
 
 项目记忆保存在 `room_memories` 表，按稳定的 workspace ID 隔离。项目成员在冷启动或记忆变化后的下一次发言收到完整的「当前项目记忆」。Global Room 没有记忆段落。升级时，若 Room Instructions 为空，旧全局记忆按创建时间拼接迁入，随后清理旧全局行。已有非空 Room Instructions 优先保留。
 
-项目 Lead 可调用 `remember(text)` 和 `forget(id)`。编辑和删除均校验记忆所属项目。Global Room 的 Lead 没有这两项工具。Settings → Features → Room Instructions 统一维护所有 Room 的跨项目个人背景和讨论、派工风格。活跃 Lead 与参谋下次发言时收到变更。每个成员线程记录已投递指令的摘要，清空时仅向曾收到非空指令的线程提示一次。独立反方首评不接收指令或项目记忆。
+项目 Lead 可调用 `remember(text)` 和 `forget(id)`。编辑和删除均校验记忆所属项目。Global Room 的 Lead 没有这两项工具。Settings → Features → Room Instructions 统一维护所有 Room 的跨项目个人背景和讨论、派工风格。活跃 Lead 与参谋下次发言时收到变更。每个成员线程记录已投递指令的摘要，清空时仅向曾收到非空指令的线程提示一次。盲评会话不接收指令或项目记忆。
 
 ### 5.3 手动开启新话题
 
@@ -272,18 +272,17 @@ WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, topicId, afterSeq 
 
 ### Room Workflows
 
-输入框的 Workflows 菜单在 Global Room 有三项，在项目 Room 有六项。
+输入框的 Workflows 菜单在 Global Room 有两项，在项目 Room 有五项。
 
 | 分组 | 入口 | 行为 |
 |---|---|---|
 | Think & Decide | Clarify | 在输入框显示模式标签，先提问、等用户回答。 |
-| Think & Decide | Make a decision | 填问题、候选项和约束，选择讨论深度与可选反方。支持空话题。 |
-| Think & Decide | Plan review | 由所选参谋审视当前话题已有方案。 |
+| Think & Decide | Review & decide | 空话题填写问题，已有对话可直接选评审模型，或指定重点。有模型回复时可开启盲评。 |
 | Think & Decide | New project | 仅项目 Room。填写目标即可启动，也可在第二步补充边界、原型、部署约束和评审模型。 |
 | Code & Verify | Review changes | 仅项目 Room。显示 Git 变更数，派只读 scout 审核改动。 |
 | Code & Verify | Simplify | 仅项目 Room。可限定目录、模块或阶段，派只读 scout 给出精简建议。 |
 
-**决策首评。** Quick explore 由 Lead 梳理决策地图与待验证项。Standard 和 High-stakes 选择其他可用模型时，服务端先以全新的参谋会话投递原始问题、候选、约束和反证指令。首评没有历史检索工具，也不接收 Room 消息增量、长期记忆或 Lead 意见。首评完成后，Lead 自动收到反证并给出对比表、异议、至少一个低承诺选项及推翻推荐所需的证据。High-stakes 另列不可逆步骤和止损条件。未选择独立反方时，由 Lead 自行反证。反方失败或空回复时提示降级并由 Lead 接续；用户中断则停止，可重新发起。最后等待用户裁决，只有用户明确要求才记录 ADR。
+**并行评审。** 空话题和常规评审使用正常成员会话，同步话题历史。盲评使用新会话，仅提供用户发言与任务结果。评审限时 10 分钟，超时按失败处理。全部评审结束后，有非 Lead 的有效回复时由 Lead 汇总一次，并指出缺席模型。用户中断后结束本轮。
 
 **项目启动。** 已注册的空项目和空话题可以直接启动。工作区忙碌时等待已有任务结束。用户气泡只显示表单摘要，Lead 按阶段主持，每轮标进度与待确认事项。选择续接时先派 scout 核对已有文档与实跑证据。
 
@@ -291,7 +290,7 @@ WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, topicId, afterSeq 
 |---|---|
 | 0 · Requirements | 每轮最多四问，只补缺口。PRD 记录可观察验收标准和首版范围外；用户确认后才进入选型。 |
 | 1 · Tech Stack | 记录版本、理由、弃选项。解决质疑并经用户确认后标记 Reviewed。 |
-| 2 · Data & Invariants | 核对归属、权限、状态与金额等表示，经反例检查和用户确认后标记 Confirmed。此前禁止建库或写迁移；待定实体排除在骨架之外。可选参谋通过 Plan review 在阶段 1、2 提出质疑。 |
+| 2 · Data & Invariants | 核对归属、权限、状态与金额等表示，经反例检查和用户确认后标记 Confirmed。此前禁止建库或写迁移；待定实体排除在骨架之外。可选参谋通过 Review & decide 在阶段 1、2 提出质疑。 |
 | 3 · Vertical Skeleton | Lead 派 execute 打通一个实体的页面、接口、真实库读写和 E2E 测试。有原型时先确认设计变量，再截图比对。 |
 | 4 · Engineering Handoff | 写入 AGENTS.md，CLAUDE.md 引用它，记录实际版本、实跑命令和分层边界。 |
 | 5 · Handoff Report | 汇报实测结果、待定项和按依赖排序的前三个切片，停止派工。 |

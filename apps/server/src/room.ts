@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { defaultRoomReviewer, defaultRoomWorker, roomLeadRole, roleOverrides, type RoleConfig, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomActivity, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomDecision, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session, type Settings } from '@mindeck/shared';
+import { defaultRoomReviewer, defaultRoomWorker, roomLeadRole, roleOverrides, type RoleConfig, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomActivity, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session, type Settings } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import type { Store } from './store/db';
 import { listChanges, listEntries, scoutChangesContext } from './changes';
 import { boundedContext, reviewInstructions, reviewTitles } from './review';
-import { challengeKey, challengeInstructions, decisionBrief, decisionInstructions, projectBrief, projectInstructions, roomReviewSchema } from './room-workflows';
+import { batchKey, reviewPrompt, synthesisPrompt, projectBrief, projectInstructions, roomReviewSchema } from './room-workflows';
 import { inspectFile } from './output-files';
 import type { AttachmentStore } from './store/attachments';
 
@@ -22,18 +22,19 @@ const autoReviewProtocol = [
 const providerName = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', 'agy-claude': 'Claude (AGY)', deepseek: 'DeepSeek' };
 export type RoomNoticeResolver = (session: Session, kind: Notice['kind']) => Pick<Notice, 'key' | 'path' | 'roomId' | 'title'> | undefined;
 
+const boundary = '你没有本地文件读写、终端或联网权限。严禁调用 read_file 等本地工具、执行命令或访问网络，即使工具列表中出现了这些工具。';
+
 function role(provider: RoomProvider, kind: 'lead' | 'advisor') {
   const name = providerName[provider];
   const identity = kind === 'lead' ? '主力' : '参谋';
-  const boundary = '你没有本地文件读写、终端或联网权限。严禁调用 read_file 等本地工具、执行命令或访问网络，即使工具列表中出现了这些工具。';
   return `你是 MinDeck Room 的 ${name} ${identity}。${boundary}` + (kind === 'lead'
     ? 'room_dispatch 仅用于派发已注册项目的代码调查、修改或审核，不要用它代替其他成员在群聊中发言。scout 和 execute 默认使用 Settings 的 Worker。只读调查先派 scout；需要联网核查线上数据、接口、数据库或日志时选 codex。独立审核工作区改动派 review，默认使用 Reviewer，任务只读、无需用户审批。仅当 scout 报告明确的沙箱阻塞（如 Unix socket、SSH agent 或工具必须写临时文件）时，直接改派 execute 继续原核查，在 goal 写明仅可做无副作用的 GET、SELECT 或读日志，严禁修改项目和线上数据，无需再次询问是否联网。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
     : '仅根据群聊、已传入的附件内容与探路摘要讨论。回溯群聊只用 search_room_history；需要查看项目代码时，建议主力派 scout。');
 }
 
-function context(entries: Iterable<RoomEntry>, maxCount?: number, ownSessionId?: string, includeProjectProtocol = false) {
-  return boundedContext(entries, (entry) => {
-    if (entry.kind === 'assistant' && entry.sessionId === ownSessionId) return;
+function context(entries: Iterable<RoomEntry>, maxCount?: number, ownSessionId?: string, includeProjectProtocol = false, blind = false, budget = 20_000) {
+  const describe = (entry: RoomEntry) => {
+    if (entry.kind === 'assistant' && (blind || entry.sessionId === ownSessionId)) return;
     let text: string;
     if (entry.kind === 'user') {
       text = [entry.payload.text, ...entry.payload.attachments.map((a) => `[附件 ${a.name}]`)].join('\n');
@@ -43,7 +44,8 @@ function context(entries: Iterable<RoomEntry>, maxCount?: number, ownSessionId?:
     else return;
     const header = `[#${entry.seq} ${entry.kind}${entry.provider ? ' ' + entry.provider : ''}]`;
     return { seq: entry.seq, header, text };
-  }, maxCount);
+  };
+  return boundedContext(entries, describe, maxCount, budget);
 }
 
 export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore, dir: string, roomId: string = globalRoomId, topicId = store.activeTopics(roomId).at(-1)!.id, notify = (_roomId: string, _topicId: string, _config?: boolean) => { }) {
@@ -53,13 +55,30 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
   const watched = new Map<string, () => void>();
   const tasks = new Map(store.openRoomTasks(topicId).map((entry) => [entry.sessionId!, entry]));
   const stateKey = (key: string) => roomId === globalRoomId ? `room.${key}` : `room.${roomId}.${key}`;
-  type Challenge = { sessionId: string; user: RoomEntry<'user'>; depth: RoomDecision['depth'] };
-  let challenge = store.getState<Challenge>(challengeKey(topicId));
+  type Batch = { cancelled: boolean; user: RoomEntry<'user'>; lead: RoomProvider; pending: Set<RoomProvider>; replies: Map<RoomProvider, string>; failed: RoomProvider[] };
+  let batch: Batch | undefined;
+  let reviewDeadline: NodeJS.Timeout | undefined;
+  function clearBatch() {
+    clearTimeout(reviewDeadline);
+    batch = undefined;
+    store.deleteState(batchKey(topicId));
+  }
+  function fullHistory(through: number, projectProtocol = false, blind = false) {
+    const recent = context(store.roomContext(topicId, 0, through), undefined, undefined, projectProtocol, blind);
+    if (recent.cursor === undefined) return recent.text;
+    const first = store.firstRoomUser(topicId, through);
+    if (!first) return recent.text;
+    const original = context([first], undefined, undefined, projectProtocol, blind, Infinity).text;
+    const head = original.length > 2500 ? original.slice(0, 2496) + ' […]' : original;
+    const gap = '\n[…]\n';
+    const tail = context(store.roomContext(topicId, first.seq, through), undefined, undefined, projectProtocol, blind, 20_000 - head.length - gap.length);
+    return tail.text ? head + gap + tail.text : head;
+  }
   const membersBusy = () => store.roomMembers(topicId).some((m) => busy(hub.getSession(m.sessionId)) || hub.pendingRequests(m.sessionId).length);
   let released = false;
-  function awaitChallenge(roomWide = false) {
+  function requireNoBatch(roomWide = false) {
     if (released) throw new HubError(409, 'Topic is closed');
-    if (challenge || (roomWide && store.activeTopics(roomId).some(t => store.getState(challengeKey(t.id))))) throw new HubError(409, 'Wait for the independent challenger or stop its reply');
+    if (batch || (roomWide && store.activeTopics(roomId).some(t => store.getState(batchKey(t.id))))) throw new HubError(409, 'Wait for the review batch to finish');
   }
   const receiptKey = 'room.' + topicId + '.lastDeliveredResult';
   const latestResult = () => store.lastRoomResultSeq(topicId);
@@ -106,7 +125,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     for (const member of Object.values(people.members)) {
       if (busy(member)) member.turnStartedAt = store.latestEvent(member.id, 'turn.started')?.createdAt;
     }
-    return { roomId, topicId, workspace: boundWorkspace(), hasConversation: store.roomHasConversation(topicId), ...roomOptions(), ...people };
+    return { roomId, topicId, workspace: boundWorkspace(), hasConversation: store.roomHasConversation(topicId), lastResponder: store.lastRoomResponder(topicId), ...roomOptions(), ...people };
   }
   const refresh = () => { if (listeners.size) broadcast({ type: 'room.state', state: state() }); };
   const changed = () => { refresh(); notify(roomId, topicId); };
@@ -165,7 +184,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     return session;
   }
 
-  function speak(provider: RoomProvider, through: number, user?: RoomEntry<'user'>, fileText = '', speakers: RoomProvider[] = []) {
+  function speak(provider: RoomProvider, through: number, user?: RoomEntry<'user'>, fileText = '', speakers: RoomProvider[] = [], synthesis?: { seq: number; replies: Map<RoomProvider, string> }) {
     if (through <= 0) return;
     const member = store.roomMembers(topicId).find((m) => m.provider === provider);
     let session = member && hub.getSession(member.sessionId);
@@ -173,6 +192,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const reason = getProviderUnavailableReason(settings, provider);
     if (reason) {
       if (session) errorEntry(session, reason);
+      else publish(store.appendRoomEntry(topicId, 'error', { message: providerName[provider] + ': ' + reason }));
       return;
     }
     const previous = member?.lastSyncedSeq ?? 0;
@@ -184,14 +204,15 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const cold = !session || shouldRotate(session, overflow, kind, previous);
     if (deferred.has(provider) || (session && cold && (busy(session) || hub.pendingRequests(session.id).length))) {
       const pending = deferred.get(provider) ?? [];
-      pending.push(user ? () => speak(provider, through, user, fileText, speakers) : () => wakeLead(through));
+      pending.push(user ? () => speak(provider, through, user, fileText, speakers, synthesis) : () => wakeLead(through));
       deferred.set(provider, pending);
       return;
     }
     if (!session || cold) session = newMember(provider, kind, session);
     const target = session;
-    const history = cold ? context(store.roomContext(topicId, 0, cutoff), undefined, undefined, kind === 'lead').text : delta.text;
-    const request = user ? `[用户 #${through}] ${user.payload.text}` : `请核对第 ${through} 条任务结果，按当前约定继续处理。`;
+    const history = cold ? fullHistory(cutoff, kind === 'lead') : delta.text;
+    const alreadyReviewed = synthesis && !cold && previous >= through;
+    const request = alreadyReviewed ? synthesisPrompt : user ? `[用户 #${through}] ${user.payload.text}` : `请核对第 ${through} 条任务结果，按当前约定继续处理。`;
     const memory = roomId === globalRoomId ? '' : '当前项目记忆\n' + (listMemories().map((m) => `- [${m.id}] ${m.text}`).join('\n') || '(empty)');
     const { roomInstructions } = settings;
     const instructionsHash = roomInstructions ? createHash('sha256').update(roomInstructions).digest('hex') : null;
@@ -211,44 +232,37 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       ...[...tasks.values()].filter((t) => t.seq <= through).map((t) => `[任务 #${t.seq} 进行中] ${t.payload.alias} · ${t.payload.title}`),
       speakers.length > 1 && `本轮同时发言的成员有 ${speakers.join('、')}。每位成员都会收到这条用户消息并独立回复。`,
       user?.payload.workflow === 'clarify' && '本轮先在群聊中直接提出最关键的澄清问题和待确认边界，等待用户回答。不要立即派工（room_dispatch）或修改代码。',
-      user?.payload.workflow === 'plan' && '本轮作为独立审查者，直接在群聊中审视当前话题的方案。' + reviewInstructions.plan + '说明边界与风险；缺少源码证据时可建议 Lead 派 scout 核实。',
-      request, fileText,
+      request, synthesis && !alreadyReviewed && synthesisPrompt,
+      ...[...(synthesis?.replies ?? [])].filter(([p]) => !alreadyReviewed || p !== provider).map(([p, text]) => providerName[p] + '\n' + text),
+      fileText,
     ].filter(Boolean).join('\n\n');
     try {
-      hub.sendMessage(target.id, user?.payload.text ?? request, user?.payload.attachments.map((a) => a.id) ?? [],
-        user ? 'user' : 'agent', prompt, undefined, { attachmentOwner: 'room' });
+      hub.sendMessage(target.id, synthesis ? synthesisPrompt : user?.payload.text ?? request, user?.payload.attachments.map((a) => a.id) ?? [],
+        user && !synthesis ? 'user' : 'agent', prompt, undefined, { attachmentOwner: 'room' });
       deliveredMemory.set(provider, memory);
       store.transaction(() => {
-        store.syncRoomMember(topicId, provider, target.id, cold ? through : Math.max(previous, through), instructionsHash, autoReview);
+        store.syncRoomMember(topicId, provider, target.id, Math.max(through, synthesis?.seq ?? 0, cold ? 0 : previous), instructionsHash, autoReview);
         if (!user) store.setState(receiptKey, through);
       });
     } catch (error) {
       if (!busy(target) && busy(hub.getSession(target.id))) hub.failRoomStart(target.id, error);
       else errorEntry(target, error);
+      settleReviewer(provider);
     }
   }
 
-  function finishChallenge(session: Session) {
-    if (!challenge || challenge.sessionId !== session.id || busy(session)) return;
-    const { user, depth } = challenge;
-    challenge = null;
-    store.deleteState(challengeKey(topicId));
-    // 这条原生线程从未接收 Room 身份、记忆与历史。恢复普通讨论时须重新冷启动。
-    store.syncRoomMember(topicId, session.provider, session.id, -1);
-    const events = lastTurn(session.id);
-    const end = events.findLast((e) => e.type === 'turn.completed' || e.type === 'turn.failed' || e.type === 'error');
-    if (end?.type === 'turn.completed' && end.payload.reason === 'interrupted') {
-      errorEntry(session, 'Independent review interrupted. Restart Make a decision to continue.');
-      return;
-    }
-    const lead = config().lead;
-    if (!lead || (roomId !== globalRoomId && !boundWorkspace())) {
-      errorEntry(session, 'Lead unavailable. Restart Make a decision when the Room is available.');
-      return;
-    }
-    const reply = end?.type === 'turn.completed' && events.filter((e) => e.type === 'message.completed').map((e) => e.payload.text).join('\n').trim();
-    if (!reply) errorEntry(session, 'Independent review unavailable. The Lead will assess the risks directly.');
-    speak(lead, user.seq, user, [decisionInstructions(depth, !!reply), reply && '独立反方首评：\n' + reply].filter(Boolean).join('\n\n'));
+  function settleReviewer(provider: RoomProvider, reply?: string, interrupted = false) {
+    if (!batch?.pending.delete(provider)) return;
+    if (interrupted) batch.cancelled = true;
+    if (reply) batch.replies.set(provider, reply);
+    else batch.failed.push(provider);
+    if (batch.pending.size) return;
+    const { lead, replies, failed, user, cancelled } = batch;
+    clearBatch();
+    if (cancelled || ![...replies.keys()].some(p => p !== lead)) return;
+    speak(lead, user.seq, user, failed.length ? '失败或未返回：' + failed.join(', ') : '', [], {
+      seq: store.roomHistorySummary(topicId).lastSeq, replies,
+    });
   }
 
   function wakeLead(seq: number) {
@@ -318,7 +332,12 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       }
       if (e.type === 'session.status' || e.type.startsWith('approval.') || e.type.startsWith('user_input.')) {
         const task = tasks.get(s.id);
-        if (member && challenge?.sessionId === s.id && e.type === 'session.status') finishChallenge(hub.getSession(s.id));
+        if (member && batch?.pending.has(s.provider) && e.type === 'session.status' && !busy(hub.getSession(s.id))) {
+          const events = lastTurn(s.id);
+          const end = events.findLast(e => e.type === 'turn.completed' || e.type === 'turn.failed' || e.type === 'error');
+          const reply = end?.type === 'turn.completed' ? events.filter(e => e.type === 'message.completed').map(e => e.payload.text).join('\n').trim() : undefined;
+          settleReviewer(s.provider, reply, end?.type === 'turn.completed' && end.payload.reason === 'interrupted');
+        }
         if (task && e.type === 'session.status') settleTask(hub.getSession(s.id), task);
         if (task && e.type === 'user_input.resolved' && e.payload.answers === null && hub.getSession(s.id).status === 'idle' && !hub.pendingRequests(s.id).length) {
           finish(task, s, 'interrupted', 'Question dismissed');
@@ -335,7 +354,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         });
       }
     }, () => {
-      if (member) deferred.delete(s.provider as RoomProvider);
+      if (member) { deferred.delete(s.provider); settleReviewer(s.provider); }
       const task = tasks.get(s.id);
       if (task) finish(task, s, 'interrupted', 'Session deleted');
       unwatch(s.id);
@@ -406,7 +425,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
 
   function busyReason() {
     if (tasks.size) return 'This topic has unfinished tasks';
-    if (challenge || deferred.size) return 'This topic has a pending reply';
+    if (batch || deferred.size) return 'This topic has a pending reply';
     if (membersBusy()) return 'Room members are busy or waiting for a response';
     return null;
   }
@@ -426,7 +445,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         watch(session);
         settleTask(session, start);
       }
-      if (challenge) finishChallenge(hub.getSession(challenge.sessionId));
+      clearBatch();
       wakeLead(latestResult());
     },
     state, config, currentLead, listMemories,
@@ -452,7 +471,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     },
     page: (before = Number.MAX_SAFE_INTEGER, limit = 40) => store.roomPage(topicId, before, limit),
     configure({ lead, enabled }: UpdateRoomConfigBody) {
-      if (lead && lead !== config().lead) awaitChallenge(true);
+      if (lead && lead !== config().lead) requireNoBatch(true);
       if (lead) requireAvailable(lead);
       enabled?.forEach(requireAvailable);
       store.transaction(() => {
@@ -482,7 +501,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
           remaining -= body.length;
         }
       }
-      awaitChallenge();
+      requireNoBatch();
       const { available, config: { lead, enabled } } = roomOptions();
       const selected = roomSpeakers(text.match(roomMention) ?? [], enabled, available, speakers);
       selected.forEach(requireAvailable);
@@ -508,9 +527,9 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       const parsed = roomReviewSchema.safeParse(input);
       if (!parsed.success) throw new HubError(400, parsed.error.issues.map((i) => i.path.join('.') + ' ' + i.message).join(', '));
       const body = parsed.data;
-      awaitChallenge();
+      requireNoBatch();
       const { available, config: roomConfig } = roomOptions();
-      if (body.kind === 'decision' || body.kind === 'new-project') {
+      if (body.kind === 'review-decide' || body.kind === 'new-project') {
         const lead = roomConfig.lead;
         if (!lead) throw new HubError(400, 'No available Room providers. Enable a provider in Settings.');
         if (membersBusy() || deferred.size) throw new HubError(409, 'Wait for Room members to finish');
@@ -527,47 +546,73 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
           changed();
           return { seq: user.seq };
         }
-        if (body.challenger) requireAvailable(body.challenger);
-        const independent = body.depth !== 'explore' && body.challenger && body.challenger !== lead ? body.challenger : undefined;
-        if (independent && tasks.size) throw new HubError(409, 'Wait for Room tasks to finish');
-        const brief = decisionBrief(body);
-        const text = ['Make a decision · ' + body.depth, independent && 'Independent challenger: ' + providerName[independent], brief].filter(Boolean).join('\n\n');
+        if (tasks.size) throw new HubError(409, 'Wait for Room tasks to finish');
+        body.reviewers.forEach(requireAvailable);
+        const existing = store.roomHasConversation(topicId);
+        if (!existing && !body.question) throw new HubError(400, 'Question required for an empty topic');
+        const blind = existing && !!body.blind;
+        const text = [body.question || 'Review & decide', body.focus].filter(Boolean).join('\n\n');
         const user = store.appendRoomEntry(topicId, 'user', { text, attachments: [] });
-        publish(user);
-        if (independent) {
-          const member = store.roomMembers(topicId).find((m) => m.provider === independent);
-          const session = newMember(independent, 'advisor', member && hub.getSession(member.sessionId));
-          challenge = { sessionId: session.id, user, depth: body.depth };
-          store.setState(challengeKey(topicId), challenge);
-          try {
-            hub.sendMessage(session.id, text, [], 'user', challengeInstructions + '\n\n' + brief, undefined, { attachmentOwner: 'room' });
-          } catch (error) {
-            hub.failRoomStart(session.id, error);
-            finishChallenge(hub.getSession(session.id));
+        const blindSessions: string[] = [];
+        batch = { cancelled: false, user, lead, pending: new Set(body.reviewers), replies: new Map(), failed: [] };
+        store.setState(batchKey(topicId), { blindSessions });
+        reviewDeadline = setTimeout(() => {
+          for (const member of store.roomMembers(topicId)) {
+            if (!batch?.pending.has(member.provider)) continue;
+            const session = hub.getSession(member.sessionId);
+            unwatch(session.id);
+            store.detachRoomMember(session.id);
+            errorEntry(session, 'Room review timed out');
+            settleReviewer(member.provider);
+            void hub.interrupt(session.id).then(() => {
+              if (!busy(hub.getSession(session.id))) return hub.releaseRoomMember(session.id);
+              const unsubscribe = hub.subscribe(session.id, msg => {
+                if (msg.type !== 'event' || msg.event.type !== 'session.status' || busy(hub.getSession(session.id))) return;
+                unsubscribe();
+                hub.releaseRoomMember(session.id);
+              }, () => unsubscribe());
+            }).catch(error => console.error('Room review interrupt failed', session.id, error));
           }
-        } else speak(lead, user.seq, user, decisionInstructions(body.depth));
+          changed();
+        }, 10 * 60_000).unref();
+        publish(user);
+        const history = blind ? fullHistory(user.seq - 1, false, true) : '';
+        for (const provider of body.reviewers) {
+          try {
+            if (!blind) {
+              speak(provider, user.seq, user, reviewPrompt);
+              continue;
+            }
+            const member = store.roomMembers(topicId).find(m => m.provider === provider);
+            const session = newMember(provider, 'advisor', member && hub.getSession(member.sessionId));
+            blindSessions.push(session.id);
+            store.setState(batchKey(topicId), { blindSessions });
+            store.syncRoomMember(topicId, provider, session.id, -1);
+            try {
+              hub.sendMessage(session.id, text, [], 'user', [`你是 MinDeck Room 的 ${providerName[provider]} 盲评参谋。${boundary}`, reviewPrompt, history, text].filter(Boolean).join('\n\n'), undefined, { attachmentOwner: 'room' });
+            } catch (error) {
+              hub.failRoomStart(session.id, error);
+              throw error;
+            }
+          } catch (error) {
+            if (batch?.pending.has(provider)) publish(store.appendRoomEntry(topicId, 'error', { message: providerName[provider] + ': ' + String(error) }));
+            settleReviewer(provider);
+          }
+        }
         changed();
         return { seq: user.seq };
       }
       const { kind, provider: selected, focus } = body;
       const role = kind === 'code' ? hub.settings().reviewer : undefined;
-      const provider = selected ?? role?.provider ?? defaultRoomReviewer(kind, roomConfig, available);
+      const provider = selected ?? role?.provider ?? defaultRoomReviewer(available);
       if (!provider) throw new HubError(400, 'No available Room providers. Enable a provider in Settings.');
       requireAvailable(provider);
-      const title = kind === 'plan' ? 'Plan review' : reviewTitles[kind];
+      const title = reviewTitles[kind];
       const text = [title + ' · ' + providerName[provider], focus?.trim()].filter(Boolean).join('\n\n');
-      if (kind === 'plan') {
-        if (!store.roomHasConversation(topicId)) throw new HubError(400, 'Start a discussion in this topic first');
-        const user = store.appendRoomEntry(topicId, 'user', { text, attachments: [], workflow: 'plan' });
-        publish(user);
-        speak(provider, user.seq, user);
-        changed();
-        return { seq: user.seq };
-      }
       const project = reviewWorkspace();
       const goal = kind === 'code' ? focus?.trim() || title : [reviewInstructions[kind], focus?.trim()].filter(Boolean).join('\n\n');
       const start = (evidence?: string) => {
-        awaitChallenge();
+        requireNoBatch();
         if (reviewWorkspace().path !== project.path) throw new HubError(409, 'The project workspace changed');
         if (kind === 'simplify') requireReviewIdle(project);
         requireAvailable(provider);
@@ -582,13 +627,14 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       return start();
     },
     async interrupt(provider?: RoomProvider) {
+      if (batch && (!provider || batch.pending.has(provider))) batch.cancelled = true;
       if (provider) deferred.delete(provider);
       else deferred.clear();
       await Promise.all(store.roomMembers(topicId).filter((m) => (!provider || provider === m.provider) && busy(hub.getSession(m.sessionId))).map((m) => hub.interrupt(m.sessionId)));
       return { ok: true };
     },
     async dispatch(caller: string, { workspace, mode, goal, title, skills, provider: selected }: RoomDispatchBody) {
-      awaitChallenge();
+      requireNoBatch();
       const lead = currentLead();
       if (lead?.sessionId !== caller || store.getSession(caller)?.roomKind !== 'lead') throw new HubError(403, 'Only the current Room lead can dispatch');
       const project = workspace === undefined ? boundWorkspace() : store.getWorkspaceByPath(workspace);
@@ -606,7 +652,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       if (mode !== 'review' || provider === 'codex') return start();
       const callerStatus = hub.getSession(caller).status;
       return startWithReviewChanges(project, evidence => {
-        awaitChallenge();
+        requireNoBatch();
         if (currentLead()?.sessionId !== caller ||
             store.latestEvent(caller, 'turn.started')?.seq !== turnSeq || hub.getSession(caller).status !== callerStatus ||
             store.getWorkspace(project.id)?.path !== project.path) throw new HubError(409, 'Room or workspace changed during review preparation');
@@ -620,6 +666,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       return () => { listeners.delete(send); };
     },
     close() {
+      if (batch) clearBatch();
       deferred.clear();
       for (const stop of watched.values()) stop();
       watched.clear();

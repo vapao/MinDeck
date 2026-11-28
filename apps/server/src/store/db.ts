@@ -538,6 +538,13 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       return { lastSeq: last.seq, lastEntryAt: last.createdAt, lastNonUserSeq: Number(nonUser ?? 0),
         lastPreview: roomPreview(last)       };
     },
+    firstRoomUser(topicId: string, through: number) {
+      const row = db.prepare("SELECT * FROM room_entries WHERE topic_id=? AND kind='user' AND seq<=? ORDER BY seq LIMIT 1").get(topicId, through);
+      return row && roomEntry(row);
+    },
+    lastRoomResponder(topicId: string) {
+      return db.prepare("SELECT provider FROM room_entries WHERE topic_id=? AND kind='assistant' ORDER BY seq DESC LIMIT 1").get(topicId)?.provider as RoomProvider | undefined;
+    },
     roomHasConversation(topicId: string) {
       return !!db.prepare("SELECT 1 FROM room_entries WHERE topic_id=? AND kind IN ('user','assistant') LIMIT 1").get(topicId);
     },
@@ -578,6 +585,9 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       const sql = 'SELECT room_id AS roomId,provider,session_id AS sessionId,last_synced_seq AS lastSyncedSeq,instructions_hash AS instructionsHash,auto_review_sent AS autoReviewSent FROM room_members WHERE session_id IS NOT NULL';
       return (topicId === undefined ? db.prepare(sql).all() : db.prepare(sql + ' AND topic_id=?').all(topicId)) as
         { roomId: string; provider: RoomProvider; sessionId: string; lastSyncedSeq: number; instructionsHash: string | null; autoReviewSent: number }[];
+    },
+    detachRoomMember(sessionId: string) {
+      db.prepare('DELETE FROM room_members WHERE session_id=?').run(sessionId);
     },
     syncRoomMember(topicId: string, provider: RoomProvider, id: string, seq: number, instructionsHash: string | null = null, autoReviewSent = false) {
       db.prepare(`INSERT INTO room_members (room_id,topic_id,provider,session_id,last_synced_seq,updated_at,instructions_hash,auto_review_sent) VALUES (?,?,?,?,?,?,?,?)

@@ -49,9 +49,9 @@ export function inlinePrompt(workflow: InlineWorkflow, text: string): string {
 export const reviewResponseInstructions = '简明核实子会话结论：列出认可项、不认可项及实证、待用户决定项。指出与后续决定的冲突或未验证之处。只讨论，不自动改代码或发起复审。';
 
 // 从最新消息向前取；边界落在消息中间时保留尾部，游标须包含这条消息才能取回全文。
-export function boundedContext<T>(newestFirst: Iterable<T>, describe: (event: T) => { seq: number; header: string; text?: string } | undefined, maxCount = Infinity) {
+export function boundedContext<T>(newestFirst: Iterable<T>, describe: (event: T) => { seq: number; header: string; text?: string } | undefined, maxCount = Infinity, budget = 20_000) {
   const lines: string[] = [];
-  let remaining = 20_000;
+  let remaining = budget;
   let firstSeq = 0;
   let cursor: number | undefined;
   for (const event of newestFirst) {
