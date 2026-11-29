@@ -89,6 +89,7 @@ function ActiveTaskRow({ worker, waiting, connected }: { worker: RoomState['task
 export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryResult<RoomSummary[]> }) {
   const key = 'mindeck.activeTopic:' + roomId
   const linkedTopic = useRoomTopicParam()
+  const [createdTopic, setCreatedTopic] = useState<string | null>(null)
   const preferred = linkedTopic ?? localStorage.getItem(key)
   const topics = rooms.data?.find(r => r.roomId === roomId)?.topics
   const selected = topics?.find(t => t.id === preferred) ?? topics?.at(-1)
@@ -97,7 +98,16 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
     localStorage.setItem(key, selected.id)
     if (linkedTopic && linkedTopic !== selected.id) navigate(roomPath(roomId, selected.id), { replace: true })
   }, [key, roomId, linkedTopic, selected?.id])
-  const select = (id: string) => navigate(roomPath(roomId, id), { replace: true })
+  // 等当前渲染的列表包含新话题后再导航，避免旧列表把 URL 改回原话题。
+  useEffect(() => {
+    if (!createdTopic || !topics?.some(topic => topic.id === createdTopic)) return
+    navigate(roomPath(roomId, createdTopic), { replace: true })
+    setCreatedTopic(null)
+  }, [createdTopic, topics, roomId])
+  const select = (id: string) => {
+    setCreatedTopic(null)
+    navigate(roomPath(roomId, id), { replace: true })
+  }
   if (!selected) return <div className={styles.page}>
     <header className={styles.topbar}><h1><NavigationTitle>Room</NavigationTitle></h1></header>
     <div className={styles.stream}>{rooms.error ? <>
@@ -108,10 +118,10 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
       <button className={styles.control} onClick={() => navigate('/room', { replace: true })}>Back to Global Room</button>
     </div>}</div>
   </div>
-  return <TopicPage key={selected.id} roomId={roomId} rooms={rooms} topicId={selected.id} select={select} />
+  return <TopicPage key={selected.id} roomId={roomId} rooms={rooms} topicId={selected.id} select={select} onCreated={setCreatedTopic} />
 }
 
-function TopicPage({ roomId, rooms, topicId, select }: { roomId: string; rooms: UseQueryResult<RoomSummary[]>; topicId: string; select: (id: string) => void }) {
+function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: string; rooms: UseQueryResult<RoomSummary[]>; topicId: string; select: (id: string) => void; onCreated: (id: string) => void }) {
   const topics = rooms.data!.find(r => r.roomId === roomId)!.topics
   const [newTopicOpen, setNewTopicOpen] = useState(false)
   const [memoryOpen, setMemoryOpen] = useState(false)
@@ -188,8 +198,9 @@ function TopicPage({ roomId, rooms, topicId, select }: { roomId: string; rooms: 
   const changeTopic = useMutation({
     mutationFn: (id?: string) => id ? api.closeTopic(roomId, id) : api.addTopic(roomId),
     onSuccess: async (result, id) => {
+      if (!id) onCreated(result.id)
       await client.invalidateQueries({ queryKey: ['rooms'] })
-      if (!id || id === topicId) select(result.id)
+      if (id === topicId) select(result.id)
     }
   })
   const tabBar = useRef<HTMLElement>(null)
