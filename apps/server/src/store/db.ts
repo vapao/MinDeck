@@ -606,6 +606,13 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
         (SELECT 1 FROM room_entries e WHERE e.kind='task.completed' AND json_extract(e.payload,'$.startedSeq') = +r.seq)`)
         .all(mode).map(row => row.cwd as string);
     },
+    completedWorkerTask(topicId: string, sessionId: string, startedSeq: number) {
+      const row = db.prepare(`SELECT s.payload, e.created_at FROM room_entries s JOIN room_entries e
+        ON json_extract(e.payload,'$.startedSeq') = +s.seq AND e.kind='task.completed'
+        WHERE s.seq=? AND s.kind='task.started' AND s.topic_id=? AND s.session_id=? AND e.session_id=s.session_id
+        ORDER BY e.seq DESC LIMIT 1`).get(startedSeq, topicId, sessionId);
+      return row && { mode: (JSON.parse(row.payload as string) as RoomEntry<'task.started'>['payload']).mode, createdAt: row.created_at as string };
+    },
     recentRoomTasks(topicId: string) {
       const ends = db.prepare("SELECT * FROM room_entries WHERE topic_id=? AND kind='task.completed' ORDER BY seq DESC LIMIT 20").all(topicId);
       const startBySeq = db.prepare("SELECT * FROM room_entries WHERE topic_id=? AND seq=? AND kind='task.started'");

@@ -1936,3 +1936,107 @@ test('MCP validates interval changes before approval and persists the anchor sho
   assert.equal(store.getSchedule(task.id)?.time, time);
   assert.equal(store.getSchedule(task.id)?.anchorDate, undefined);
 });
+
+test('Room reuses an idle worker at the 30-minute boundary and pairs each result with its own start', async t => {
+  const { room, hub, project, store, live, reply, skills, connect } = fixture(t);
+  skills.save({ name: 'handoff', description: 'Commit', content: 'Include the issue number' });
+  await room.send({ text: 'delegate' });
+  const caller = room.currentLead()!.sessionId;
+  const task = { mode: 'execute' as const, workspace: project, goal: 'implement' };
+  const first = await room.dispatch(caller, task);
+  reply(first.sessionId, 'implemented');
+  const previous = store.completedWorkerTask(room.topicId, first.sessionId, first.startedSeq)!;
+  const boundary = store.lastSeq(first.sessionId);
+  const client = await connect(caller);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(previous.createdAt) + 30 * 60_000 });
+  const result = await client.callTool({ name: 'room_dispatch', arguments: { ...task, sessionId: first.sessionId, goal: 'commit', skills: ['handoff'] } });
+  assert.ok(!result.isError, JSON.stringify(result.content));
+  const next = JSON.parse((result.content as { text: string }[])[0].text);
+  t.mock.timers.reset();
+  assert.equal(next.sessionId, first.sessionId);
+  assert.equal(hub.getSession(next.sessionId).roomStartedSeq, next.startedSeq);
+  const [start] = store.openRoomTasks(room.topicId);
+  assert.equal(start.payload.afterEventSeq, boundary);
+  const [active] = room.state().tasks;
+  assert.equal(active.title, 'commit');
+  assert.equal(active.taskStartedAt, start.createdAt);
+  assert.notEqual(active.taskStartedAt, active.createdAt);
+  const prompt = live.get(next.sessionId)!.sent.at(-1)!.text;
+  assert.match(prompt, /commit/);
+  assert.match(prompt, /Include the issue number/);
+  reply(next.sessionId, 'committed');
+  assert.deepEqual(room.page().entries.filter(e => e.kind === 'task.completed').map(e => [e.payload.startedSeq, e.payload.summary]),
+    [[first.startedSeq, 'implemented'], [next.startedSeq, 'committed']]);
+});
+
+test('explicit worker reuse rejects incompatible sessions without starting a replacement', async t => {
+  const { room, rooms, hub, project, store, reply } = fixture(t);
+  await room.send({ text: 'delegate' });
+  const caller = room.currentLead()!.sessionId;
+  const task = { mode: 'execute' as const, workspace: project, goal: 'edit' };
+  const first = await room.dispatch(caller, task);
+  const { sessionId } = first;
+  const reuse = { ...task, sessionId };
+  await assert.rejects(room.dispatch(caller, reuse), /idle/);
+  reply(sessionId, 'edited');
+  const count = hub.listSessions().length;
+  await assert.rejects(room.dispatch(caller, { ...reuse, sessionId: 'missing' }), { statusCode: 404 });
+  await assert.rejects(room.dispatch(caller, { ...reuse, mode: 'review' }), /fresh session/);
+  await assert.rejects(room.dispatch(caller, { ...reuse, mode: 'scout' }), /mode differs/);
+  await assert.rejects(room.dispatch(caller, { ...reuse, provider: 'claude' }), /provider differs/);
+  store.createWorkspace({ id: 'other', path: project + '-other', alias: 'Other', createdAt: new Date().toISOString() });
+  await assert.rejects(room.dispatch(caller, { ...reuse, workspace: project + '-other' }), /workspace differs/);
+  hub.setArchived(sessionId, true);
+  await assert.rejects(room.dispatch(caller, reuse), /archived/);
+  hub.setArchived(sessionId, false);
+  const cfg = hub.settings();
+  hub.updateSettings({ codex: { ...cfg.codex, permissionMode: cfg.codex.permissionMode === 'approval' ? 'bypass' : 'approval' } });
+  await assert.rejects(room.dispatch(caller, reuse), /permission mode differs/);
+  hub.updateSettings({ codex: cfg.codex });
+  const last = store.completedWorkerTask(room.topicId, sessionId, first.startedSeq)!;
+  const now = t.mock.method(Date, 'now', () => Date.parse(last.createdAt) + 30 * 60_000 + 1);
+  await assert.rejects(room.dispatch(caller, reuse), /cache.*without sessionId.*full context/);
+  now.mock.restore();
+  assert.equal(hub.listSessions().length, count);
+  assert.equal(hub.getSession(sessionId).roomStartedSeq, first.startedSeq);
+  const parallel = rooms.get('global', rooms.add('global').id);
+  await parallel.send({ text: 'delegate' });
+  await assert.rejects(parallel.dispatch(parallel.currentLead()!.sessionId, reuse), /Room or topic/);
+  const otherRoom = rooms.get('w');
+  await otherRoom.send({ text: 'delegate' });
+  await assert.rejects(otherRoom.dispatch(otherRoom.currentLead()!.sessionId, reuse), /Room or topic/);
+  const review = await room.dispatch(caller, { ...task, provider: 'codex', mode: 'review' });
+  reply(review.sessionId, 'reviewed');
+  await assert.rejects(room.dispatch(caller, { ...reuse, mode: 'scout', sessionId: review.sessionId }), /mode differs/);
+  const unassigned = hub.createSession('codex', project, { roomKind: 'execute', roomId: room.roomId, topicId: room.topicId });
+  await assert.rejects(room.dispatch(caller, { ...reuse, sessionId: unassigned.id }), /no completed task/);
+  hub.fileQuestion(sessionId, { question: 'Continue?', options: [], multiSelect: false });
+  await assert.rejects(room.dispatch(caller, reuse), /pending requests/);
+});
+
+test('recovery interrupts a persisted redispatch with no new worker turn', async t => {
+  const { room, hub, store, project, reply, attachments, root } = fixture(t);
+  await room.send({ text: 'delegate' });
+  const caller = room.currentLead()!.sessionId;
+  const task = { mode: 'scout' as const, workspace: project, goal: 'inspect' };
+  const first = await room.dispatch(caller, task);
+  reply(first.sessionId, 'previous success');
+  const reuse = { ...task, sessionId: first.sessionId };
+  const stale = createRoom(store, hub, attachments, join(root, 'room'));
+  const send = t.mock.method(hub, 'sendMessage', () => {});
+  const next = await room.dispatch(caller, reuse);
+  send.mock.restore();
+  try {
+    await assert.rejects(stale.dispatch(caller, reuse), /unfinished task/);
+  } finally { stale.close(); }
+  await assert.rejects(room.dispatch(caller, reuse), /unfinished task/);
+  room.close();
+  const recovered = createRoom(store, hub, attachments, join(root, 'room'));
+  try {
+    recovered.recover();
+    const end = recovered.page().entries.findLast(e => e.kind === 'task.completed')!;
+    assert.equal(end.payload.startedSeq, next.startedSeq);
+    assert.equal(end.payload.outcome, 'interrupted');
+    assert.equal(end.payload.summary, '');
+  } finally { recovered.close(); }
+});

@@ -642,7 +642,7 @@ export type RoomTask = { mode: RoomTaskMode; workspace: string; alias: string };
 export type RoomPayloads = {
   user: { text: string; attachments: Attachment[]; workflow?: 'clarify'; newProject?: Pick<RoomNewProject, 'hasExistingDocs' | 'reviewer'> };
   assistant: { messageId: string; text: string; durationMs: number | null; costUsd: number | null };
-  'task.started': RoomTask & { goal: string; title: string };
+  'task.started': RoomTask & { goal: string; title: string; afterEventSeq?: number };
   'task.completed': RoomTask & { startedSeq: number; outcome: TurnEndReason | 'failed'; summary: string };
   error: { message: string };
 };
@@ -665,7 +665,7 @@ export type RoomState = {
   available: RoomProvider[];
   config: RoomConfig;
   members: Partial<Record<RoomProvider, Session & { turnStartedAt?: string }>>;
-  tasks: (Session & { taskMode: RoomTaskMode })[];
+  tasks: (Session & { taskMode: RoomTaskMode; taskStartedAt: string })[];
   pendingRequests: PendingRequest[];
 };
 export function roomActivity({ config, members, tasks, pendingRequests }: Pick<RoomState, 'config' | 'members' | 'tasks' | 'pendingRequests'>) {
@@ -704,7 +704,7 @@ export function defaultRoomReviewer(available: RoomProvider[]) {
 }
 export type RoomReviewStatus = { files: number; busy: boolean; busyReason?: string };
 export type RoomMessageResponse = { seq: number; speakers: RoomProvider[] };
-export type RoomDispatchBody = { skills?: string[]; mode: RoomTaskMode; workspace?: string; goal: string; title?: string; provider?: ProviderId };
+export type RoomDispatchBody = { sessionId?: string; skills?: string[]; mode: RoomTaskMode; workspace?: string; goal: string; title?: string; provider?: ProviderId };
 export type RoomServerMessage =
   | { type: 'room.topics'; roomId: string; topicId: string }
   | { type: 'room.entry'; entry: RoomEntry }

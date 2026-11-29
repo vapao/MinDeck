@@ -76,7 +76,7 @@ function PendingCard({ request, session, alias }: { request: PendingRequest; ses
 }
 
 function ActiveTaskRow({ worker, waiting, connected }: { worker: RoomState['tasks'][number]; waiting: boolean; connected: boolean }) {
-  const seconds = useElapsed(worker.createdAt, true)
+  const seconds = useElapsed(worker.taskStartedAt, true)
   const title = worker.title || 'Room task'
   return <button type="button" className={styles.activeTask} data-waiting={waiting || undefined}
     title={title} disabled={!connected || !worker.id} onClick={() => navigate('/s/' + worker.id)}>
