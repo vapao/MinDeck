@@ -530,3 +530,48 @@ test('schedule POST and PATCH validate interval rules and persist only the activ
     assert.deepEqual(JSON.parse(row.config as string), { ...base, kind: 'daily', time: '09:00', allowChildSessions: false });
   } finally { db.close(); }
 });
+
+test('Topic fork copies an inclusive settled history with Room-owned attachments', async t => {
+  const { url, root, store } = await fixture(t);
+  const source = 'global';
+  const form = new FormData();
+  form.append('file', new Blob(['fork evidence']), 'note.txt');
+  const upload = await fetch(url + '/api/room/attachments', { method: 'POST', body: form });
+  assert.equal(upload.status, 201);
+  const attachment = await upload.json();
+  const user = store.appendRoomEntry(source, 'user', { text: 'Plan', attachments: [attachment] });
+  const task = { mode: 'execute' as const, workspace: root, alias: 'Project', title: 'Task', goal: 'Inspect' };
+  const running = store.appendRoomEntry(source, 'task.started', task);
+  const start = store.appendRoomEntry(source, 'task.started', task);
+  const end = store.appendRoomEntry(source, 'task.completed', { ...task, startedSeq: start.seq, outcome: 'completed', summary: 'Done' });
+  const now = new Date().toISOString();
+  const member: Session = { id: 'lead', provider: 'codex', cwd: root, providerSessionId: null, status: 'idle', model: null, effort: null, permissionMode: 'approval', parentId: null, title: null, archivedAt: null, createdAt: now, updatedAt: now };
+  store.createSession(member);
+  store.syncRoomMember(source, member.provider, member.id, end.seq);
+  const reply = store.appendRoomEntry(source, 'assistant', { text: 'Ready', messageId: 'reply', durationMs: null, costUsd: null }, member);
+  store.appendRoomEntry(source, 'task.completed', { ...task, startedSeq: running.seq, outcome: 'completed', summary: 'Late' });
+  const original = [...store.roomAfter(source, 0)];
+  const fork = (seq: unknown, topic = source, room = source) => fetch(url + '/api/rooms/' + room + '/topics/' + topic + '/fork', json('POST', { seq }));
+  const other = store.newTopic(source);
+  for (const seq of [true, String(user.seq), null, 0, -1, 1.5, start.seq, end.seq, reply.seq + 100]) assert.equal((await fork(seq)).status, 400);
+  assert.equal((await fork(user.seq, other)).status, 400);
+  assert.equal((await fork(user.seq, source, 'missing')).status, 404);
+  assert.equal(store.activeTopics(source).length, 2);
+  const response = await fork(reply.seq);
+  assert.equal(response.status, 200);
+  const { id } = await response.json();
+  const entries = [...store.roomAfter(id, 0)];
+  assert.deepEqual(entries.map(e => e.kind), ['user', 'task.started', 'task.completed', 'assistant']);
+  assert.ok(entries[0].kind === 'user' && entries[2].kind === 'task.completed');
+  assert.deepEqual(entries[0].payload, user.payload);
+  assert.equal(await (await fetch(url + '/api/attachments/' + entries[0].payload.attachments[0].id)).text(), 'fork evidence');
+  assert.equal(entries[2].payload.startedSeq, entries[1].seq);
+  assert.equal(store.getState('room.' + id + '.lastDeliveredResult'), entries[2].seq);
+  assert.deepEqual(store.openRoomTasks(id), []);
+  assert.deepEqual(store.roomMembers(id), []);
+  assert.equal(store.roomMembers(source)[0].sessionId, member.id);
+  assert.deepEqual([...store.roomAfter(source, 0)], original);
+  const firstOnly = await fork(user.seq);
+  assert.equal(firstOnly.status, 200);
+  assert.deepEqual([...store.roomAfter((await firstOnly.json()).id, 0)].map(e => e.kind), ['user']);
+});

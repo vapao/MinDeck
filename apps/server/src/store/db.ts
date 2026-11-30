@@ -499,6 +499,32 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
   }
   return {
     transaction, newTopic, activeTopics,
+    forkTopic(roomId: string, topicId: string, seq: number) {
+      const source = db.prepare(`SELECT t.title FROM room_topics t JOIN room_entries e ON e.topic_id=t.id
+        WHERE t.room_id=? AND t.id=? AND t.status='active' AND e.seq=? AND e.kind IN ('user','assistant')`).get(roomId, topicId, seq);
+      if (!source) return;
+      const id = newTopic(roomId);
+      const entries = db.prepare('SELECT * FROM room_entries WHERE topic_id=? AND seq<=? ORDER BY seq').all(topicId, seq).map(roomEntry);
+      const settled = new Set(entries.flatMap(e => e.kind === 'task.completed' ? [e.payload.startedSeq] : []));
+      const starts = new Map<number, number>();
+      const insert = db.prepare('INSERT INTO room_entries(room_id,topic_id,kind,payload,session_id,provider,model,created_at) VALUES (?,?,?,?,?,?,?,?)');
+      let lastSeq = 0;
+      for (const entry of entries) {
+        if (entry.kind === 'task.started' && !settled.has(entry.seq)) continue;
+        let payload = entry.payload;
+        if (entry.kind === 'task.completed') {
+          const startedSeq = starts.get(entry.payload.startedSeq);
+          if (startedSeq === undefined) continue;
+          payload = { ...entry.payload, startedSeq };
+        }
+        // 保留历史会话链接；副本使用自己的消息 ID，避免占用原生回复的去重键。
+        if (entry.kind === 'assistant') payload = { ...entry.payload, messageId: randomUUID() };
+        lastSeq = Number(insert.run(roomId, id, entry.kind, JSON.stringify(payload), entry.sessionId, entry.provider, entry.model, entry.createdAt).lastInsertRowid);
+        if (entry.kind === 'task.started') starts.set(entry.seq, lastSeq);
+      }
+      db.prepare('UPDATE room_topics SET title=?, read_seq=? WHERE id=?').run((source.title || 'Topic') + ' (fork)', lastSeq, id);
+      return id;
+    },
     topicUnread(id: string, seq: number) { return Number(db.prepare("SELECT count(*) AS n FROM room_entries WHERE topic_id=? AND seq>? AND kind!='user'").get(id, seq)!.n); },
     markTopicRead(id: string, seq: number) {
       db.prepare('UPDATE room_topics SET read_seq=max(read_seq,?) WHERE id=?').run(seq, id);

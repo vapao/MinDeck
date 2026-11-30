@@ -11,7 +11,7 @@ import websocket from '@fastify/websocket';
 import { registerAttachmentRoutes } from './attachment-routes';
 import fastifyStatic from '@fastify/static';
 import { scheduleKinds, ttsModels, maxAttachmentsPerMessage, providerIds, roomProviders, secretNamePattern } from '@mindeck/shared';
-import type { RoomReviewBody, RoomMessageBody, RoomInterruptBody, UpdateRoomConfigBody } from '@mindeck/shared';
+import type { ForkTopicBody, RoomReviewBody, RoomMessageBody, RoomInterruptBody, UpdateRoomConfigBody } from '@mindeck/shared';
 import type { StartReviewBody } from '@mindeck/shared';
 import type { ClientMessage, CreateServiceBody, CreateSessionBody, CreateTodoBody, UpdateTodoBody, CreateWorkspaceBody, ForkSessionBody, ForkSessionResponse, ListDirsResponse, ResolvePendingBody, SaveSecretBody, ScheduleInput, UpdateSecretBody, SendMessageBody, ServerMessage, SkillInput, SkillImportBody, UpdateServiceBody, UpdateSessionBody, UpdateSettingsBody, UpdateWorkspaceBody, UsageResponse, Workspace } from '@mindeck/shared';
 import { openStore } from './store/db';
@@ -471,6 +471,11 @@ for (const base of ['/api/rooms/:roomId', '/api/rooms/:roomId/topics/:topicId'])
 }
 type TopicParams = { roomId: string; topicId: string };
 app.post<{ Params: TopicParams }>('/api/rooms/:roomId/topics', req => rooms.add(req.params.roomId));
+app.post<{ Params: TopicParams; Body: ForkTopicBody }>('/api/rooms/:roomId/topics/:topicId/fork', req => {
+  const seq = req.body?.seq;
+  if (!Number.isSafeInteger(seq) || seq < 1) throw new HubError(400, 'Expected a positive integer message sequence');
+  return rooms.fork(req.params.roomId, req.params.topicId, seq);
+});
 app.delete<{ Params: TopicParams }>('/api/rooms/:roomId/topics/:topicId', req => rooms.remove(req.params.roomId, req.params.topicId, false));
 app.post<{ Params: TopicParams; Body: { seq: number } }>('/api/rooms/:roomId/topics/:topicId/read', {
   schema: { body: { type: 'object', required: ['seq'], properties: { seq: { type: 'integer', minimum: 0 } } } }

@@ -1,7 +1,8 @@
 import { useChatViewport } from '../session/useChatViewport'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
-import { Plus, X, BookOpen, MessagesSquare, PanelRight, Square } from 'lucide-react'
+import historyStyles from '../components/TurnRow.module.css'
+import { GitBranch, Plus, X, BookOpen, MessagesSquare, PanelRight, Square } from 'lucide-react'
 import { globalRoomId, skillToken, roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
 import { api } from '../api'
 import { navigate, roomPath, useRoomTopicParam } from '../router'
@@ -39,7 +40,7 @@ function replyModelLabel(provider: RoomReply['provider'], model: string | null) 
   return label.startsWith(prefix) ? label.slice(prefix.length) : label
 }
 
-function RoomReplyRow({ reply, roomId, topicId, draftKey, member, onStop, disabled }: { reply: RoomReply; roomId: string; topicId: string; draftKey: string; member: RoomState['members'][RoomProvider]; onStop: () => void; disabled: boolean }) {
+function RoomReplyRow({ historyAction, reply, roomId, topicId, draftKey, member, onStop, disabled }: { historyAction?: ReactNode; reply: RoomReply; roomId: string; topicId: string; draftKey: string; member: RoomState['members'][RoomProvider]; onStop: () => void; disabled: boolean }) {
   const model = replyModelLabel(reply.provider, reply.model)
   const running = member?.status === 'running'
   return <article className={styles.reply}>
@@ -49,6 +50,7 @@ function RoomReplyRow({ reply, roomId, topicId, draftKey, member, onStop, disabl
       {reply.done ? <>
         {reply.createdAt && <span className={styles.replyTime}><span className={styles.separator} aria-hidden="true">·</span>{formatTime(reply.createdAt)}</span>}
         {reply.durationMs != null && reply.durationMs > 0 && <span className={styles.replyDuration}><span className={styles.separator} aria-hidden="true">·</span>{formatElapsed(Math.round(reply.durationMs / 1000))}</span>}
+        {historyAction}
         {reply.text && <CopyMessage text={reply.text} className={styles.replyCopy} />}
         {reply.text && reply.seq && <ReadAloudButton reference={{ source: 'room', roomId, topicId, entrySeq: reply.seq }} text={reply.text} className={styles.replyCopy} />}
       </> : <>
@@ -203,6 +205,11 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
       if (id === topicId) select(result.id)
     }
   })
+  const fork = useMutation({
+    mutationFn: (seq: number) => api.forkTopic(roomId, topicId, { seq }),
+    onSuccess: ({ id }) => { onCreated(id); refreshRooms() },
+  })
+  const forkButton = (seq: number) => <button type="button" className={historyStyles.copy} title="Fork a new topic after this message" disabled={fork.isPending} onClick={() => fork.mutate(seq)}><GitBranch size={12} />Fork</button>
   const tabBar = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     tabBar.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -233,6 +240,7 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
       <button aria-pressed={topicId === t.id} onClick={() => select(t.id)}><span data-busy={t.busy} data-unread={!!t.unread} /><span className={styles.topicLabel}>{t.title || 'New topic'}</span></button>
       <button aria-label={'Close ' + (t.title || 'topic')} disabled={t.busy || changeTopic.isPending} title={t.busy ? 'Wait for members and tasks to finish' : 'Close topic'} onClick={() => changeTopic.mutate(t.id)}><X size={13} /></button>
     </div>)}</nav>}
+    {fork.error && <div role="alert" className={styles.topicError}>{fork.error.message}</div>}
     {changeTopic.error && <div role="alert" className={styles.topicError}>{changeTopic.error.message}</div>}
     {newTopicOpen && <ContentDialog title="Start a new topic?" onClose={() => setNewTopicOpen(false)}>
       <div className={modal.message}>This will archive the current topic and open a blank topic.</div>
@@ -263,7 +271,7 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
         {room && !items.length && <div className={styles.empty}><MessagesSquare size={28} /><h2>Start a conversation in {roomName} Room</h2>
           <p>{room.config.lead ? <>{providerName[room.config.lead]} is the lead. Mention <code>@all</code> to ask everyone.</> : 'Enable a provider in Settings to send a message.'}</p></div>}
         {items.map((it) => {
-            if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow reply={it} topicId={topicId} roomId={roomId} draftKey={draftKey} member={room?.members[it.provider]}
+            if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow historyAction={it.done && it.seq && forkButton(it.seq)} reply={it} topicId={topicId} roomId={roomId} draftKey={draftKey} member={room?.members[it.provider]}
             onStop={() => stop.mutate(it.provider as RoomProvider)} disabled={!connected || stop.isPending} /></div>
           if (it.kind === 'task.started' || it.kind === 'task.completed') {
             const seq = it.kind === 'task.started' ? it.seq : it.payload.startedSeq

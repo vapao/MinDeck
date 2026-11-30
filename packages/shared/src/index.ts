@@ -650,6 +650,8 @@ export type RoomEntry<K extends keyof RoomPayloads = keyof RoomPayloads> = {
   [P in K]: { roomId: string; topicId: string; seq: number; kind: P; provider: ProviderId | null; model: string | null; sessionId: string | null; payload: RoomPayloads[P]; createdAt: string }
 }[K];
 export type RoomTaskRecord = { start: RoomEntry<'task.started'>; end?: RoomEntry<'task.completed'>; sessionAvailable: boolean };
+export type ForkTopicBody = { seq: number };
+export type ForkTopicResponse = { id: string };
 export type RoomTopic = { id: string; title: string; busy: boolean; unread: number };
 export type RoomSummary = ReturnType<typeof roomActivity> & {
   roomId: string; workspace: Workspace | null; lastEntryAt: string | null;

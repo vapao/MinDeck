@@ -15,7 +15,7 @@ export type Rooms = ReturnType<typeof createRooms>;
 const busy = (s: Session) => s.status === 'running' || s.status === 'waiting_user';
 const noRepeat = '以自己的身份独立发言。已有其他模型发言时，跳过共识，只补充遗漏、反例或替代方案。';
 const autoReviewProtocol = [
-  '高风险 Room 改动自动审核：涉及数据库 schema、迁移或数据删除，权限或安全边界，Provider 协议或核心状态机，或横跨 shared、server、web 的中大型功能，均须审核。派 execute 时写明验证后暂不提交或上线；完成后直接调用 room_dispatch({ mode: "review", ... })，无需询问要不要审。未命中上述红线的样式或文案微调、配置改动、单点小修、提交或清理，验证后直接按用户授权收尾或上线。',
+  '高风险 Room 改动自动审核：涉及数据库 schema、迁移或数据删除，权限或安全边界，Provider 协议或核心状态机，或横跨 shared、server、web 的中大型功能，均须审核。派 execute 时写明本阶段验证后先停下，待审核通过并收到后续 room_dispatch 指令后，再按用户授权提交或上线；完成后直接调用 room_dispatch({ mode: "review", ... })，无需询问要不要审。未命中上述红线的样式或文案微调、配置改动、单点小修、提交或清理，验证后直接按用户授权收尾或上线。',
   '派审 goal 只传精简任务上下文：摘录用户核心诉求原话及必要背景，写明已确认的约定、取舍、不做项、兼容与安全边界、变更基准（如 HEAD 或指定 commit）和命中的红线类别。如有执行者待核实信息，仅摘录可证伪的验证或兼容声明，以及执行中的妥协、异常或未测项。不要背书自证结论、转发长篇总结、猜测 bug、编写逐文件清单或重复通用审核规则。',
   '仅对已证实的阻断缺陷直接派修，必要时复审。推测性风险或纯简化建议不自动派修；业务或设计取舍、大范围简化重构交用户决定。无阻断且无需用户决定时，按用户授权上线或收尾并一次性汇报。',
 ].join('\n');
@@ -404,7 +404,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     if (user) publish(user);
     publish(start);
     try {
-      hub.sendMessage(session.id, goal, [], caller ? { sessionId: caller } : 'user', [goal, evidence,
+      hub.sendMessage(session.id, goal, [], caller ? { sessionId: caller, via: 'room_dispatch' } : 'user', [goal, evidence,
         mode === 'scout' && '只读调查。用不超过 1500 字总结发现，保留文件路径、行号与依据。',
         mode === 'review' && '独立只读审核。在最后一条回复中汇总完整评审，待决定项交回 Room，无需向用户提问。',
         mode === 'review' && reviewInstructions.code,
@@ -736,6 +736,18 @@ export function createRooms(store: Store, hub: Hub, attachments: AttachmentStore
     add(roomId: string) {
       get(roomId);
       const id = store.newTopic(roomId);
+      notify(roomId, id);
+      return { id };
+    },
+    fork(roomId: string, topicId: string, seq: number) {
+      get(roomId, topicId);
+      const id = store.transaction(() => {
+        const fork = store.forkTopic(roomId, topicId, seq);
+        if (!fork) throw new HubError(400, 'Choose a user message or completed reply in this topic');
+        const lastResult = store.lastRoomResultSeq(fork);
+        if (lastResult) store.setState(`room.${fork}.lastDeliveredResult`, lastResult);
+        return fork;
+      });
       notify(roomId, id);
       return { id };
     },
