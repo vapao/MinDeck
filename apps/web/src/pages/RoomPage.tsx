@@ -23,7 +23,7 @@ import icons from '../styles/IconButton.module.css'
 import { RoomTaskCard } from '../components/RoomTaskCard'
 import { LiveElapsed } from '../components/TurnRow'
 import { roomDraftKey } from '../session/drafts'
-import { AutoReadAloudButton, ReadAloudButton, ReadAloudBar } from '../components/ReadAloud'
+import { ReadAloudButton, ReadAloudBar } from '../components/ReadAloud'
 import { RoomComposer } from '../components/RoomComposer'
 import { Select } from '../components/Select'
 import { NavigationTitle } from '../components/MobileNavigation'
@@ -231,7 +231,7 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
             options={available.map((p) => ({ value: p, label: providerName[p] }))}
             disabled={!available.length || !connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
         </div>}
-        {add}<AutoReadAloudButton />
+        {add}
         {room?.workspace && <button type="button" className={icons.button} aria-label="Project memory" title="Project memory" onClick={() => setMemoryOpen(true)}><BookOpen size={16} /></button>}
         {desktop && room?.workspace && <button type="button" className={icons.button} data-active={showPanel || undefined} aria-label="Room panel" aria-expanded={showPanel} onClick={togglePanel} title="Show / hide Room panel"><PanelRight size={16} /></button>}
       </div>

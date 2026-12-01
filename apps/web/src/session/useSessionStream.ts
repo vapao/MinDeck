@@ -1,4 +1,3 @@
-import { useReadAloud } from '../components/ReadAloud'
 import { useMemo, useSyncExternalStore } from 'react'
 import type { AgentEvent, ApprovalDecision, Attachment, EventPayloads, InlineWorkflow, MessageSource, PendingRequest, QuestionAnswers, ServerMessage, Session, SessionStatus, TurnEndReason } from '@mindeck/shared'
 import { openStream } from './streamConnection'
@@ -160,7 +159,7 @@ function applyEvent(state: StreamState, e: AgentEvent): StreamState {
     case 'error':
       return { ...state, items: [...items, { kind: 'error', key: `e${e.seq}`, seq: e.seq, message: e.payload.message, at: e.createdAt, forkable: false }] }
     case 'turn.completed': {
-      // 落款复制、手动朗读与自动朗读都取最近一条用户消息或落款之后的最后一段回复。
+      // 落款复制与手动朗读都取最近一条用户消息或落款之后的最后一段回复。
       const last = items.findLast(it => it.kind === 'assistant' || it.kind === 'user' || it.kind === 'turn')
       const reply = last?.kind === 'assistant' ? last : undefined
       return {
@@ -183,7 +182,7 @@ function applyEvent(state: StreamState, e: AgentEvent): StreamState {
   }
 }
 
-function sessionStream(sessionId: string, enqueue: ReturnType<typeof useReadAloud>['enqueue']) {
+function sessionStream(sessionId: string) {
   let current = initial
   function subscribe(notify: () => void) {
     const dispatch = (action: Action) => {
@@ -195,15 +194,7 @@ function sessionStream(sessionId: string, enqueue: ReturnType<typeof useReadAlou
       onOpen: (ws) => ws.send(JSON.stringify({ type: 'subscribe', sessionId, afterSeq: current.lastSeq })),
       onDisconnect: () => dispatch({ type: 'connection', value: 'reconnecting' }),
       onMessage(message) {
-        const previous = current
         dispatch({ type: 'server', message })
-        if (previous.connection === 'open' && message.type === 'event' && message.event.seq > previous.lastSeq &&
-            message.event.type === 'turn.completed' && message.event.payload.reason === 'completed') {
-          const turn = current.items.at(-1)
-          if (turn?.kind === 'turn' && turn.reply?.seq) {
-            enqueue({ source: 'session', sessionId, eventSeq: turn.reply.seq }, turn.reply.text)
-          }
-        }
         if (message.type === 'session.deleted' || (message.type === 'error' && message.code === 'not_found')) stream.stop()
         if (message.type === 'replay.completed') {
           clearTimeout(dismissTimer)
@@ -221,7 +212,6 @@ function sessionStream(sessionId: string, enqueue: ReturnType<typeof useReadAlou
 }
 
 export function useSessionStream(sessionId: string): StreamState {
-  const { enqueue } = useReadAloud()
-  const stream = useMemo(() => sessionStream(sessionId, enqueue), [sessionId, enqueue])
+  const stream = useMemo(() => sessionStream(sessionId), [sessionId])
   return useSyncExternalStore(stream.subscribe, stream.snapshot)
 }

@@ -18,7 +18,7 @@ import { useSidebarToggle } from '../components/ProjectSidebar'
 import { ChangesPanel } from '../components/ChangesPanel'
 import { WorkflowCard } from '../components/WorkflowCard'
 import { UserMessage } from '../components/UserMessage'
-import { AutoReadAloudButton, ReadAloudBar } from '../components/ReadAloud'
+import { ReadAloudBar } from '../components/ReadAloud'
 import { AssistantMessage } from '../components/AssistantMessage'
 import { ToolGroup } from '../components/ToolCard'
 import { ProcessBlock } from '../components/ProcessBlock'
@@ -373,7 +373,6 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
         </button>
         <span className={styles.title} title={session?.cwd}>{title}</span>
         <div className={icons.topbarActions}>
-          <AutoReadAloudButton />
           {parent && (
             <button type="button" className={icons.button} onClick={() => navigate(`/s/${parent.id}`)} aria-label="Open parent session" title={`Started by ${parent.title ?? 'New session'}`}>
               <CornerLeftUp size={16} />

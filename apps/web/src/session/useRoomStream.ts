@@ -75,7 +75,7 @@ function reduce(s: State, a: Action): State {
 const isNotFound = (e: Error | null) => !!e && 'status' in e && e.status === 404
 
 export function useRoomStream(roomId: string, topicId: string) {
-  const { enqueue, leaveTopic } = useReadAloud()
+  const { leaveTopic } = useReadAloud()
   useEffect(() => () => leaveTopic(topicId), [topicId, leaveTopic])
   const client = useQueryClient()
   const [state, dispatch] = useReducer(reduce, initial)
@@ -139,10 +139,6 @@ export function useRoomStream(roomId: string, topicId: string) {
             void client.invalidateQueries({ queryKey: ['projectFiles', fileTargetUrl(target)] })
           }
           latest = msg.entry.seq
-          if (!subscribing && msg.entry.kind === 'assistant') {
-            enqueue({ source: 'room', roomId, topicId, entrySeq: latest }, msg.entry.payload.text)
-          }
-
           if (!subscribing) void client.invalidateQueries({ queryKey: ['rooms'] })
           if (disconnected) replayed++
         } else if (msg.type === 'room.delta') {
@@ -168,7 +164,7 @@ export function useRoomStream(roomId: string, topicId: string) {
       clearTimeout(dismiss)
       stream.stop()
     }
-  }, [snapshot.data, roomId, topicId, client, missing, enqueue])
+  }, [snapshot.data, roomId, topicId, client, missing])
   const { mutate: markRead } = useMutation({
     mutationFn: (seq: number) => api.readTopic(roomId, topicId, seq),
     retry: retryUnlessUnauthorized(1),

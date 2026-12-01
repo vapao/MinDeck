@@ -1,7 +1,6 @@
-import { Switch } from './Switch'
 import { createContext, use, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Headphones, LoaderCircle, Pause, Play, Volume2, X } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { LoaderCircle, Pause, Play, Volume2, X } from 'lucide-react'
 import { defaultTts, type Settings, type TtsReference } from '@mindeck/shared'
 import { api } from '../api'
 import { navigate } from '../router'
@@ -24,18 +23,6 @@ export function ReadAloudProvider({ children }: { children: ReactNode }) {
       else void dialog.alert({ title: playback ? 'Playback failed' : 'Read aloud failed', message: error.message })
     }))
   return <ReadAloudContext value={player}>{children}</ReadAloudContext>
-}
-
-export function AutoReadAloudButton() {
-  const player = useReadAloud()
-  const enabled = useSyncExternalStore(player.subscribe, () => player.autoRead)
-  const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
-  return <Switch icon={<Headphones size={12} />} checked={enabled} aria-label="Auto read aloud" title="Auto read aloud"
-    disabled={!enabled && settings.isPending} onChange={() => {
-      if (enabled || settings.data?.tts.apiKeyConfigured) player.toggleAuto()
-      else if (settings.error) void dialog.alert({ title: 'Read aloud failed', message: settings.error.message })
-      else void setup()
-    }} />
 }
 
 export function ReadAloudButton({ reference, text, className }: { reference: TtsReference; text: string; className: string }) {

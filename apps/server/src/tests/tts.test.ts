@@ -81,7 +81,7 @@ test('旧设置更新保留朗读偏好和独立密钥，只有显式读取才�
   assert.equal((await app.inject(request)).statusCode, 404);
   const entry = store.appendRoomEntry('global', 'assistant', { text: '![image](a)', messageId: 'a', costUsd: null, durationMs: null });
   assert.equal((await app.inject({ ...request, payload: { ...request.payload, entrySeq: entry.seq } })).statusCode, 400);
-  // 播放条和自动队列都只提交消息引用。长消息必须使用已保存的 Full text。
+  // 点击朗读时只提交消息引用。长消息必须使用已保存的 Full text。
   const long = '直接朗读的正文。'.repeat(40);
   const full = store.appendRoomEntry('global', 'assistant', { text: long, messageId: 'full', costUsd: null, durationMs: null });
   const upstream = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
