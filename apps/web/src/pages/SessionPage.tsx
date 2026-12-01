@@ -1,3 +1,4 @@
+import { Switch } from '../components/Switch'
 import { useChatViewport } from '../session/useChatViewport'
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type UIEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -383,9 +384,7 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
               <GitBranch size={16} />
             </button>
           )}
-          <button type="button" className={icons.button} onClick={onToggleSpawnGrant} disabled={!info || spawnGrant.isPending} aria-label="Auto-approve new sessions" aria-pressed={!!info?.spawnGranted} title={info?.spawnGranted ? 'New sessions started by this agent are auto-approved. Click to require approval again' : 'Auto-approve new sessions started by this agent'}>
-            <Network size={16} />
-          </button>
+          <Switch icon={<Network size={12} />} onChange={onToggleSpawnGrant} disabled={!info || spawnGrant.isPending} aria-label="Auto-approve new sessions" checked={!!info?.spawnGranted} title={info?.spawnGranted ? 'New sessions started by this agent are auto-approved. Click to require approval again' : 'Auto-approve new sessions started by this agent'} />
           <button type="button" className={icons.button} data-danger onClick={onDelete} disabled={!session || remove.isPending} aria-label="Delete session" title="Delete the session and all its history">
             <Trash2 size={16} />
           </button>

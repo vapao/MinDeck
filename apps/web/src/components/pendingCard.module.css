@@ -18,7 +18,7 @@
   padding: 10px 14px;
   border-bottom: 1px solid var(--accent-bg-2);
   color: var(--text-strong);
-  font-weight: 550;
+  font-weight: 600;
 }
 .card[data-state='resolved'] .head,
 .card[data-state='expired'] .head {

@@ -1,3 +1,4 @@
+import { Switch } from '../components/Switch'
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronLeft, Eye, EyeOff } from 'lucide-react'
@@ -471,11 +472,11 @@ export function SettingsPage() {
               <section key={p} className={layout.section} aria-labelledby={`${p}-heading`}>
                 <div className={layout.sectionHead}>
                   <h2 id={`${p}-heading`}>{providerName[p]}</h2>
-                  {p === 'deepseek' && settings.deepseek.apiKeyConfigured && (
+                  {p === 'deepseek' && settings.deepseek.enabled !== false && settings.deepseek.apiKeyConfigured && (
                     <button
                       type="button"
                       className={styles.compactSecondary}
-                      disabled={settings.deepseek.enabled === false || savingCount > 0 || testConnection.isPending || keyDirty || Boolean(sectionErrors.deepseekBaseUrl)}
+                      disabled={savingCount > 0 || testConnection.isPending || keyDirty || Boolean(sectionErrors.deepseekBaseUrl)}
                       onClick={() => void onTestDeepseek()}
                     >
                       {testConnection.isPending ? 'Testing…' : 'Test connection'}
@@ -484,134 +485,133 @@ export function SettingsPage() {
                 </div>
                 <label className={`${styles.field} ${layout.field}`}>
                   <span>Enabled</span>
-                  <input type="checkbox" aria-label={providerName[p] + ' enabled'} checked={settings[p].enabled !== false}
-                    onChange={(e) => {
-                      const enabled = e.currentTarget.checked
-                      void commitServer(p, { [p]: { enabled } })
-                    }} />
+                  <Switch aria-label={providerName[p] + ' enabled'} checked={settings[p].enabled !== false}
+                    onChange={enabled => void commitServer(p, { [p]: { enabled } })} />
                 </label>
-                {p === 'deepseek' && <>
-                  <div className={`${styles.field} ${layout.field}`}>
-                    <label htmlFor="deepseek-base-url">API endpoint</label>
-                    <input
-                      id="deepseek-base-url"
-                      className={styles.input}
-                      type="url"
-                      value={deepseekBaseUrl}
-                      spellCheck={false}
-                      onFocus={() => focusedRef.current.add('deepseekBaseUrl')}
-                      onChange={(e) => {
-                        setDeepseekBaseUrl(e.target.value)
-                        if (sectionErrors.deepseekBaseUrl) setSectionErrors((prev) => ({ ...prev, deepseekBaseUrl: undefined }))
-                      }}
-                      onBlur={() => {
-                        focusedRef.current.delete('deepseekBaseUrl')
-                        void saveDeepseekBaseUrl()
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault()
-                          void saveDeepseekBaseUrl()
-                        }
-                      }}
-                    />
-                    {sectionErrors.deepseekBaseUrl && <div className={styles.error}>{sectionErrors.deepseekBaseUrl}</div>}
-                  </div>
-                  <div className={`${styles.field} ${layout.field}`}>
-                    <label htmlFor="deepseek-api-key">API Key</label>
-                    <div className={styles.secret}>
+                {settings[p].enabled !== false && <>
+                  {p === 'deepseek' && <>
+                    <div className={`${styles.field} ${layout.field}`}>
+                      <label htmlFor="deepseek-base-url">API endpoint</label>
                       <input
-                        id="deepseek-api-key"
+                        id="deepseek-base-url"
                         className={styles.input}
-                        type={showKey ? 'text' : 'password'}
-                        value={apiKey ?? (showKey ? revealedKey ?? '' : '')}
-                        placeholder={settings.deepseek.apiKeyConfigured ? '••••••••••••••••' : 'Enter DeepSeek API key'}
-                        autoComplete="off"
+                        type="url"
+                        value={deepseekBaseUrl}
                         spellCheck={false}
-                        disabled={revealing || savingKey}
+                        onFocus={() => focusedRef.current.add('deepseekBaseUrl')}
                         onChange={(e) => {
-                          const v = e.target.value
-                          if (revealedKey !== undefined) setRevealedKey(undefined)
-                          setApiKey(v ? v : undefined)
-                          if (sectionErrors.deepseekKey) setSectionErrors((prev) => ({ ...prev, deepseekKey: undefined }))
+                          setDeepseekBaseUrl(e.target.value)
+                          if (sectionErrors.deepseekBaseUrl) setSectionErrors((prev) => ({ ...prev, deepseekBaseUrl: undefined }))
+                        }}
+                        onBlur={() => {
+                          focusedRef.current.delete('deepseekBaseUrl')
+                          void saveDeepseekBaseUrl()
                         }}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' && keyDirty) {
+                          if (e.key === 'Enter') {
                             e.preventDefault()
-                            void saveDeepseekKey()
+                            void saveDeepseekBaseUrl()
                           }
                         }}
                       />
-                      <button
-                        type="button"
-                        className={styles.compactRowButton}
-                        disabled={revealing}
-                        onClick={() => void toggleKey()}
-                        aria-label={showKey ? 'Hide API key' : 'Show API key'}
-                        aria-pressed={showKey}
-                        title={showKey ? 'Hide API key' : 'Show API key'}
-                      >
-                        {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
-                      </button>
-                      <button
-                        type="button"
-                        className={`${keyDirty ? styles.primary : styles.secondary} ${layout.inlineSave}`}
-                        disabled={!keyDirty || savingKey}
-                        onClick={() => void saveDeepseekKey()}
-                      >
-                        {savingKey ? 'Saving…' : 'Save'}
-                      </button>
+                      {sectionErrors.deepseekBaseUrl && <div className={styles.error}>{sectionErrors.deepseekBaseUrl}</div>}
                     </div>
-                    <div className={layout.keyMeta}>
-                      <span>{settings.deepseek.apiKeyConfigured ? 'Saved. Enter a new key to replace.' : 'Stored on this Hub.'}</span>
-                      {settings.deepseek.apiKeyConfigured && (
-                        <button type="button" className={layout.clearKey} disabled={savingKey} onClick={() => void clearDeepseekKey()}>
-                          Clear
+                    <div className={`${styles.field} ${layout.field}`}>
+                      <label htmlFor="deepseek-api-key">API Key</label>
+                      <div className={styles.secret}>
+                        <input
+                          id="deepseek-api-key"
+                          className={styles.input}
+                          type={showKey ? 'text' : 'password'}
+                          value={apiKey ?? (showKey ? revealedKey ?? '' : '')}
+                          placeholder={settings.deepseek.apiKeyConfigured ? '••••••••••••••••' : 'Enter DeepSeek API key'}
+                          autoComplete="off"
+                          spellCheck={false}
+                          disabled={revealing || savingKey}
+                          onChange={(e) => {
+                            const v = e.target.value
+                            if (revealedKey !== undefined) setRevealedKey(undefined)
+                            setApiKey(v ? v : undefined)
+                            if (sectionErrors.deepseekKey) setSectionErrors((prev) => ({ ...prev, deepseekKey: undefined }))
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && keyDirty) {
+                              e.preventDefault()
+                              void saveDeepseekKey()
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className={styles.compactRowButton}
+                          disabled={revealing}
+                          onClick={() => void toggleKey()}
+                          aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                          aria-pressed={showKey}
+                          title={showKey ? 'Hide API key' : 'Show API key'}
+                        >
+                          {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          className={`${keyDirty ? styles.primary : styles.secondary} ${layout.inlineSave}`}
+                          disabled={!keyDirty || savingKey}
+                          onClick={() => void saveDeepseekKey()}
+                        >
+                          {savingKey ? 'Saving…' : 'Save'}
+                        </button>
+                      </div>
+                      <div className={layout.keyMeta}>
+                        <span>{settings.deepseek.apiKeyConfigured ? 'Saved. Enter a new key to replace.' : 'Stored on this Hub.'}</span>
+                        {settings.deepseek.apiKeyConfigured && (
+                          <button type="button" className={layout.clearKey} disabled={savingKey} onClick={() => void clearDeepseekKey()}>
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      {sectionErrors.deepseekKey && <div className={styles.error}>{sectionErrors.deepseekKey}</div>}
                     </div>
-                    {sectionErrors.deepseekKey && <div className={styles.error}>{sectionErrors.deepseekKey}</div>}
-                  </div>
-                </>}
-                <div className={`${styles.field} ${layout.field}`}>
-                  <span>Model</span>
-                  <Select
-                    ariaLabel={`${providerName[p]} model`}
-                    value={settings[p].model}
-                    onChange={(v) => void onProviderField(p, 'model', v)}
-                    options={p === 'deepseek' ? [...modelOptions[p]] : [{ value: '', label: 'Default' }, ...modelOptions[p]]}
-                  />
-                </div>
-                {p !== 'deepseek' && (
+                  </>}
                   <div className={`${styles.field} ${layout.field}`}>
-                    <span>Reasoning effort</span>
+                    <span>Model</span>
                     <Select
-                      ariaLabel={`${providerName[p]} reasoning effort`}
-                      value={settings[p].effort}
-                      onChange={(v) => void onProviderField(p, 'effort', v)}
-                      options={[{ value: '', label: 'Default' }, ...getEffortOptions(p, settings[p].model)]}
+                      ariaLabel={`${providerName[p]} model`}
+                      value={settings[p].model}
+                      onChange={(v) => void onProviderField(p, 'model', v)}
+                      options={p === 'deepseek' ? [...modelOptions[p]] : [{ value: '', label: 'Default' }, ...modelOptions[p]]}
                     />
                   </div>
-                )}
-                <div className={`${styles.field} ${layout.field}`}>
-                  <span>Permissions</span>
-                  <Select
-                    ariaLabel={`${providerName[p]} permissions`}
-                    value={settings[p].permissionMode}
-                    onChange={(v) => void onProviderField(p, 'permissionMode', v)}
-                    options={[...permissionModeOptions]}
-                  />
-                  {settings[p].permissionMode === 'bypass' && (
-                    <div className={styles.error}>Runs any command without approval; any device that can reach this Hub can trigger it. Use at your own risk.</div>
+                  {p !== 'deepseek' && (
+                    <div className={`${styles.field} ${layout.field}`}>
+                      <span>Reasoning effort</span>
+                      <Select
+                        ariaLabel={`${providerName[p]} reasoning effort`}
+                        value={settings[p].effort}
+                        onChange={(v) => void onProviderField(p, 'effort', v)}
+                        options={[{ value: '', label: 'Default' }, ...getEffortOptions(p, settings[p].model)]}
+                      />
+                    </div>
                   )}
-                </div>
-                {sectionErrors[p] && <div className={layout.connectionInfo}><div className={styles.error}>{sectionErrors[p]}</div></div>}
-                {p === 'deepseek' && (testConnection.error || testConnection.data) && (
-                  <div className={layout.connectionInfo}>
-                    {testConnection.error && <div className={styles.error}>{testConnection.error.message}</div>}
-                    {testConnection.data && <div className={styles.ok}>Connected: {testConnection.data.baseUrl} · {testConnection.data.model}</div>}
+                  <div className={`${styles.field} ${layout.field}`}>
+                    <span>Permissions</span>
+                    <Select
+                      ariaLabel={`${providerName[p]} permissions`}
+                      value={settings[p].permissionMode}
+                      onChange={(v) => void onProviderField(p, 'permissionMode', v)}
+                      options={[...permissionModeOptions]}
+                    />
+                    {settings[p].permissionMode === 'bypass' && (
+                      <div className={styles.error}>Runs any command without approval; any device that can reach this Hub can trigger it. Use at your own risk.</div>
+                    )}
                   </div>
-                )}
+                  {p === 'deepseek' && (testConnection.error || testConnection.data) && (
+                    <div className={layout.connectionInfo}>
+                      {testConnection.error && <div className={styles.error}>{testConnection.error.message}</div>}
+                      {testConnection.data && <div className={styles.ok}>Connected: {testConnection.data.baseUrl} · {testConnection.data.model}</div>}
+                    </div>
+                  )}
+                </>}
+                {sectionErrors[p] && <div className={layout.connectionInfo}><div className={styles.error}>{sectionErrors[p]}</div></div>}
               </section>
             ))}
 
@@ -650,11 +650,8 @@ export function SettingsPage() {
                 onChange={reviewer => void commitServer('reviewer', { reviewer })} />
               <label className={`${styles.field} ${layout.field}`}>
                 <span>Auto-review high-risk Room changes</span>
-                <input type="checkbox" checked={settings.reviewer.autoReview ?? true} aria-describedby="auto-review-help"
-                  onChange={e => {
-                    const reviewer = { autoReview: e.currentTarget.checked }
-                    void commitServer('reviewer', { reviewer })
-                  }} />
+                <Switch checked={settings.reviewer.autoReview ?? true} aria-describedby="auto-review-help"
+                  onChange={autoReview => void commitServer('reviewer', { reviewer: { autoReview } })} />
               </label>
               <p id="auto-review-help" className={layout.connectionInfo}>The Room lead sends high-risk changes for an independent, read-only review without asking each time.</p>
               {sectionErrors.reviewer && <div className={styles.error}>{sectionErrors.reviewer}</div>}

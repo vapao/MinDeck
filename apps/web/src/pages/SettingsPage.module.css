@@ -117,7 +117,7 @@
   padding: 6px 0;
 }
 
-.field > input[type="checkbox"] {
+.field > [role="switch"] {
   justify-self: start;
 }
 

@@ -1,3 +1,4 @@
+import { Loading } from '../components/Loading'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Plus, Trash2 } from 'lucide-react'
@@ -64,7 +65,8 @@ export function TodosPage() {
             </form>
           )}
           {error && <div className={manage.error}>{error.message}</div>}
-          {list.data?.length === 0 && <div className={layout.none}>{showDone ? 'Nothing done yet' : 'Nothing to do. Add things you need to come back to later.'}</div>}
+          {list.isPending && <Loading label="Loading todos…" />}
+          {list.isSuccess && list.data.length === 0 && <div className={layout.none}>{showDone ? 'Nothing done yet' : 'Nothing to do. Add things you need to come back to later.'}</div>}
           {list.data?.map((t) => {
             const session = t.sessionId ? sessions.data?.find((s) => s.id === t.sessionId) : undefined
             return (

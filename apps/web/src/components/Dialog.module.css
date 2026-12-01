@@ -119,7 +119,7 @@
 }
 @media (hover: hover) {
   .primary[data-danger]:hover:not(:disabled) {
-    background: rgba(217, 141, 132, 0.2);
+    background: var(--danger-hover);
   }
 }
 .secondary {

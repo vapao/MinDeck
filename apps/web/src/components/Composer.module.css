@@ -305,7 +305,7 @@ button.provider {
 }
 @media (hover: hover) {
   .stop:hover:not(:disabled) {
-    background: rgba(217, 141, 132, 0.2);
+    background: var(--danger-hover);
   }
 }
 .stop:disabled {

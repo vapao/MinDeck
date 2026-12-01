@@ -39,6 +39,7 @@
   --ok: #8dbb9d;
   --ok-bg: rgba(141, 187, 157, 0.1);
   --danger: #d98d84;
+  --danger-hover: rgba(217, 141, 132, 0.2);
   --danger-bg: rgba(217, 141, 132, 0.12);
   --danger-border: rgba(217, 141, 132, 0.25);
 

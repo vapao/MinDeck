@@ -1,3 +1,4 @@
+import { Switch } from './Switch'
 import { createContext, use, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Headphones, LoaderCircle, Pause, Play, Volume2, X } from 'lucide-react'
@@ -6,7 +7,6 @@ import { api } from '../api'
 import { navigate } from '../router'
 import { createReadAloudPlayer } from '../session/readAloudPlayer'
 import { dialog } from './Dialog'
-import icons from '../styles/IconButton.module.css'
 import styles from './ReadAloud.module.css'
 
 const ReadAloudContext = createContext<ReturnType<typeof createReadAloudPlayer> | null>(null)
@@ -30,12 +30,12 @@ export function AutoReadAloudButton() {
   const player = useReadAloud()
   const enabled = useSyncExternalStore(player.subscribe, () => player.autoRead)
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
-  return <button type="button" className={icons.button} aria-pressed={enabled} aria-label="Auto read aloud" title="Auto read aloud"
-    disabled={!enabled && settings.isPending} onClick={() => {
+  return <Switch icon={<Headphones size={12} />} checked={enabled} aria-label="Auto read aloud" title="Auto read aloud"
+    disabled={!enabled && settings.isPending} onChange={() => {
       if (enabled || settings.data?.tts.apiKeyConfigured) player.toggleAuto()
       else if (settings.error) void dialog.alert({ title: 'Read aloud failed', message: settings.error.message })
       else void setup()
-    }}><Headphones size={16} /></button>
+    }} />
 }
 
 export function ReadAloudButton({ reference, text, className }: { reference: TtsReference; text: string; className: string }) {

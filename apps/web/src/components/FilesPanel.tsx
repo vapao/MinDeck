@@ -1,3 +1,4 @@
+import { Switch } from './Switch'
 import { useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useQuery, useQueryClient, useIsFetching } from '@tanstack/react-query'
@@ -86,7 +87,7 @@ export function FilesPanel({ target, active, version, busy, activity }: Props) {
         {search && <button type="button" className={styles.iconButton} aria-label="Clear file search" onClick={() => { setSearch(''); setQuery('') }}><X size={14} /></button>}
       </div>
       <div className={styles.fileOptions}>
-        <label><input type="checkbox" checked={hidden} onChange={(e) => { setHidden(e.target.checked); localStorage.setItem('files:showHidden', String(e.target.checked)) }} />Show hidden files</label>
+        <label><Switch checked={hidden} onChange={checked => { setHidden(checked); localStorage.setItem('files:showHidden', String(checked)) }} />Show hidden files</label>
         <span className={styles.fileActions}>
           <EntryActions path="" dir {...actions} />
           <button type="button" className={styles.iconButton} onClick={refresh} disabled={fetching} aria-label="Refresh files"><RefreshCw size={14} className={fetching ? styles.spin : undefined} /></button>

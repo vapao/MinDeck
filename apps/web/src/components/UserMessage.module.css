@@ -150,6 +150,9 @@
     max-width: min(var(--user-w), 100%);
     align-self: flex-end;
   }
+  .bubble {
+    font-size: 15px;
+  }
   .meta,
   .bubble {
     max-width: 100%;

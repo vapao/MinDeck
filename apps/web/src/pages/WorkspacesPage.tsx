@@ -1,5 +1,6 @@
 import { useModal } from '../components/useOverlay'
 import { RoomDraftBadge } from '../components/RoomDraftBadge'
+import { Loading } from '../components/Loading'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight, CornerLeftUp, Folder, FolderOpen, FolderPlus, MessagesSquare, MessageSquarePlus, Pencil, SquareTerminal, Trash2, X } from 'lucide-react'
@@ -49,7 +50,8 @@ export function WorkspacesPage() {
         </div>
         {error && <div className={styles.error}>{error.message}</div>}
         <div className={`${styles.scroll} ${layout.list}`}>
-          {workspaces.data?.length === 0 && <div className={styles.empty}>No projects yet</div>}
+          {workspaces.isPending && <Loading label="Loading projects…" />}
+          {workspaces.isSuccess && workspaces.data.length === 0 && <div className={styles.empty}>No projects yet</div>}
           {workspaces.data?.map((w) => (
             <div key={w.id} className={layout.item}>
               <Folder size={16} />

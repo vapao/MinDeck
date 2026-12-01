@@ -42,16 +42,18 @@
 | `--accent-border` / `--accent-ring` | 琥珀 28% / 42% | 琥珀卡片与次级按钮描边 / 聚焦描边 |
 | `--running` / `--running-border` | `#7FA8D9` / 蓝 28% | 运行中（状态点、工具转圈） |
 | `--ref` / `--ref-bg` | `#7FA8D9` / 蓝 12% | 输入框与用户消息里的 `@` 文件引用与 `#` 会话引用（`$skill` 用 `--accent` / `--accent-bg-2`） |
-| `--ok` / `--ok-bg` | `#8DBB9D` / 绿 10% | 完成、成功、diff 新增 |
+| `--ok` / `--ok-bg` | `#8DBB9D` / 绿 10% | 服务在线、完成、成功、diff 新增 |
+| `--danger-hover` | 红 20% | 危险按钮悬停底色 |
 | `--danger` / `--danger-bg` / `--danger-border` | `#D98D84` / 红 12% / 红 25% | 出错、失败、diff 删除、中断与危险按钮 |
 
-运行中与成功分色：运行中是蓝，完成才是绿。对比度：`--text-3` 是允许的最浅正文色；`--text-4` 只用于占位符、禁用态和分组标题。
+工具、任务和会话运行中使用蓝色 `--running`。服务在线和操作成功使用绿色 `--ok`。对比度：`--text-3` 是允许的最浅正文色；`--text-4` 只用于占位符、禁用态和分组标题。
 
 ### 字体
 
 - 正文：`-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', system-ui, sans-serif`，字重 400 / 500 / 600，不再自托管 UI 字体。
 - 等宽：`'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace`（`@fontsource/jetbrains-mono` 自托管），用于：文件路径、命令、session/seq/ID、模型名、额度数字、diff、附件文件名、Provider 芯片。
-- 字号只用整数：10（分组标题，大写 + 600）· 11（辅助信息）· 12（次级文字、紧凑控件）· 13（UI 基准，桌面 body）· 14（消息正文、输入框）· 15 / 17 / 19（Markdown h3 / h2 / h1）· 16（页面标题）。移动端 body 15。行高：UI 1.5，消息与输入 1.65。
+- 字号只用整数：10（分组标题，大写 + 600）· 11（辅助信息）· 12（次级文字、紧凑控件）· 13（UI 基准，桌面 body）· 14（消息正文、输入框）· 15 / 17 / 19（Markdown h3 / h2 / h1，桌面 h3 为 16）· 16（页面标题）。移动端 body 15。行高：UI 1.5，用户消息与输入 1.65，助手正文 1.7。
+- 助手消息 B+C 阅读排版：正文、强调、标题分别用 `--assistant-text`、`--assistant-emphasis`、`--assistant-heading`。纯文本段落、列表、引用和标题最大宽 720px，外层消息列、表格和代码块可用满 880px。助手与用户消息正文桌面 14px，宽度 ≤1023px 时 15px。
 - 不做字距微调；标题不用 `letter-spacing`。
 
 ### 圆角、尺寸、间距
@@ -72,6 +74,8 @@
 独立主 CTA、弹窗底栏的确认 / 取消、审批与提问卡的操作保留 44–46px 的实体按钮（弹窗底栏 44px，审批 / 提问卡主提交 46px、次操作 44px）。抽屉导航、会话列表整行以及 Room、Session 输入栏沿用各自章节的尺寸。
 
 ### 交互态
+
+- Switch 用于表示功能、偏好或授权的启用状态，沿用所在表单的保存与确认时机。Checkbox 用于勾选待办、列表项、群聊成员和工作流启动选项。
 
 - 带描边的按钮 / 下拉：悬停 `--border-3` + `--surface-2` + `--text-strong`；聚焦 `--accent-ring` 描边 + `0 0 0 2px --accent-bg` 光晕。
 - 无描边的图标按钮 / 列表项：悬停 `--hover`；当前项 `--selected` + 1px 内描边。
@@ -96,7 +100,7 @@ Files 工具栏提供 `FilePlus` / `FolderPlus` 图标，在项目根新建文�
 
 | 事件 | 组件 | 规则 |
 |---|---|---|
-| `session.status` | `StatusPill` | 五态：运行中（ok）、等待审批 / 等待回答（accent）、空闲（text-3）、出错（danger）。带 6px 圆点。列表项和顶栏共用。 |
+| `session.status` | `StatusPill` | 五态：运行中（running）、等待审批 / 等待回答（accent）、空闲（text-3）、出错（danger）。带 6px 圆点。列表项和顶栏共用。 |
 | `message.*`（user） | `UserMessage` | 靠右，气泡 `--surface-3`，圆角 `12 12 4 12`。上方小字按来源显示 `You · 时间`、`From <Provider> · #来源会话标题 · 时间` 或 `MinDeck · 时间`；历史来源未知显示 `Message`。来源会话用发送时标题与 Provider，标题链接沿用 `--ref` / `--ref-bg`，长标题省略、悬停显示完整标题及 ID；无标题用短 ID。手机端上方来源（省略 `From`，标题链接无底色）与时间右对齐，时间在发送人右侧，以 `·` 分隔，标题单行超长省略；Copy 位于时间右侧，仅显示图标，点击区域 32px，复制成功短暂显示对勾；气泡下方不另设 Copy。每轮结束处的 Fork / Rewind 按钮打开统一操作弹窗。两项都保留到该轮结束。Fork 保留原会话，输入框留空。Rewind 移除后续轮次，并将被移除的首条用户消息的文字填入输入框作为草稿。最后一轮的 Rewind 置灰。出错轮次有结束锚点且后面还有轮次时也可回退。桌面仍为气泡上方单行。附件以缩略图 + 文件名 + 来源列在气泡内。 |
 | `message.delta / completed`（assistant） | `AssistantMessage` | 不做气泡，也不带发送者 / 时间头部（时间由 `TurnRow` 落款承担）。流式时末尾 8×15 实心光标。行内代码用 `--surface-3` 底。 |
 | 连续的 `tool.started / completed` | `ToolGroup` | 对齐 Turnwork 的命令组：一张卡默认折叠，头部两行——"Ran N tools"（运行中为 "Running N tools" + 旋转圆环）+ 最新一个工具的 `name summary`（等宽、单行省略）+ 右箭头；任一失败时边框 `--danger-border`、红叉。点开逐条列出（图标 + 工具名 + 摘要）。服务端不保存工具输出，没有可展开的正文；改动看侧栏 diff。 |

@@ -1,7 +1,9 @@
+import { Switch } from '../components/Switch'
 import { useModal } from '../components/useOverlay'
+import { Loading } from '../components/Loading'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pencil, Play, Plus, Power, Trash2, X } from 'lucide-react'
+import { Pencil, Play, Plus, Trash2, X } from 'lucide-react'
 import { describeSchedule, availableProviders, getEffortOptions, modelOptions, permissionModeOptions, type PermissionMode, type ProviderId, type Schedule, type ScheduleConfig, type ScheduleKind } from '@mindeck/shared'
 import { api } from '../api'
 import { formatModel, providerName } from '../format'
@@ -73,7 +75,8 @@ export function SchedulesPage() {
             <h2>Scheduled tasks</h2>
             <span>Each run starts a new session; runs stay out of the sidebar unless they need you.</span>
           </div>
-          {schedules.data?.length === 0 && <div className={own.none}>No scheduled tasks yet</div>}
+          {schedules.isPending && <Loading label="Loading scheduled tasks…" />}
+          {schedules.isSuccess && schedules.data.length === 0 && <div className={own.none}>No scheduled tasks yet</div>}
           {schedules.data?.map((s) => {
             const runs = runsOf(s.id)
             return (
@@ -85,9 +88,8 @@ export function SchedulesPage() {
                     <button type="button" className={styles.rowButton} onClick={() => run.mutate(s.id)} disabled={run.isPending} aria-label="Run now" title="Run now (does not change the next run)">
                       <Play size={14} />
                     </button>
-                    <button type="button" className={`${styles.rowButton} ${own.power}`} data-active={s.enabled ? '' : undefined} onClick={() => toggle.mutate(s)} disabled={toggle.isPending} aria-label={s.enabled ? 'Turn off' : 'Turn on'} title={s.enabled ? 'Turn off' : 'Turn on'}>
-                      <Power size={14} />
-                    </button>
+                    <Switch checked={s.enabled} onChange={() => toggle.mutate(s)} disabled={toggle.isPending}
+                      aria-label={s.name + ' enabled'} title={s.enabled ? 'Turn off' : 'Turn on'} />
                     <button type="button" className={styles.rowButton} onClick={() => setEditing(s)} aria-label="Edit" title="Edit">
                       <Pencil size={14} />
                     </button>
@@ -110,7 +112,9 @@ export function SchedulesPage() {
                 {s.lastError && <div className={styles.error}>{s.lastError}</div>}
                 <div className={own.runs}>
                   <span className={own.runsLabel}>Recent runs</span>
-                  {runs.length === 0 && <span className={own.runsNone}>None yet</span>}
+                  {sessions.isPending && <span role="status" className={own.runsNone}>Loading runs…</span>}
+                  {sessions.error && <span className={styles.error}>{sessions.error.message}</span>}
+                  {sessions.isSuccess && runs.length === 0 && <span className={own.runsNone}>None yet</span>}
                   {runs.map((x) => {
                     const items = openItems(x.id)
                     const state = x.status === 'running' ? 'running' : x.status === 'error' ? 'error' : x.status === 'waiting_user' || items ? 'waiting' : 'ok'
@@ -131,7 +135,9 @@ export function SchedulesPage() {
             <h2>Upcoming wake-ups</h2>
             <span>Set by agents with wake_later; the same session resumes with the note.</span>
           </div>
-          {wakeups.data?.length === 0 && <div className={own.none}>No pending wake-ups</div>}
+          {wakeups.error && <div className={styles.error}>{wakeups.error.message}</div>}
+          {wakeups.isPending && <Loading label="Loading wake-ups…" />}
+          {wakeups.isSuccess && wakeups.data.length === 0 && <div className={own.none}>No pending wake-ups</div>}
           {wakeups.data?.map((w) => {
             const session = sessions.data?.find((x) => x.id === w.sessionId)
             return (
@@ -258,7 +264,7 @@ function ScheduleDialog({ schedule, onClose }: { schedule?: Schedule; onClose: (
             {draft.permissionMode === 'bypass' && <div className={form.error}>Runs any command without approval, with nobody watching. Use at your own risk.</div>}
           </div>
           <label className={own.childSessions}>
-            <input type="checkbox" checked={draft.allowChildSessions} onChange={(e) => set({ allowChildSessions: e.target.checked })} />
+            <Switch checked={!!draft.allowChildSessions} onChange={allowChildSessions => set({ allowChildSessions })} />
             Auto-approve child sessions for future runs
           </label>
           <label className={form.field}>
