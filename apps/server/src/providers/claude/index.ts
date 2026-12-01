@@ -36,7 +36,7 @@ export function startClaudeSession({ cwd, roomKind, roomId, resume, sessionInstr
   const canUseTool: CanUseTool = async (toolName, input, { signal, suggestions = [], toolUseID, title, description, decisionReason }) => {
     const allowed = claudeRoomPermission(roomKind, toolName, roomId);
     if (allowed === false) return deny();
-    if (roomKind === 'scout' && allowed) return { behavior: 'allow', updatedInput: input };
+    if (allowed) return { behavior: 'allow', updatedInput: input };
     // 放在这里而不是 allowedTools：后者会让 SDK 对每个会话打一条 canUseTool 被遮蔽的警告
     if (mindeckMcp.autoApprove.some((t) => toolName === `mcp__mindeck__${t}`)) return { behavior: 'allow', updatedInput: input };
     if (toolName === 'AskUserQuestion') {

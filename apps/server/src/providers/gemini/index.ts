@@ -119,7 +119,7 @@ export function startGeminiSession({ cwd, roomKind, roomId, resume, sessionInstr
       const reject = options.find((o) => o.kind === 'reject_once');
       return { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } };
     }
-    const autoApprove = roomKind === 'scout' || mindeckMcp.autoApprove.some((name) => toolCall.name === `mcp_mindeck_${name}`);
+    const autoApprove = allowed === true || roomKind === 'scout' || mindeckMcp.autoApprove.some((name) => toolCall.name === `mcp_mindeck_${name}`);
     if (once && autoApprove) {
       return { outcome: { outcome: 'selected', optionId: once.optionId } };
     }

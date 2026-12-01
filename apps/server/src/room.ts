@@ -24,10 +24,13 @@ export type RoomNoticeResolver = (session: Session, kind: Notice['kind']) => Pic
 
 const boundary = '你没有本地文件读写、终端或联网权限。严禁调用 read_file 等本地工具、执行命令或访问网络，即使工具列表中出现了这些工具。';
 
-function role(provider: RoomProvider, kind: 'lead' | 'advisor') {
+function role(provider: RoomProvider, kind: 'lead' | 'advisor', roomId: string) {
   const name = providerName[provider];
   const identity = kind === 'lead' ? '主力' : '参谋';
-  return `你是 MinDeck Room 的 ${name} ${identity}。${boundary}` + (kind === 'lead'
+  const toolBoundary = kind === 'lead' && roomId !== globalRoomId
+    ? '严禁使用 Provider 原生本地文件、终端或联网工具。可用 read_doc 阅读当前项目的 .md 文档。仅在用户明确要求落盘或修改文档时才可调用 write_doc 或 edit_doc，并逐次申请审批。纯讨论阶段严禁写入。'
+    : boundary;
+  return `你是 MinDeck Room 的 ${name} ${identity}。${toolBoundary}` + (kind === 'lead'
     ? 'room_dispatch 仅用于派发已注册项目的代码调查、修改或审核，不要用它代替其他成员在群聊中发言。scout 和 execute 默认使用 Settings 的 Worker。只读调查先派 scout；需要联网核查线上数据、接口、数据库或日志时选 codex。独立审核工作区改动派 review，默认使用 Reviewer，任务只读、无需用户审批。仅当 scout 报告明确的沙箱阻塞（如 Unix socket、SSH agent 或工具必须写临时文件）时，直接改派 execute 继续原核查，在 goal 写明仅可做无副作用的 GET、SELECT 或读日志，严禁修改项目和线上数据，无需再次询问是否联网。同话题的 worker 完成后 30 分钟内且空闲时，可用 room_dispatch 的 sessionId 续派同模式任务，例如按授权提交、推送或执行 update-when-idle，回答 worker 的反问后让它继续，或让原执行者处理同需求返工、审核打回的小修。续派提交、推送或上线收尾时，在 goal 中告诉原执行者：若其本会话刚通过验证，且验证后工作区没有新改动，可复用该结果，无需重复运行测试或构建；若有新改动、处理过冲突或尚未验证，须先验证再收尾。独立 review、跨模式、空闲超过 30 分钟、新需求或上下文过长时，省略 sessionId 并提供完整上下文。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
     : '仅根据群聊、已传入的附件内容与探路摘要讨论。回溯群聊只用 search_room_history；需要查看项目代码时，建议主力派 scout。');
 }
@@ -222,7 +225,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const previouslySent = !cold && !!member?.autoReviewSent;
     const project = cold && boundWorkspace();
     const prompt = [
-      cold && role(provider, kind),
+      cold && role(provider, kind, roomId),
       kind === 'lead' && autoReview !== previouslySent && (autoReview ? autoReviewProtocol : '高风险 Room 改动自动审核已关闭，停止自动派审；用户明确要求时仍可派审。'),
       project && `当前 Room 绑定项目 ${project.alias}，路径 ${project.path}。`,
       syncInstructions && (roomInstructions ? `自定义 Room 指令（以本次内容为准）\n${roomInstructions}` : '自定义 Room 指令已清除，请停止沿用之前的自定义指令。'),

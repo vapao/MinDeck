@@ -1,3 +1,4 @@
+import { closeSync, constants, fstatSync, ftruncateSync, mkdirSync, openSync, readSync, writeFileSync, writeSync } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { CreateProjectEntryBody, DeleteProjectEntryBody, ProjectFilesResponse, SaveProjectFileBody } from '@mindeck/shared';
@@ -53,10 +54,13 @@ export async function listProjectFiles(cwd: string, path: string, query: string,
 
 /** 写操作只接受 cwd 内的相对路径；父目录不沿 symlink，叶子链接由调用方决定如何处理。 */
 export async function workspaceWritePath(cwd: string, rel: string) {
+  return checkedRelativePath(await realpath(cwd), rel);
+}
+
+async function checkedRelativePath(root: string, rel: string) {
   if (isAbsolute(rel) || rel.includes('\0') || rel.split('/').some((part) => !part || part === '.' || part === '..' || part.toLowerCase() === '.git')) {
     throw new HubError(400, 'Invalid path; workspace root and Git metadata are protected');
   }
-  const root = await realpath(cwd);
   let abs = root;
   let info = null;
   const parts = rel.split('/');
@@ -119,4 +123,85 @@ export async function saveProjectFile(cwd: string, body: SaveProjectFileBody): P
     throw new HubError(409, fileContentConflict);
   }
   await writeFile(abs, body.content);
+}
+
+// Darwin 的 O_NOFOLLOW_ANY 对 open 的整条路径生效，Node 仅导出了叶子节点的 O_NOFOLLOW。
+const docOpenFlags = constants.O_NONBLOCK | (process.platform === 'darwin' ? 0x20000000 : constants.O_NOFOLLOW);
+
+export async function documentPath(cwd: string, path: string) {
+  if (!path.toLowerCase().endsWith('.md')) throw new HubError(400, 'Only .md documents are allowed');
+  // 允许 /var 等系统祖先链接，但保留注册目录的最后一段供 no-follow 校验。
+  const root = join(await realpath(dirname(cwd)), basename(cwd));
+  if (!(await lstat(root)).isDirectory()) throw new HubError(400, 'Workspace root must be a real directory');
+  const target = await checkedRelativePath(root, path);
+  if (target.info && !target.info.isFile()) throw new HubError(400, 'Expected a regular Markdown file');
+  return target;
+}
+
+const maxDocumentBytes = 2 * 1024 * 1024;
+
+function documentSnapshot(fd: number) {
+  const info = fstatSync(fd, { bigint: true });
+  const { dev, ino, ctimeNs, size, nlink } = info;
+  if (!info.isFile()) throw new HubError(400, 'Expected a regular Markdown file');
+  if (size > maxDocumentBytes) throw new HubError(413, 'Markdown documents must be at most 2 MiB to read');
+  const bytes = Buffer.alloc(Number(size) + 1);
+  let length = 0;
+  while (length < bytes.length) {
+    const count = readSync(fd, bytes, length, bytes.length - length, length);
+    if (!count) break;
+    length += count;
+  }
+  if (length !== Number(size) || fstatSync(fd, { bigint: true }).ctimeNs !== ctimeNs) throw new HubError(409, 'Document changed while reading');
+  return { dev, ino, ctimeNs, nlink, content: bytes.subarray(0, length) };
+}
+
+export function readDocument(abs: string) {
+  const fd = openSync(abs, constants.O_RDONLY | docOpenFlags);
+  try { return documentSnapshot(fd); } finally { closeSync(fd); }
+}
+
+// 目录只相对于已打开的父目录创建，检查后父路径被换成链接也不会沿链接建目录。
+function ensureDocumentDirectory(root: string, dir: string): void {
+  let fd: number;
+  try {
+    fd = openSync(dir, constants.O_DIRECTORY | docOpenFlags);
+  } catch (error) {
+    if (dir === root || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    const parent = dirname(dir);
+    ensureDocumentDirectory(root, parent);
+    fd = openSync(parent, constants.O_DIRECTORY | docOpenFlags);
+    try {
+      const info = fstatSync(fd, { bigint: true });
+      const anchored = process.platform === 'darwin' ? `/.vol/${info.dev}/${info.ino}` : `/proc/self/fd/${fd}`;
+      try {
+        mkdirSync(join(anchored, basename(dir)));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      }
+    } finally { closeSync(fd); }
+    return;
+  }
+  closeSync(fd);
+}
+
+export function writeDocument(root: string, abs: string, content: string, expected: ReturnType<typeof documentSnapshot> | null) {
+  if (expected === null) {
+    ensureDocumentDirectory(root, dirname(abs));
+    const fd = openSync(abs, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | docOpenFlags);
+    try { writeFileSync(fd, content); } finally { closeSync(fd); }
+    return;
+  }
+  const fd = openSync(abs, constants.O_RDWR | docOpenFlags);
+  try {
+    const current = documentSnapshot(fd);
+    if (current.nlink !== 1n || current.dev !== expected.dev || current.ino !== expected.ino ||
+        current.ctimeNs !== expected.ctimeNs || !current.content.equals(expected.content)) {
+      throw new HubError(409, 'Document changed or linked; review again');
+    }
+    const data = Buffer.from(content);
+    let offset = 0;
+    while (offset < data.length) offset += writeSync(fd, data, offset, data.length - offset, offset);
+    ftruncateSync(fd, data.length);
+  } finally { closeSync(fd); }
 }

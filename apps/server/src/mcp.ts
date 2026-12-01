@@ -1,3 +1,4 @@
+import { documentPath, readDocument, writeDocument } from './files';
 import { isBlindReviewer } from './room-workflows';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -6,14 +7,14 @@ import type { FastifyInstance } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { describeSchedule, scheduleKinds, globalRoomId, providerIds, effortOptions, modelOptions, secretNamePattern, skillNamePattern, type Schedule, type ScheduleConfig } from '@mindeck/shared';
+import { describeSchedule, scheduleKinds, globalRoomId, providerIds, effortOptions, modelOptions, secretNamePattern, skillNamePattern, type Schedule, type ScheduleConfig, type ServiceConfig } from '@mindeck/shared';
 import { toEntry } from './conversation';
 import { HubError, type createHub } from './hub';
 import { scheduleConfig, type Store } from './store/db';
 import type { Services } from './services';
 import type { createScheduler } from './schedules';
 import type { MindeckMcp } from './providers/types';
-import { roomMcpTools } from './providers/room-tools';
+import { roomMcpTools, serviceManagementTools } from './providers/room-tools';
 import type { Rooms } from './room';
 
 // 会话编排 MCP：只给 Hub 自己拉起的 Provider 会话用，调用方靠按会话注入的请求头识别（外部客户端不支持，没有会话可挂派生审批卡）。
@@ -37,7 +38,7 @@ const secretScript = resolve(import.meta.dirname, '../../../scripts/secret.mjs')
 const secretCommand = `node ${secretScript} get`;
 
 /** 名单只控制 Provider 审批。工具按角色注册，派生与定时任务写操作由 Hub 独立审批。 */
-const autoApprove = ['get_skill', 'search_room_history', 'room_dispatch', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'send_message', 'interrupt', 'list_services', 'get_service_log', 'compact_after_turn', 'ask_user', 'submit_review_result', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
+const autoApprove = ['get_skill', 'search_room_history', 'room_dispatch', 'read_doc', 'write_doc', 'edit_doc', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'send_message', 'interrupt', 'list_services', 'get_service_log', 'compact_after_turn', 'ask_user', 'submit_review_result', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
 
 export function mindeckMcpFor(url: string, sessionId: string): MindeckMcp {
   return { url, headers: { [callerHeader]: sessionId }, timeoutSec: toolTimeoutSec, autoApprove };
@@ -62,14 +63,25 @@ export function registerMcpRoute(app: FastifyInstance, hub: Hub, store: Store, s
   app.delete('/mcp', (_req, reply) => reply.code(405).send({ message: 'Method Not Allowed' }));
 }
 
+function documentPreview(text: string, budget: number) {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= budget) return text;
+  const suffix = '\n… [truncated]';
+  const prefix = bytes.subarray(0, budget - Buffer.byteLength(suffix));
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(prefix, { stream: true }) + suffix;
+}
+
 const json = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }] });
 
 export function createMcpServer(hub: Hub, store: Store, services: Services, scheduler: Scheduler, callerId: string, signal: AbortSignal, rooms?: Rooms): McpServer {
   const server = new McpServer({ name: 'mindeck', version: '0.0.0' });
   const caller = store.getSession(callerId);
+  const leadRoomId = caller?.roomKind === 'lead' ? caller.roomId ?? globalRoomId : undefined;
+  const currentLead = () => leadRoomId !== undefined && rooms?.get(leadRoomId, caller?.topicId ?? undefined).currentLead()?.sessionId === callerId;
   const roomTools = roomMcpTools(caller?.roomKind, caller?.roomId);
   const tool = ((name: string, ...rest: unknown[]) => {
     if (roomTools && !roomTools.includes(name)) return;
+    if (caller?.roomKind && serviceManagementTools.includes(name) && !currentLead()) return;
     return (server.registerTool as (...args: unknown[]) => unknown).call(server, name, ...rest);
   }) as typeof server.registerTool;
   const notSelf = (id: string) => {
@@ -278,7 +290,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       note: z.string().optional().describe('Context needed to pick it up again'),
       remindOn: z.string().optional().describe('YYYY-MM-DD, local date of the MinDeck host'),
     },
-  }, ({ title, note, remindOn }) => json({ id: hub.createTodo({ title, note, remindOn: remindOn ?? null, cwd: caller?.roomKind === 'lead' ? null : store.getSession(callerId)!.cwd, sessionId: callerId }).id }));
+  }, ({ title, note, remindOn }) => json({ id: hub.createTodo({ title, note, remindOn: remindOn ?? null, cwd: leadRoomId === undefined ? store.getSession(callerId)!.cwd : leadRoomId === globalRoomId ? null : serviceWorkspace(leadRoomId).path, sessionId: callerId }).id }));
 
   // 密钥值不经过 MCP：Agent 只拿到名字，用的时候在 shell 里由 secret.mjs 现取，值不进上下文
   // 浏览器脚本（如 ego-browser nodejs）不在 shell 里跑、cwd 不是项目，只能在脚本里起子进程取值并显式给 cwd
@@ -314,6 +326,14 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     inputSchema: { id: z.string() },
   }, async ({ id }) => {
     notSelf(id);
+    if (leadRoomId !== undefined) {
+      checkRoomLead();
+      const worker = store.getSession(id);
+      if (worker?.roomId !== leadRoomId || worker.topicId !== caller?.topicId ||
+          !worker.roomStartedSeq || (worker.roomKind !== 'execute' && worker.roomKind !== 'scout')) {
+        throw new HubError(403, 'Only workers dispatched by this Room topic can be interrupted');
+      }
+    }
     await hub.interrupt(id);
     return json({ ok: true });
   });
@@ -327,6 +347,34 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       .map(({ id, name, command, subdir, url, running }) => ({ id, name, command, subdir, url, running })));
   });
 
+  function serviceWorkspace(id: string) {
+    const workspace = store.getWorkspace(id);
+    if (!workspace || (leadRoomId !== globalRoomId && leadRoomId !== id)) throw new HubError(403, 'Workspace is outside this Room');
+    return workspace;
+  }
+  function serviceSnapshot(id: string) {
+    const row = store.getService(id);
+    if (!row) throw new HubError(404, 'Service not found');
+    const { workspaceId, name, command, subdir, url } = row;
+    return { workspaceId, workspace: serviceWorkspace(workspaceId).path, name, command, subdir, url };
+  }
+  function serviceDetails(workspaceId: string, config: ServiceConfig) {
+    if (!config.name.trim() || !config.command.trim()) throw new HubError(400, 'Service name and command are required');
+    return { name: config.name.trim(), runCommand: config.command, directory: services.workingDirectory(workspaceId, config.subdir.trim()), url: config.url.trim() };
+  }
+  async function approveExistingService(action: string, id: string, changes?: ServiceConfig) {
+    checkRoomLead();
+    const snapshot = serviceSnapshot(id);
+    const input = { action, id, workspace: snapshot.workspace, ...serviceDetails(snapshot.workspaceId, snapshot),
+      ...(changes && { proposed: serviceDetails(snapshot.workspaceId, changes) }) };
+    await approve(action + '_service', input, action + ' service ' + snapshot.name);
+    return () => {
+      signal.throwIfAborted();
+      checkRoomLead();
+      if (!isDeepStrictEqual(snapshot, serviceSnapshot(id))) throw new HubError(409, 'Service changed while awaiting approval');
+    };
+  }
+
   tool('create_service', {
     description: 'Create a development service configuration without starting it. First call list_services; if a similar service exists, update it instead of creating a duplicate.',
     inputSchema: {
@@ -336,7 +384,19 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       url: z.string().optional().describe('Link to display in MinDeck; defaults to empty'),
       workspace: z.string().optional().describe('Project path from list_workspaces; defaults to your own project'),
     },
-  }, ({ name, command, subdir = '', url = '', workspace }) => json(services.create({ workspaceId: project(workspace).id, name, command, subdir, url })));
+  }, async ({ name, command, subdir = '', url = '', workspace }) => {
+    checkRoomLead();
+    const workspaceId = roomWorkspaceId(workspace);
+    const config = { workspaceId, name, command, subdir, url };
+    if (leadRoomId !== undefined) {
+      const path = serviceWorkspace(workspaceId).path;
+      await approve('create_service', { action: 'create', workspace: path, ...serviceDetails(workspaceId, config) }, 'Create service ' + name);
+      checkRoomLead();
+      if (serviceWorkspace(workspaceId).path !== path) throw new HubError(409, 'Workspace changed while awaiting approval');
+      config.subdir = subdir.trim();
+    }
+    return json(services.create(config));
+  });
 
   tool('update_service', {
     description: 'Update only the supplied fields of a service configuration. Changes to a running service take effect after restart_service.',
@@ -347,15 +407,22 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       subdir: z.string().optional(),
       url: z.string().optional(),
     },
-  }, ({ id, name, command, subdir, url }) => {
-    const current = services.list().find((s) => s.id === id);
+  }, async ({ id, name, command, subdir, url }) => {
+    checkRoomLead();
+    const current = store.getService(id);
     if (!current) throw new HubError(404, 'Service not found');
-    return json(services.update(id, {
+    const config = {
       name: name ?? current.name,
       command: command ?? current.command,
       subdir: subdir ?? current.subdir,
       url: url ?? current.url,
-    }));
+    };
+    if (leadRoomId !== undefined) {
+      config.subdir = config.subdir.trim();
+      const verify = await approveExistingService('update', id, config);
+      verify();
+    }
+    return json(services.update(id, config));
   });
 
   for (const action of ['start', 'stop', 'restart'] as const) {
@@ -365,6 +432,16 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
         : `${action === 'stop' ? 'Stop' : 'Restart'} a service.`,
       inputSchema: { id: z.string() },
     }, async ({ id }) => {
+      if (leadRoomId !== undefined) {
+        const verify = await approveExistingService(action, id);
+        verify();
+        if (action === 'restart') {
+          await services.stop(id);
+          verify();
+          await services.start(id);
+          return json({ ok: true });
+        }
+      }
       await services[action](id);
       return json({ ok: true });
     });
@@ -389,13 +466,12 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     return json({ ...log, text: parts.slice(-lines).join('\n') + (trailingNewline ? '\n' : ''), truncated });
   });
 
-  const leadRoomId = caller?.roomKind === 'lead' ? caller.roomId ?? globalRoomId : undefined;
-  function checkScheduleLead() {
-    if (leadRoomId !== undefined && rooms?.get(leadRoomId, caller?.topicId ?? undefined).currentLead()?.sessionId !== callerId) {
-      throw new HubError(403, 'Only the current Room lead can manage scheduled tasks');
+  function checkRoomLead() {
+    if (leadRoomId !== undefined && !currentLead()) {
+      throw new HubError(403, 'Only the current Room lead can make this change');
     }
   }
-  function scheduleWorkspaceId(path?: string) {
+  function roomWorkspaceId(path?: string) {
     if (leadRoomId === undefined) return project(path).id;
     if (leadRoomId === globalRoomId) {
       if (path === undefined) throw new HubError(400, 'Specify a registered workspace in the Global Room');
@@ -418,12 +494,73 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     signal.throwIfAborted();
     if (leadRoomId === undefined) return;
     if (resolution.decision !== 'allow_once') throw new HubError(403, 'This change requires one-time approval');
-    checkScheduleLead();
+    checkRoomLead();
     // 等人审批时，Automations 页面仍可移动任务或修改它的执行权限。
     if (current && !isDeepStrictEqual(scheduleConfig(current), scheduleConfig(getSchedule(current.id)))) {
       throw new HubError(409, 'Scheduled task changed while awaiting approval; review the updated task');
     }
   };
+  const isDocumentLead = () => leadRoomId && leadRoomId !== globalRoomId &&
+    rooms?.get(leadRoomId, caller?.topicId ?? undefined).currentLead()?.sessionId === callerId;
+  if (leadRoomId && isDocumentLead()) {
+    const root = store.getWorkspace(leadRoomId)!.path;
+    function requireDocumentLead() {
+      signal.throwIfAborted();
+      if (!isDocumentLead()) throw new HubError(403, 'Only the current project Room lead can access documents');
+    }
+    const pathSchema = z.string().describe('Markdown path relative to the bound project');
+    tool('read_doc', {
+      description: 'Read lines of a project Markdown document.',
+      inputSchema: { path: pathSchema, startLine: z.number().int().positive().default(1), maxLines: z.number().int().min(1).max(400).default(200) },
+    }, async ({ path, startLine, maxLines }) => {
+      const { abs } = await documentPath(root, path);
+      requireDocumentLead();
+      const lines = readDocument(abs).content.toString('utf8').split(/\r?\n/);
+      if (lines.at(-1) === '') lines.pop();
+      const page = lines.slice(startLine - 1, startLine - 1 + maxLines);
+      return json({ totalLines: lines.length, startLine: page.length ? startLine : null,
+        endLine: page.length ? startLine + page.length - 1 : null, truncated: page.length < lines.length, content: page.join('\n') });
+    });
+
+    async function changeDocument(path: string, change: { content: string; overwrite: boolean } | { oldText: string; newText: string }) {
+      const { abs, info } = await documentPath(root, path);
+      requireDocumentLead();
+      const editing = 'oldText' in change;
+      if (!editing && !change.overwrite && info) throw new HubError(409, 'Document already exists');
+      const expected = info ? readDocument(abs) : null;
+      let content: string;
+      let preview: string;
+      if (editing) {
+        if (!expected) throw new HubError(404, 'Document not found');
+        const original = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(expected.content);
+        const index = original.indexOf(change.oldText);
+        if (index < 0 || index !== original.lastIndexOf(change.oldText)) throw new HubError(409, 'oldText must match exactly once');
+        content = original.slice(0, index) + change.newText + original.slice(index + change.oldText.length);
+        preview = `Replace:\n${documentPreview(change.oldText, 2040)}\nWith:\n${documentPreview(change.newText, 2040)}`;
+      } else {
+        content = change.content;
+        preview = documentPreview(content, 4096);
+      }
+      const action = editing ? 'edit' : expected ? 'overwrite' : 'create';
+      await approve(editing ? 'edit_doc' : 'write_doc', { workspace: root, path, action, preview }, `${action} ${path} in ${root}`);
+      await hub.withIdleRepository(root, async () => {
+        const target = await documentPath(root, path);
+        requireDocumentLead();
+        if (target.abs !== abs) throw new HubError(409, 'Workspace changed while awaiting approval');
+        hub.requireRoomExecuteIdle(root);
+        writeDocument(target.root, target.abs, content, expected);
+      }, 'Writing a Room document');
+      return json({ path, action });
+    }
+    tool('write_doc', {
+      description: 'Create or overwrite a Markdown document only at the user’s explicit request. Requires one-time approval.',
+      inputSchema: { path: pathSchema, content: z.string(), overwrite: z.boolean().default(false) },
+    }, ({ path, ...change }) => changeDocument(path, change));
+    tool('edit_doc', {
+      description: 'Replace a unique literal passage in Markdown only at the user’s explicit request. Requires one-time approval.',
+      inputSchema: { path: pathSchema, oldText: z.string().min(1), newText: z.string() },
+    }, ({ path, ...change }) => changeDocument(path, change));
+  }
   const scheduleView = ({ workspaceId, ...s }: ScheduleConfig & Record<string, unknown>) => ({ ...s, workspace: store.getWorkspace(workspaceId)?.path ?? null, model: s.model || 'Default', effort: s.effort || 'Default' });
 
   const timingSchema = {
@@ -437,7 +574,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     description: 'List scheduled tasks. Each run starts a new session in the project and sends the prompt.',
     inputSchema: {},
   }, () => {
-    checkScheduleLead();
+    checkRoomLead();
     return json(scheduler.list().filter(visibleSchedule).map(scheduleView));
   });
 
@@ -453,9 +590,9 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')}; deepseek: none; gemini and agy-claude: ${effortOptions.gemini.map((o) => o.value).join(', ')}`),
     },
   }, async ({ name, provider, prompt, workspace, model, effort, ...timing }) => {
-    checkScheduleLead();
+    checkRoomLead();
     const resolved = hub.resolveSessionConfig(provider, { model, effort });
-    const config = scheduler.validate({ name, provider, workspaceId: scheduleWorkspaceId(workspace), model: resolved.model ?? '', effort: resolved.effort ?? '', permissionMode: resolved.permissionMode, prompt, ...timing, enabled: true, allowChildSessions: false });
+    const config = scheduler.validate({ name, provider, workspaceId: roomWorkspaceId(workspace), model: resolved.model ?? '', effort: resolved.effort ?? '', permissionMode: resolved.permissionMode, prompt, ...timing, enabled: true, allowChildSessions: false });
     await approve('MinDeck: create scheduled task', scheduleView(config), `Create a scheduled task that runs unattended with the permission mode shown · ${describeSchedule(config, true)}`);
     return json(scheduleView(scheduler.create(config)));
   });
@@ -475,7 +612,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       enabled: z.boolean().optional(),
     },
   }, async ({ id, workspace, provider, model, effort, ...rest }) => {
-    checkScheduleLead();
+    checkRoomLead();
     const current = getSchedule(id);
     const switched = provider !== undefined && provider !== current.provider;
     const resolved = hub.resolveSessionConfig(provider ?? current.provider, { model: model ?? (switched ? undefined : current.model), effort: effort ?? (switched ? undefined : current.effort) });
@@ -483,7 +620,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     const sameKind = kind === current.kind;
     const sameClock = [kind, current.kind].every((k) => k === 'daily' || k === 'weekdays');
     const config = scheduler.validate({
-      name: rest.name ?? current.name, provider: provider ?? current.provider, workspaceId: workspace ? scheduleWorkspaceId(workspace) : current.workspaceId,
+      name: rest.name ?? current.name, provider: provider ?? current.provider, workspaceId: workspace ? roomWorkspaceId(workspace) : current.workspaceId,
       model: resolved.model ?? '', effort: resolved.effort ?? '', permissionMode: current.permissionMode,
       prompt: rest.prompt ?? current.prompt, enabled: rest.enabled ?? current.enabled, kind,
       time: rest.time ?? (sameKind || sameClock ? current.time : undefined),
@@ -497,7 +634,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
     description: 'Delete a scheduled task. The user must approve in MinDeck.',
     inputSchema: { id: z.string() },
   }, async ({ id }) => {
-    checkScheduleLead();
+    checkRoomLead();
     const current = getSchedule(id);
     await approve('MinDeck: delete scheduled task', scheduleView(current), `Delete scheduled task "${current.name}"`, current);
     scheduler.remove(id);

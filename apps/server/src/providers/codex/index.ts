@@ -98,7 +98,7 @@ export function codexToolConfig(kind: StartOptions['roomKind'], mcp: StartOption
   delete config['mcp_servers.mindeck.enabled'];
   config['mcp_servers.mindeck'] = {
     ...(tools && { enabled: true, enabled_tools: [...tools] }), url: mcp.url, http_headers: mcp.headers, tool_timeout_sec: mcp.timeoutSec,
-    tools: Object.fromEntries(mcp.autoApprove.filter((t) => !tools || tools.includes(t)).map((t) => [t, { approval_mode: 'approve' }])),
+    tools: Object.fromEntries((tools ?? mcp.autoApprove).map((t) => [t, { approval_mode: 'approve' }])),
   };
   return config;
 }

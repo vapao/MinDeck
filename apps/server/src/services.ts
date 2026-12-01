@@ -106,6 +106,7 @@ export function createServices(store: Store, logsDir: string) {
 
   return {
     list: (): Service[] => store.listServices().map(toService),
+    workingDirectory: cwdOf,
     anyRunning: (workspaceId: string) => store.listServices().some((s) => s.workspaceId === workspaceId && running(s)),
     create(body: CreateServiceBody): Service {
       cwdOf(body.workspaceId, body.subdir);
