@@ -2,7 +2,7 @@ import { useEffect, useReducer } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { roomProviders, type RoomEntry, type RoomPage, type RoomResponse, type RoomServerMessage, type RoomState, type Session } from '@mindeck/shared'
 import { useReadAloud } from '../components/ReadAloud'
-import { api, fileTargetUrl, readRetry } from '../api'
+import { api, fileTargetUrl, readRetry, retryUnlessUnauthorized } from '../api'
 import type { StreamState } from './useSessionStream'
 import { onStreamResume, openStream } from './streamConnection'
 
@@ -171,7 +171,7 @@ export function useRoomStream(roomId: string, topicId: string) {
   }, [snapshot.data, roomId, topicId, client, missing, enqueue])
   const { mutate: markRead } = useMutation({
     mutationFn: (seq: number) => api.readTopic(roomId, topicId, seq),
-    retry: 1,
+    retry: retryUnlessUnauthorized(1),
     onSuccess: () => client.invalidateQueries({ queryKey: ['rooms'] }),
   })
   useEffect(() => {

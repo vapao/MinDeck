@@ -9,6 +9,25 @@ import type { CreateProjectEntryBody, DeleteProjectEntryBody, DiscardChangeBody,
 
 type ReadOptions = { signal?: AbortSignal; timeoutMs?: number }
 
+let redirectingToLogin = false
+
+export const retryUnlessUnauthorized = (limit: number) => (count: number, error: Error) =>
+  count < limit && !('status' in error && error.status === 401)
+
+function redirectToLogin(header: string | null) {
+  if (redirectingToLogin || !header) return
+  let loginUrl: URL
+  try {
+    loginUrl = new URL(header)
+  } catch {
+    return
+  }
+  if (loginUrl.protocol !== 'https:' && loginUrl.protocol !== 'http:') return
+  loginUrl.searchParams.set('redirect_uri', window.location.href)
+  redirectingToLogin = true
+  window.location.replace(loginUrl.href)
+}
+
 export const readRetry = {
   retry: (count: number, error: Error) => count < 2 && !('status' in error && Number(error.status) < 500),
   retryDelay: (count: number) => count === 0 ? 500 : 1500,
@@ -27,6 +46,7 @@ async function request<T>(path: string, { timeoutMs = 8000, ...init }: RequestIn
   }
   try {
     const res = await fetch(path, { ...init, headers, signal: controller?.signal ?? init.signal })
+    if (res.status === 401) redirectToLogin(res.headers.get('X-Auth-Login-Url'))
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as { message?: string } | null
       throw Object.assign(new Error(body?.message ?? `${res.status} ${res.statusText}`), { status: res.status })
