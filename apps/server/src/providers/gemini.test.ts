@@ -44,12 +44,12 @@ test('Gemini Room profiles deny local mutations and only authorize role-specific
     assert.equal(policy.permissions.deny.includes('read_file(*)'), kind !== 'scout');
     assert.equal(policy.permissions.deny.includes('mcp(*)'), false);
     assert.deepEqual(policy.permissions.ask, ['mcp(*)']);
-    assert.equal(geminiRoomPermission(kind, 'mcp_mindeck_get_skill'), kind !== 'advisor');
+    assert.equal(geminiRoomPermission(kind, 'mcp_mindeck_get_skill', 'w'), kind !== 'advisor');
     for (const name of ['write_file', 'command', 'unsandboxed', 'read_url', 'execute_url', 'mcp_external_read_file', undefined]) {
       assert.equal(geminiRoomPermission(kind, name), false);
     }
     for (const name of ['read_file', 'view_file', 'list_dir', 'list_directory', 'grep_search', 'find_by_name']) assert.equal(geminiRoomPermission(kind, name), kind === 'scout');
-    assert.equal(geminiRoomPermission(kind, 'mcp_mindeck_room_dispatch'), kind === 'lead');
+    assert.equal(geminiRoomPermission(kind, 'mcp_mindeck_room_dispatch', 'w'), kind === 'lead');
     assert.equal(geminiRoomPermission(kind, 'mcp_mindeck_search_room_history'), kind !== 'scout');
   }
 });

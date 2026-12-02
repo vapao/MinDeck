@@ -17,7 +17,7 @@ test('CRUD preserves Markdown and extra files and defaults to manual', (t) => {
   const input = { name: 'example_2', description: 'Labels: "One"\nTwo', content: '\n# Body\n---\n' };
   const created = lib.save(input);
   assert.deepEqual(created, { ...input, trigger: 'manual', extraFileCount: 0, updatedAt: created.updatedAt });
-  assert.equal(lib.autoIndex(true), '');
+  assert.equal(lib.autoIndex({ roomKind: 'lead', roomId: 'w' }), '');
   mkdirSync(join(root, 'unfinished'));
   assert.equal(lib.inline(['unfinished']), '');
   assert.throws(() => lib.save(input), { statusCode: 409 });

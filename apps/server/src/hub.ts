@@ -585,7 +585,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       const explicit = skillToken(text);
       const names = delivery.skills ?? [];
       const inline = skills.inline(explicit ? [explicit, ...names] : names);
-      const index = session.roomKind !== 'advisor' && skills.autoIndex(session.roomKind === 'lead');
+      const index = skills.autoIndex(session);
       providerText = [inline, providerText, index].filter(Boolean).join('\n\n');
     }
     const provider = ensureProvider(session);
@@ -680,7 +680,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       if (!discussion && !store.getWorkspaceByPath(cwd)) throw new HubError(400, `cwd is not a registered workspace`);
       const { model, effort, permissionMode } = resolveSessionConfig(provider, override);
       const now = new Date().toISOString();
-      const session: Session = { id: randomUUID(), provider, cwd, providerSessionId: null, status: 'idle', title: null, model, effort, permissionMode, archivedAt: null, parentId: override.parentId ?? null, scheduleId: override.scheduleId ?? null, topicId: override.topicId, roomKind: override.roomKind ?? null, roomId: override.roomKind ? override.roomId ?? globalRoomId : null, spawnGranted: override.roomKind === 'lead', createdAt: now, updatedAt: now };
+      const session: Session = { id: randomUUID(), provider, cwd, providerSessionId: null, status: 'idle', title: null, model, effort, permissionMode, archivedAt: null, parentId: override.parentId ?? null, scheduleId: override.scheduleId ?? null, topicId: override.topicId, roomKind: override.roomKind ?? null, roomId: override.roomKind ? override.roomId ?? globalRoomId : null, spawnGranted: override.roomKind === 'lead' && (override.roomId ?? globalRoomId) !== globalRoomId, createdAt: now, updatedAt: now };
       store.createSession(session, discussion ? null : settings().sessionInstructions || null);
       return session;
     },
@@ -975,7 +975,9 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
 
     /** 派生授权：之后 create_session 免审批，用于用户离开时让监督会话自主派活。来源是顶栏开关、派生审批卡上的"本会话允许"或定时任务预授权 */
     setSpawnGranted(sessionId: string, granted: boolean): Session {
-      if (getSession(sessionId).roomKind === 'lead' && !granted) throw new HubError(409, 'Room lead requires dispatch permission');
+      const session = getSession(sessionId);
+      if (session.roomKind === 'lead' && session.roomId === globalRoomId && granted) throw new HubError(403, 'Only project Rooms can dispatch');
+      if (session.roomKind === 'lead' && session.roomId !== globalRoomId && !granted) throw new HubError(409, 'Room lead requires dispatch permission');
       store.setSpawnGranted(sessionId, granted);
       return getSession(sessionId);
     },

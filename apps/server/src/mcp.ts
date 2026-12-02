@@ -126,7 +126,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   });
 
   if (caller?.roomKind === 'lead' && rooms) tool('room_dispatch', {
-    description: 'Delegate a Room task to a registered workspace path. A project Room defaults to its own workspace. The global Room requires an explicit workspace. Scout and execute default to the configured Worker. Use scout first for read-only investigation. Select Codex for online checks of APIs, databases and logs. Only if scout reports a specific sandbox blocker (e.g. a Unix socket, SSH agent or required temporary file), dispatch execute for the same check without asking again about network access. State the read-only limits in its goal: side-effect-free GET, SELECT or log reads only, with no changes to the project or service. Use review for an independent read-only assessment of workspace changes. It defaults to the configured Reviewer and works without user approvals. After dispatch succeeds, end your current turn immediately. The result returns to this Room and wakes its lead if the topic is still current. Do not wait or poll with get_session or search_room_history.',
+    description: 'Delegate a Room task to a registered workspace path. A project Room defaults to its own workspace. Scout and execute default to the configured Worker. Use scout first for read-only investigation. Select Codex for online checks of APIs, databases and logs. Only if scout reports a specific sandbox blocker (e.g. a Unix socket, SSH agent or required temporary file), dispatch execute for the same check without asking again about network access. State the read-only limits in its goal: side-effect-free GET, SELECT or log reads only, with no changes to the project or service. Use review for an independent read-only assessment of workspace changes. It defaults to the configured Reviewer and works without user approvals. After dispatch succeeds, end your current turn immediately. The result returns to this Room and wakes its lead if the topic is still current. Do not wait or poll with get_session or search_room_history.',
     inputSchema: { mode: z.enum(['scout', 'execute', 'review']), sessionId: z.string().optional().describe('Continue an idle worker from this topic within 30 minutes of task completion. Requires the same mode; unavailable for review.'), skills: z.array(z.string().regex(new RegExp(skillNamePattern))).optional().describe('MinDeck skills to include in the first worker message'), workspace: z.string().optional(), goal: z.string().trim().min(1), title: z.string().optional(), provider: z.enum(providerIds).optional() },
   }, async (args) => json(await rooms.get(caller.roomId ?? globalRoomId, caller.topicId ?? undefined).dispatch(callerId, args)));
 
@@ -349,7 +349,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
 
   function serviceWorkspace(id: string) {
     const workspace = store.getWorkspace(id);
-    if (!workspace || (leadRoomId !== globalRoomId && leadRoomId !== id)) throw new HubError(403, 'Workspace is outside this Room');
+    if (!workspace || leadRoomId !== id) throw new HubError(403, 'Workspace is outside this Room');
     return workspace;
   }
   function serviceSnapshot(id: string) {
@@ -473,15 +473,11 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   }
   function roomWorkspaceId(path?: string) {
     if (leadRoomId === undefined) return project(path).id;
-    if (leadRoomId === globalRoomId) {
-      if (path === undefined) throw new HubError(400, 'Specify a registered workspace in the Global Room');
-      return project(path).id;
-    }
     if (path !== undefined && project(path).id !== leadRoomId) throw new HubError(403, 'Workspace is outside this Room');
     return leadRoomId;
   }
   const visibleSchedule = ({ workspaceId }: Schedule) => leadRoomId === undefined ||
-    (leadRoomId === globalRoomId ? !!store.getWorkspace(workspaceId) : workspaceId === leadRoomId);
+    workspaceId === leadRoomId;
   function getSchedule(id: string) {
     const current = store.getSchedule(id);
     if (!current || !visibleSchedule(current)) throw new HubError(404, 'Scheduled task not found');
@@ -585,7 +581,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       provider: z.enum(providerIds),
       prompt: z.string().min(1).describe('First message of each run'),
       ...timingSchema,
-      workspace: z.string().optional().describe('Registered project path. Required in the Global Room. A project Room uses its bound project. Other sessions default to their own project.'),
+      workspace: z.string().optional().describe('Registered project path. A project Room uses its bound project. Other sessions default to their own project.'),
       model: z.string().optional().describe(`Only when the user asked for a specific model. ${Object.entries(modelOptions).map(([p, options]) => `${p}: ${options.map((o) => o.value).join(', ')}`).join('; ')}`),
       effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')}; deepseek: none; gemini and agy-claude: ${effortOptions.gemini.map((o) => o.value).join(', ')}`),
     },

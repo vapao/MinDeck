@@ -31,7 +31,7 @@
 Settings → Features 顶部可分别编辑两项多行指令。停止输入或离开输入框时自动保存，清空后同样生效。设置页按修改字段保存，在另一标签页修改角色配置后仍可独立保存指令。
 
 - **Session Instructions** 用于所有 Provider 的工程会话。普通会话、Automation、Room execute / scout / review、普通会话 Review 与 Agent 派生的项目子会话在创建时保存快照。修改或清空只影响之后创建的会话，恢复、切换 Provider、分叉和回退沿用原快照。升级后自动沿用旧的 `globalInstructions`，下次保存设置时写入 `sessionInstructions`。已有会话的指令快照保留。
-- **Room Instructions** 为所有 Room（含 Global Room）的 Lead 和参谋提供跨项目个人背景，约定讨论与派工风格。成员冷启动时收到当前指令，活跃成员在修改后的下一次发言收到完整新指令，仅曾收到非空指令的原生会话在清空后收到一次提示，重启后也按投递记录判断。盲评会话排除两项自定义指令。
+- **Room Instructions** 为项目 Room的 Lead 和参谋提供跨项目个人背景，约定讨论与派工风格。成员冷启动时收到当前指令，活跃成员在修改后的下一次发言收到完整新指令，仅曾收到非空指令的原生会话在清空后收到一次提示，重启后也按投递记录判断。盲评会话排除两项自定义指令。
 
 Claude / DeepSeek 把快照追加到现有 Markdown 文件展示规则之后；Codex 使用原生 developerInstructions；Gemini / AGY-Claude 使用 ACP 的 systemPrompt.append。配置非空时，缺少该能力的 Antigravity CLI 会提示升级。
 
@@ -195,8 +195,8 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 - Settings → Skills 管理所有 Provider 共用的托管库。每个 skill 保存在数据库同级的 `skills/<name>/SKILL.md`，可编辑描述、触发方式与 Markdown 正文，并预览内容。默认手动触发。
 - Import from local 可以从本机 Claude、Agents 和 Gemini 的全局目录批量导入。整目录导入保留脚本、参考资料和可执行位，单文件 command 包装成 `SKILL.md`。导入忽略 `.git`、`node_modules`、`.DS_Store` 及子树内的软链。正文上限 512 KiB，附加文件单个上限 8 MiB，每个目录合计上限 32 MiB。重名默认跳过，失败会逐项显示。编辑只更新正文文件，删除会连同附加文件一起删除。
 - Room 和普通会话的补全均列出托管库。输入开头的 `$name` 命中时，Hub 将正文附到投递给模型的消息，有附件时带上目录绝对路径。事件流和消息气泡保留原文；未命中时普通会话仍可使用 Provider 原生技能调用。
-- Auto + Manual 在手动调用的基础上，把名称和描述列入普通会话、Room Lead 和 worker 的提示词。模型按需调用 `get_skill({ name })` 读取正文。没有自动技能时省略清单。
-- Room 参谋只接收显式指定的技能。Lead 可用 `room_dispatch({ ..., skills: ['name'] })` 为 scout、execute 或 review 指定技能，正文随首条派工消息送达。
+- Auto + Manual 在手动调用的基础上，把名称和描述列入普通会话、项目 Room Lead 和 worker 的提示词。模型按需调用 `get_skill({ name })` 读取正文。没有自动技能时省略清单。
+- Room 参谋只接收显式指定的技能。项目 Room Lead 可用 `room_dispatch({ ..., skills: ['name'] })` 为 scout、execute 或 review 指定技能，正文随首条派工消息送达。
 
 ## Claude 后台任务
 
@@ -224,7 +224,7 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 - 「Auto-approve child sessions for future runs」默认关闭，已有任务按关闭读取。打开并确认后，定时触发和 Run now 都在发送首条消息前给新主会话授予派生权限；主会话可多次调用 `create_session` 并接收不限次数的自动结果回调。子会话使用所选 Provider 的默认权限模式，派生授权只给主会话。修改任务开关从下次运行生效，已启动的主会话可在会话顶栏单独撤销授权。MCP 新建任务默认关闭，修改任务保留现有授权，开关由用户在 Automations 编辑。
 - Run now 立即执行一次，不影响下次执行时间。
 - MCP（`src/mcp.ts`）：`list_schedules` / `create_schedule(name, provider, prompt, kind, time?, interval?, anchorDate?, workspace?, model?, effort?)` / `update_schedule(id, …)`（只改传入字段）/ `delete_schedule(id)`。写操作先校验再由 Hub 在调用方会话弹审批卡，**每次都弹，不提供"本会话允许"**（任务会无人值守执行）；Provider 侧免审。model / effort 省略取设置默认值并存成具体值；权限模式创建时取该 Provider 设置里的默认值，卡上展示，MCP 不能改（换 Provider 也保留原值），要改只能在页面上。不暴露 Run now。
-- Room 中，当前 Lead 可直接调用这四个工具。项目 Room 仅列出和管理绑定项目的任务，创建时可省略 `workspace`。Global Room 可管理所有已注册项目的任务，创建时必须指定项目路径。创建、修改、删除均在发起调用的 Room 输入框上方逐次审批，可批准一次或拒绝；跨项目请求在弹卡前驳回。如果等待期间切换了 Lead，或待修改、删除的任务配置已变化，需要重新发起。参谋与 Scout 无这些工具。
+- 项目 Room 中，当前 Lead 可直接调用这四个工具。项目 Room 仅列出和管理绑定项目的任务，创建时可省略 `workspace`。创建、修改、删除均在发起调用的 Room 输入框上方逐次审批，可批准一次或拒绝；跨项目请求在弹卡前驳回。如果等待期间切换了 Lead，或待修改、删除的任务配置已变化，需要重新发起。参谋与 Scout 无这些工具。
 - 未做：任意 cron 表达式、自选星期、完成推送。
 
 ## Inbox（2026-11-04）
@@ -271,7 +271,7 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 
 ## Room 活跃话题
 
-Global 和每个项目各占一个侧栏入口，入口汇总活跃话题的运行状态和未读动态。顶栏 **+** 可随时并行打开空白话题，两个及以上活跃话题时显示可横向滚动的标签。浏览器记住每个 Room 上次查看的话题。首条用户消息或工作流消息生成标题。
+Global Room 用于开放讨论，Lead 的 MCP 工具仅有 `search_room_history` 和 `add_todo`。Global 和每个项目各占一个侧栏入口，入口汇总活跃话题的运行状态和未读动态。顶栏 **+** 可随时并行打开空白话题，两个及以上活跃话题时显示可横向滚动的标签。浏览器记住每个 Room 上次查看的话题。首条用户消息或工作流消息生成标题。
 
 仅已完成的助手回复旁提供 **Fork** 按钮。点击后会打开新的活跃话题，保留截至该条消息（含）的历史和附件。只复制当时已结算的任务，进行中的工作和后续回调继续留在原话题。新话题中的成员首次发言时从复制的历史重建上下文。
 
@@ -293,7 +293,7 @@ Room 实际 Lead 与设置中的默认 Lead 相同时使用 Lead 覆写。切换
 
 `room_dispatch` 的 scout / execute 默认使用 Worker，review 与项目 Room 的 **Review changes** 默认使用 Reviewer。显式指定其他 Provider 时使用该 Provider 的默认模型和思考等级。review 创建独立只读子会话，首条消息包含审核目标，完成后将结果送回原 Room。派审和手动审核均须等待同工作区的 execute 等任务结束。超过 6000 字符的任务结果会保留开头和结尾，并附截断提示及供查阅全文的会话 ID。无终端的 Reviewer 同时收到 Git 变更文件清单以及有界的暂存、未暂存 diff；工作区干净时收到明确提示。Gemini / Claude (AGY) 可读文件、列目录、按内容或文件名检索；Claude / DeepSeek 可用 Read、Glob、Grep。以上工具均在只读任务中免审批，写文件、终端与联网被禁用。Codex 沿用 scout 的只读沙箱。
 
-Settings → Features → Reviews 的 **Auto-review high-risk Room changes** 默认开启，旧设置自动沿用开启状态。它是项目和 Global Room 的 Lead 派工指令：涉及数据库 schema、迁移或数据删除、权限或安全边界、Provider 协议或核心状态机，以及横跨 shared、server、web 的中大型功能，Lead 要求执行者先验证并保留未提交改动，再自动派独立只读 review。未命中红线的样式、文案、配置、单点小修和提交清理，验证后直接收尾。
+Settings → Features → Reviews 的 **Auto-review high-risk Room changes** 默认开启，旧设置自动沿用开启状态。它是项目 Room 的 Lead 派工指令：涉及数据库 schema、迁移或数据删除、权限或安全边界、Provider 协议或核心状态机，以及横跨 shared、server、web 的中大型功能，Lead 要求执行者先验证并保留未提交改动，再自动派独立只读 review。未命中红线的样式、文案、配置、单点小修和提交清理，验证后直接收尾。
 
 Lead 的派审 goal 仅包含用户核心原话与背景、约定与边界、变更基准、红线类别，以及执行者待核实的声明、妥协或未测项。手动 Review changes 与自动派审共用审核规则。审核员先独立通读改动、追踪调用链和测试边界，再核对执行者声明，以文件行号、触发条件和最小建议区分阻断缺陷、重要风险及确有依据的简化项。Lead 只对已证实的阻断缺陷自动派修，必要时复审。业务或设计取舍及大范围简化交用户决定，其余无阻断时按授权上线或收尾并一次性汇报。切换开关后，活跃 Lead 在下次发言时同步；重启沿用投递记录。关闭后仍可手动发起审核。参谋和盲评会话不接收该协议。
 

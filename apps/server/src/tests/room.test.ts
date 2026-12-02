@@ -160,8 +160,9 @@ test('Room summaries find every non-user kind across trailing user entries', (t)
 });
 
 test('Room list reports the current Lead, workers and requests on their dispatching Room', async (t) => {
-  const { rooms, room, hub, project, reply } = fixture(t);
-  const summary = () => rooms.list()[0];
+  const { rooms, hub, project, reply } = fixture(t);
+  const room = rooms.get('w');
+  const summary = () => rooms.list()[1];
   await room.send({ text: 'Check the release' });
   const lead = room.state().members.codex!;
   assert.equal(summary().lead, 'codex');
@@ -182,7 +183,7 @@ test('Room list reports the current Lead, workers and requests on their dispatch
   assert.equal(waiting.pendingCount, 2);
   assert.equal(waiting.firstTask?.status, 'waiting_user');
   assert.equal(waiting.pendingTaskTitle, 'Review release');
-  assert.equal(rooms.list()[1].pendingCount, 0);
+  assert.equal(rooms.list()[0].pendingCount, 0);
   hub.resolvePending(room.state().pendingRequests.find((p) => p.kind === 'approval')!.id, { kind: 'approval', decision: 'allow_once' });
   await decision;
 });
@@ -220,7 +221,8 @@ test('ordinary and scheduled results open their session, Inbox items open their 
 });
 
 test('Room questions, secrets and member failures arrive immediately even while another member is busy', async (t) => {
-  const { room, project, hub, live, push } = fixture(t);
+  const { rooms, project, hub, live, push } = fixture(t);
+  const room = rooms.get('w');
   const notices = watchNotices(push);
   await room.send({ text: '@codex @claude discuss' });
   const { codex, claude } = room.state().members;
@@ -229,18 +231,19 @@ test('Room questions, secrets and member failures arrive immediately even while 
   hub.fileSecretRequest(claude!.id, { name: 'KEY', description: 'Read access', shared: false });
   live.get(claude!.id)!.options.onEvent({ type: 'turn.failed', payload: { message: 'member failed' } });
   assert.deepEqual(notices.map(({ sessionId, kind, title, body }) => [sessionId, kind, title, body]), [
-    [worker.sessionId, 'waiting', '❓ Global Room · Codex', 'Which branch?'],
-    [claude!.id, 'waiting', '❓ Global Room · Claude', 'Read access Provide secret KEY'],
-    [claude!.id, 'error', '❌ Global Room · Claude', 'member failed'],
+    [worker.sessionId, 'waiting', '❓ Project · Codex', 'Which branch?'],
+    [claude!.id, 'waiting', '❓ Project · Claude', 'Read access Provide secret KEY'],
+    [claude!.id, 'error', '❌ Project · Claude', 'member failed'],
   ]);
   await room.interrupt('codex');
   await setImmediate();
   assert.equal(notices.length, 3);
-  assert.ok(notices.every((n) => n.key === 'room:global:global' && n.path === '/room?topic=global' && n.roomId === 'global'));
+  assert.ok(notices.every((n) => n.key === 'room:w:w' && n.path === '/room/w?topic=w' && n.roomId === 'w'));
 });
 
 test('a completed Room message is published before dispatch and is not duplicated at turn end or recovery', async (t) => {
-  const { room, live, project } = fixture(t);
+  const { rooms, live, project } = fixture(t);
+  const room = rooms.get('w');
   await room.send({ text: 'Investigate' });
   const lead = room.state().members.codex!;
   const { onEvent } = live.get(lead.id)!.options;
@@ -275,7 +278,8 @@ test('an advisor ending after a failed tool call publishes a Room error and rota
 });
 
 test('a silent lead reuses its thread after dispatch, but an earlier dispatch does not excuse the next empty turn', async (t) => {
-  const { room, live, project } = fixture(t);
+  const { rooms, live, project } = fixture(t);
+  const room = rooms.get('w');
   await room.send({ text: 'Inspect the project' });
   const lead = room.state().members.codex!;
   const { onEvent } = live.get(lead.id)!.options;
@@ -305,7 +309,8 @@ test('a pre-upgrade Gemini advisor with an empty last turn rotates without a pri
 });
 
 test('advisor receives new task result after speaking during the scout, including on replay and across pages', async (t) => {
-  const { room, hub, live, project, reply, store, attachments } = fixture(t);
+  const { rooms, hub, live, project, reply, store, attachments } = fixture(t);
+  const room = rooms.get('w');
   const file = await attachments.saveStream('room', 'capture.png', 'image/png', uploadStream('capture'));
   assert.deepEqual((await room.send({ text: 'find the call site' })).speakers, ['codex']);
   const lead = room.state().members.codex!;
@@ -344,7 +349,8 @@ test('advisor receives new task result after speaking during the scout, includin
 });
 
 test('Room sessions are hidden from ordinary MCP but retained for idle updates and repository locks', async (t) => {
-  const { room, hub, project, reply, connect, live } = fixture(t);
+  const { rooms, hub, project, reply, connect, live } = fixture(t);
+  const room = rooms.get('w');
   const ordinary = hub.createSession('codex', project);
   await room.send({ text: 'start' });
   const lead = room.state().members.codex!;
@@ -360,13 +366,14 @@ test('Room sessions are hidden from ordinary MCP but retained for idle updates a
   assert.ok(autoApprove.includes('send_message'));
   assert.ok(autoApprove.includes('interrupt'));
   assert.deepEqual((await leadClient.listTools()).tools.map((t) => t.name).sort(),
-    ['add_todo', 'create_schedule', 'create_service', 'delete_schedule', 'get_service_log', 'get_session', 'get_skill', 'interrupt', 'list_schedules', 'list_services', 'list_workspaces', 'restart_service', 'room_dispatch', 'search_room_history', 'start_service', 'stop_service', 'update_schedule', 'update_service']);
+    ['add_todo', 'create_schedule', 'create_service', 'delete_schedule', 'edit_doc', 'forget', 'get_service_log', 'get_session', 'get_skill', 'interrupt', 'list_schedules', 'list_services', 'list_workspaces', 'read_doc', 'remember', 'restart_service', 'room_dispatch', 'search_room_history', 'start_service', 'stop_service', 'update_schedule', 'update_service', 'write_doc']);
   reply(worker.sessionId, 'done');
   reply(lead.id, 'verified');
 });
 
 test('explicit Room recipients override chips for one turn and all selected members receive the roster', async (t) => {
-  const { room, live, store } = fixture(t);
+  const { rooms, live, store } = fixture(t);
+  const room = rooms.get('w');
   room.configure({ lead: 'gemini', enabled: ['codex'] });
   const selected = await room.send({ text: 'Discuss @CLAUDE @gemini', speakers: ['claude', 'gemini'] });
   assert.deepEqual(selected.speakers, ['gemini', 'claude']);
@@ -381,12 +388,13 @@ test('explicit Room recipients override chips for one turn and all selected memb
   assert.deepEqual((await room.send({ text: '@claude', speakers: ['gemini'] })).speakers, ['gemini', 'claude']);
   assert.deepEqual((await room.send({ text: 'Just you', speakers: ['claude'] })).speakers, ['claude']);
   assert.doesNotMatch(live.get(claude!.id)!.sent.at(-1)!.text, /本轮同时发言的成员/);
-  assert.deepEqual(store.getState('room.enabled'), ['codex']);
+  assert.deepEqual(store.getState('room.w.enabled'), ['codex']);
   assert.deepEqual((await room.send({ text: '@unknown', speakers: [] })).speakers, ['codex']);
 });
 
 test('workers ending without a visible final reply return a failed task and its reason to the lead', async (t) => {
-  const { room, live, project, reply } = fixture(t);
+  const { rooms, live, project, reply } = fixture(t);
+  const room = rooms.get('w');
   await room.send({ text: 'inspect' });
   const lead = room.state().members.codex!;
   for (const toolFailed of [false, true]) {
@@ -424,7 +432,8 @@ test('advisor disables SDK tools and inherited MCP, scout refuses writable sandb
 });
 
 test('pending worker decisions survive Room recovery and settle only their original task after lead rotation', async (t) => {
-  const { room, hub, store, attachments, root, live, project, reply } = fixture(t);
+  const { rooms, hub, store, attachments, root, live, project, reply } = fixture(t);
+  const room = rooms.get('w');
   await room.send({ text: 'delegate' });
   const lead = room.state().members.codex!;
   const worker = await room.dispatch(lead.id, { mode: 'execute', workspace: project, goal: 'verify' });
@@ -449,7 +458,7 @@ test('pending worker decisions survive Room recovery and settle only their origi
   reply(current.id, 'understood');
 
   room.close();
-  const recovered = createRoom(store, hub, attachments, join(root, 'room'));
+  const recovered = createRoom(store, hub, attachments, join(root, 'room'), 'w');
   try {
     recovered.recover();
     assert.deepEqual(recovered.state().pendingRequests.map((p) => p.id), [filed.id]);
@@ -532,7 +541,8 @@ test('Room history indexes new entries atomically, with literal trigram and shor
 });
 
 test('advisor MCP exposes only literal history search and verbatim seq neighborhoods', async (t) => {
-  const { room, project, connect } = fixture(t);
+  const { rooms, project, connect } = fixture(t);
+  const room = rooms.get('w');
   await room.send({ text: '@codex @claude 历史搜索' });
   const { claude, codex } = room.state().members;
   const advisor = await connect(claude!.id);
@@ -562,12 +572,12 @@ test('advisor MCP exposes only literal history search and verbatim seq neighborh
 test('Room provider adapters authorize schedule and service management only for the lead', () => {
   const mcp = mindeckMcpFor('http://localhost:0/mcp', 'id');
   for (const kind of ['lead', 'advisor', 'scout'] as const) {
-    const codex = codexToolConfig(kind, mcp, [])['mcp_servers.mindeck'] as { enabled_tools: string[]; tools: Record<string, { approval_mode: string }> };
+    const codex = codexToolConfig(kind, mcp, [], 'w')['mcp_servers.mindeck'] as { enabled_tools: string[]; tools: Record<string, { approval_mode: string }> };
     for (const name of ['create_service', 'update_service', 'start_service', 'stop_service', 'restart_service', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule']) {
       assert.equal(codex.enabled_tools.includes(name), kind === 'lead');
       assert.equal(codex.tools[name]?.approval_mode === 'approve', kind === 'lead');
-      assert.equal(claudeRoomPermission(kind, 'mcp__mindeck__' + name), kind === 'lead');
-      assert.equal(geminiRoomPermission(kind, 'mcp_mindeck_' + name), kind === 'lead');
+      assert.equal(claudeRoomPermission(kind, 'mcp__mindeck__' + name, 'w'), kind === 'lead');
+      assert.equal(geminiRoomPermission(kind, 'mcp_mindeck_' + name, 'w'), kind === 'lead');
     }
   }
 });
@@ -593,7 +603,6 @@ test('Room lead schedules respect registered project ownership before requesting
     return JSON.parse(text).map((s: { id: string }) => s.id).sort();
   };
   assert.deepEqual(await list(projectLead), [own.id]);
-  assert.deepEqual(await list(globalLead), [own.id, foreign.id].sort());
 
   const reject = async (client: Client, name: string, args: Record<string, unknown>, error: RegExp) => {
     const response = await client.callTool({ name, arguments: args }, undefined, { timeout: 2000 });
@@ -604,21 +613,7 @@ test('Room lead schedules respect registered project ownership before requesting
   await reject(projectLead, 'update_schedule', { id: own.id, workspace: other }, /outside this Room/);
   await reject(projectLead, 'update_schedule', { id: foreign.id, name: 'Changed' }, /not found/);
   await reject(projectLead, 'delete_schedule', { id: foreign.id }, /not found/);
-  await reject(globalLead, 'create_schedule', fields, /Specify a registered workspace/);
-  await reject(globalLead, 'create_schedule', { ...fields, workspace: root }, /not a MinDeck project/);
-  const create = globalLead.callTool({ name: 'create_schedule', arguments: { ...fields, workspace: other } });
-  await setImmediate();
-  const card = global.state().pendingRequests[0];
-  assert.ok(card?.kind === 'approval');
-  hub.resolvePending(card.id, { kind: 'approval', decision: 'allow_once' });
-  const created = await create;
-  assert.ok(!created.isError);
-  const { id } = JSON.parse((created.content as { text: string }[])[0].text);
-  assert.equal(store.getSchedule(id)?.workspaceId, 'other');
-  store.deleteWorkspace('other');
-  assert.deepEqual(await list(globalLead), [own.id]);
-  await reject(globalLead, 'update_schedule', { id: foreign.id, name: 'Changed' }, /not found/);
-  await reject(globalLead, 'delete_schedule', { id: foreign.id }, /not found/);
+  await reject(globalLead, 'create_schedule', fields, /not found/i);
   assert.deepEqual(local.state().pendingRequests, []);
   assert.deepEqual(global.state().pendingRequests, []);
 });
@@ -683,7 +678,8 @@ test('Room broadcasts its own lead schedule approvals and only commits a current
 });
 
 test('changing lead rotates both roles and routes outstanding scout results to the new lead', async (t) => {
-  const { room, live, project, reply } = fixture(t);
+  const { rooms, live, project, reply } = fixture(t);
+  const room = rooms.get('w');
   await room.send({ text: 'start @codex @claude' });
   const old = room.state().members;
   const task = await room.dispatch(old.codex!.id, { mode: 'scout', workspace: project, provider: 'claude', goal: 'inspect' });
@@ -730,7 +726,7 @@ test('Claude and DeepSeek SDK restrict tools and MCP per Room role', () => {
     const options = claudeToolOptions(kind, mcp);
     assert.deepEqual(options.tools, kind === 'scout' ? ['Read', 'Glob', 'Grep'] : []);
     assert.deepEqual(Object.keys(options.mcpServers!), ['mindeck']);
-    assert.equal(claudeRoomPermission(kind, 'mcp__mindeck__get_skill'), kind !== 'advisor');
+    assert.equal(claudeRoomPermission(kind, 'mcp__mindeck__get_skill', 'w'), kind !== 'advisor');
     assert.equal(options.strictMcpConfig, true);
     assert.deepEqual(options.settingSources, []);
     for (const name of ['Read', 'Glob', 'Grep']) assert.equal(claudeRoomPermission(kind, name), kind === 'scout');
@@ -738,12 +734,13 @@ test('Claude and DeepSeek SDK restrict tools and MCP per Room role', () => {
       assert.equal(claudeRoomPermission(kind, name), false);
     }
     assert.equal(claudeRoomPermission(kind, 'mcp__mindeck__search_room_history'), kind !== 'scout');
-    assert.equal(claudeRoomPermission(kind, 'mcp__mindeck__room_dispatch'), kind === 'lead');
+    assert.equal(claudeRoomPermission(kind, 'mcp__mindeck__room_dispatch', 'w'), kind === 'lead');
   }
 });
 
 test('DeepSeek availability and image constraints are enforced before appending a user entry', async (t) => {
-  const { room, attachments, store, hub, project, live } = fixture(t);
+  const { rooms, attachments, store, hub, project, live } = fixture(t);
+  const room = rooms.get('w');
   assert.deepEqual((await room.send({ text: 'hi @ALL' })).speakers, ['codex', 'claude', 'gemini', 'agy-claude']);
   const lead = room.state().members.codex!;
   assert.deepEqual((await room.send({ text: 'mail@DeepSeek @deepseek-test' })).speakers, ['codex']);
@@ -804,14 +801,15 @@ test('Project Room shares remembered facts, edits and deletions with cold and ho
 });
 
 test('recover wakes the current lead for an undelivered result only once across role changes', async (t) => {
-  const { room, hub, store, root, attachments, live, reply, project } = fixture(t);
+  const { rooms, hub, store, root, attachments, live, reply, project } = fixture(t);
+  const room = rooms.get('w');
   await room.send({ text: 'start' });
   const lead = room.state().members.codex!;
   const worker = await room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'inspect' });
   room.configure({ lead: 'claude' });
   room.close();
   reply(worker.sessionId, 'recovered result');
-  const recovered = createRoom(store, hub, attachments, join(root, 'room'));
+  const recovered = createRoom(store, hub, attachments, join(root, 'room'), 'w');
   try {
     recovered.recover();
     const next = recovered.state().members.claude!;
@@ -824,13 +822,14 @@ test('recover wakes the current lead for an undelivered result only once across 
 });
 
 test('Restart preserves a delivered callback when the lead changes', async (t) => {
-  const { room, store, hub, attachments, root, project, reply } = fixture(t);
+  const { rooms, store, hub, attachments, root, project, reply } = fixture(t);
+  const room = rooms.get('w');
   await room.send({ text: 'start' });
   const lead = room.state().members.codex!;
   const task = await room.dispatch(lead.id, { mode: 'scout', workspace: project, goal: 'inspect' });
   reply(task.sessionId, 'already returned');
   room.close();
-  const upgraded = createRoom(store, hub, attachments, join(root, 'room'));
+  const upgraded = createRoom(store, hub, attachments, join(root, 'room'), 'w');
   try {
     upgraded.configure({ lead: 'claude' });
     upgraded.recover();
@@ -868,7 +867,8 @@ test('legacy settings preserve disabled providers and active turns remain interr
 });
 
 test('Room routes hyphenated mentions and pauses lead callbacks until a provider is available', async (t) => {
-  const { room, hub, project, reply, live } = fixture(t);
+  const { rooms, hub, project, reply, live } = fixture(t);
+  const room = rooms.get('w');
   const cfg = hub.settings();
   hub.updateSettings({ ...cfg, codex: { ...cfg.codex, enabled: false } });
   assert.equal(room.state().config.lead, 'claude');
@@ -1001,6 +1001,39 @@ for (const multiRoom of [false, true]) test(`Active Topics migration preserves d
   } finally { db.close(); }
 });
 
+test('Global Room keeps discussion prompts and limits its lead to history and todos', async t => {
+  const { room, hub, live, reply, skills, project, connect } = fixture(t);
+  skills.save({ name: 'automatic', description: 'Auto discovery', content: 'Skill body', trigger: 'auto' });
+  for (const [index, roomInstructions] of ['First directive', 'Changed directive', ''].entries()) {
+    hub.updateSettings({ roomInstructions, reviewer: { autoReview: index !== 1 } });
+    await room.send({ text: '@codex @claude Discuss' });
+    for (const member of Object.values(room.state().members)) {
+      const prompt = live.get(member.id)!.sent.at(-1)!.text;
+      assert.match(prompt, /以自己的身份独立发言.*跳过共识/);
+      assert.match(prompt, /\[用户 #\d+\]/);
+      assert.doesNotMatch(prompt, /directive|自定义 Room 指令|自动审核|自动派审|room_dispatch|get_skill|Auto discovery/);
+      if (member.roomKind === 'lead' && index === 0) {
+        assert.match(prompt, /开放式讨论.*严禁使用 Provider 原生本地文件、终端或联网工具/);
+        assert.doesNotMatch(prompt, /scout|execute|review|回调|续派|收尾/);
+      }
+      reply(member.id, 'OK');
+    }
+  }
+  const id = room.currentLead()!.sessionId;
+  assert.equal(hub.canSpawn(id), false);
+  assert.throws(() => hub.setSpawnGranted(id, true), { statusCode: 403 });
+  const client = await connect(id);
+  assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(), ['add_todo', 'search_room_history']);
+  assert.ok(!(await client.callTool({ name: 'add_todo', arguments: { title: 'Discuss later' } })).isError);
+  assert.equal(hub.listTodos(false)[0].cwd, null);
+  for (const mode of ['scout', 'execute', 'review'] as const) {
+    const task = { workspace: project, mode, goal: 'Inspect' };
+    assert.equal((await client.callTool({ name: 'room_dispatch', arguments: task })).isError, true);
+    await assert.rejects(room.dispatch(id, task), { statusCode: 403 });
+  }
+  assert.deepEqual(room.state().tasks, []);
+});
+
 test('project and global Rooms isolate prompts, members, configuration, streams, MCP searches and task callbacks', async (t) => {
   const { room, rooms, store, hub, connect, reply, live, project } = fixture(t);
   const local = rooms.get('w');
@@ -1034,7 +1067,7 @@ test('project and global Rooms isolate prompts, members, configuration, streams,
     assert.deepEqual((await call('search_room_history', { query })).map((h: { seq: number }) => h.seq), [seq]);
   }
   assert.deepEqual(await call('search_room_history', { aroundSeq: 1 }), local.page().entries);
-  await assert.rejects(room.dispatch(globalLead.id, { mode: 'execute', goal: 'missing path' }), { statusCode: 400 });
+  await assert.rejects(room.dispatch(globalLead.id, { mode: 'execute', goal: 'missing path' }), { statusCode: 403 });
   await assert.rejects(local.dispatch(globalLead.id, { mode: 'execute', goal: 'wrong lead' }), { statusCode: 403 });
   const work = await call('room_dispatch', { mode: 'execute', goal: 'default path' });
   assert.equal(hub.getSession(work.sessionId).cwd, project);
@@ -1234,7 +1267,8 @@ test('Room Clarify accepts attachments or current-topic context and normal revie
   await room.send({ text: '', workflow: 'clarify', attachmentIds: [file.id] });
   const lead = room.state().members.codex!;
   const prompt = live.get(lead.id)!.sent[0].text;
-  assert.match(prompt, /不要立即派工（room_dispatch）或修改代码/);
+  assert.match(prompt, /提出最关键的澄清问题/);
+  assert.doesNotMatch(prompt, /room_dispatch/);
   assert.match(prompt, /first idea/);
   assert.doesNotMatch(prompt, /ask_user/);
   reply(lead.id, 'Which boundary matters?');
@@ -1353,14 +1387,15 @@ test('MCP review dispatch returns an independent read-only task with the goal an
 });
 
 test('an execute in another Room blocks both review entry points until it finishes', async (t) => {
-  const { rooms, room: global, project, root, store, reply, connect } = fixture(t);
+  const { rooms, project, root, store, reply, connect } = fixture(t);
   mkdirSync(project);
   execFileSync('git', ['init', '-q', project]);
   store.createWorkspace({ id: 'other', path: join(root, 'other'), alias: 'Other', createdAt: new Date().toISOString() });
   const room = rooms.get('w');
-  await global.send({ text: 'Implement' });
+  const parallel = rooms.get('w', rooms.add('w').id);
+  await parallel.send({ text: 'Implement' });
   await room.send({ text: 'Review' });
-  const execute = await global.dispatch(global.state().members.codex!.id, { workspace: project, mode: 'execute', goal: 'Edit' });
+  const execute = await parallel.dispatch(parallel.state().members.codex!.id, { workspace: project, mode: 'execute', goal: 'Edit' });
   const mcp = await connect(room.state().members.codex!.id);
   const dispatch = () => mcp.callTool({ name: 'room_dispatch', arguments: { mode: 'review', goal: 'Check' } });
   const before = room.page().entries;
@@ -1379,15 +1414,16 @@ test('an execute in another Room blocks both review entry points until it finish
 
 for (const entry of ['manual', 'dispatch'] as const) {
   test(`a ${entry} review blocks execute across Rooms during Git collection and until settlement`, async (t) => {
-    const { rooms, room: global, project, store, root, reply } = fixture(t);
+    const { rooms, project, store, root, reply } = fixture(t);
     const local = rooms.get('w');
-    await global.send({ text: 'Implement' });
+    const parallel = rooms.get('w', rooms.add('w').id);
+    await parallel.send({ text: 'Implement' });
     await local.send({ text: 'Review' });
     const lead = local.state().members.codex!;
     const startReview = () => entry === 'manual'
       ? local.review({ kind: 'code', provider: 'claude' })
       : local.dispatch(lead.id, { mode: 'review', provider: 'claude', goal: 'Check' });
-    const execute = (workspace = project) => global.dispatch(global.state().members.codex!.id, { workspace, mode: 'execute', goal: 'Edit' });
+    const execute = (workspace = project) => parallel.dispatch(parallel.state().members.codex!.id, { workspace, mode: 'execute', goal: 'Edit' });
 
     // 缺失目录让资料收集失败；后续派工必须能重新取得工作区。
     await assert.rejects(startReview(), { code: 'ENOENT' });
@@ -1509,7 +1545,8 @@ test('managed skills reach all five providers, including steers, without expandi
 });
 
 test('Room skill bodies, auto discovery and dispatch honor role and history boundaries', async (t) => {
-  const { room, project, hub, live, skills, root, connect, store } = fixture(t);
+  const { rooms, project, hub, live, skills, root, connect, store } = fixture(t);
+  const room = rooms.get('w');
   skills.save({ name: 'audit', description: 'Manual description', content: 'Explicit instruction' });
   writeFileSync(join(root, 'skills/audit/reference.txt'), 'reference');
   skills.save({ name: 'format', description: 'Format a report', content: 'Fetched instruction', trigger: 'auto' });
@@ -1557,7 +1594,8 @@ for (const initial of [true, false]) {
   test(`hot Lead syncs auto-review changes exactly once across Room recovery (initial ${initial})`, async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'mindeck-auto-review-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
-    const prompts = async ({ room, live, reply }: ReturnType<typeof fixture>) => {
+    const prompts = async ({ rooms, live, reply }: ReturnType<typeof fixture>) => {
+      const room = rooms.get('w');
       await room.send({ text: '@codex @claude Continue' });
       const { codex, claude } = room.state().members;
       const lead = live.get(codex!.id)!.sent.at(-1)!.text;
@@ -1572,7 +1610,7 @@ for (const initial of [true, false]) {
       const first = fixture(before, undefined, root);
       first.hub.updateSettings({ reviewer: { autoReview: initial } });
       assert.equal((await prompts(first)).includes('高风险 Room 改动自动审核'), initial);
-      leadId = first.room.state().members.codex!.id;
+      leadId = first.rooms.get('w').state().members.codex!.id;
     });
     await t.test('resume from SQLite', async (after) => {
       const restored = fixture(after, undefined, root);
@@ -1584,21 +1622,22 @@ for (const initial of [true, false]) {
         assert.match(await prompts(restored), enabled ? /派审 goal 只传精简任务上下文/ : /停止自动派审/);
         assert.doesNotMatch(await prompts(restored), /自动审核|自动派审/);
       }
-      assert.equal(restored.room.state().members.codex!.id, leadId);
+      assert.equal(restored.rooms.get('w').state().members.codex!.id, leadId);
     });
   });
 }
 
 for (const initial of ['', 'Old discussion style']) {
   test(`restored hot Room member with ${initial ? 'previous' : 'empty'} instructions handles an empty setting`, async (t) => {
-    const { room, store, hub, attachments, root, reply, live } = fixture(t);
+    const { rooms, store, hub, attachments, root, reply, live } = fixture(t);
+  const room = rooms.get('w');
     hub.updateSettings({ ...hub.settings(), roomInstructions: initial });
     await room.send({ text: 'Start' });
     const id = room.state().members.codex!.id;
     reply(id, 'OK');
     room.close();
     hub.updateSettings({ ...hub.settings(), roomInstructions: '' });
-    const restored = createRoom(store, hub, attachments, join(root, 'room'));
+    const restored = createRoom(store, hub, attachments, join(root, 'room'), 'w');
     t.after(() => restored.close());
     restored.recover();
     await restored.send({ text: 'Continue' });
@@ -1938,7 +1977,8 @@ test('MCP validates interval changes before approval and persists the anchor sho
 });
 
 test('Room reuses an idle worker at the 30-minute boundary and pairs each result with its own start', async t => {
-  const { room, hub, project, store, live, reply, skills, connect } = fixture(t);
+  const { rooms, hub, project, store, live, reply, skills, connect } = fixture(t);
+  const room = rooms.get('w');
   skills.save({ name: 'handoff', description: 'Commit', content: 'Include the issue number' });
   await room.send({ text: 'delegate' });
   const caller = room.currentLead()!.sessionId;
@@ -1975,7 +2015,8 @@ test('Room reuses an idle worker at the 30-minute boundary and pairs each result
 });
 
 test('explicit worker reuse rejects incompatible sessions without starting a replacement', async t => {
-  const { room, rooms, hub, project, store, reply } = fixture(t);
+  const { rooms, hub, project, store, reply } = fixture(t);
+  const room = rooms.get('w');
   await room.send({ text: 'delegate' });
   const caller = room.currentLead()!.sessionId;
   const task = { mode: 'execute' as const, workspace: project, goal: 'edit' };
@@ -2004,10 +2045,10 @@ test('explicit worker reuse rejects incompatible sessions without starting a rep
   now.mock.restore();
   assert.equal(hub.listSessions().length, count);
   assert.equal(hub.getSession(sessionId).roomStartedSeq, first.startedSeq);
-  const parallel = rooms.get('global', rooms.add('global').id);
+  const parallel = rooms.get('w', rooms.add('w').id);
   await parallel.send({ text: 'delegate' });
   await assert.rejects(parallel.dispatch(parallel.currentLead()!.sessionId, reuse), /Room or topic/);
-  const otherRoom = rooms.get('w');
+  const otherRoom = rooms.get('other');
   await otherRoom.send({ text: 'delegate' });
   await assert.rejects(otherRoom.dispatch(otherRoom.currentLead()!.sessionId, reuse), /Room or topic/);
   const review = await room.dispatch(caller, { ...task, provider: 'codex', mode: 'review' });
@@ -2020,14 +2061,15 @@ test('explicit worker reuse rejects incompatible sessions without starting a rep
 });
 
 test('recovery interrupts a persisted redispatch with no new worker turn', async t => {
-  const { room, hub, store, project, reply, attachments, root } = fixture(t);
+  const { rooms, hub, store, project, reply, attachments, root } = fixture(t);
+  const room = rooms.get('w');
   await room.send({ text: 'delegate' });
   const caller = room.currentLead()!.sessionId;
   const task = { mode: 'scout' as const, workspace: project, goal: 'inspect' };
   const first = await room.dispatch(caller, task);
   reply(first.sessionId, 'previous success');
   const reuse = { ...task, sessionId: first.sessionId };
-  const stale = createRoom(store, hub, attachments, join(root, 'room'));
+  const stale = createRoom(store, hub, attachments, join(root, 'room'), 'w');
   const send = t.mock.method(hub, 'sendMessage', () => {});
   const next = await room.dispatch(caller, reuse);
   send.mock.restore();
@@ -2036,7 +2078,7 @@ test('recovery interrupts a persisted redispatch with no new worker turn', async
   } finally { stale.close(); }
   await assert.rejects(room.dispatch(caller, reuse), /unfinished task/);
   room.close();
-  const recovered = createRoom(store, hub, attachments, join(root, 'room'));
+  const recovered = createRoom(store, hub, attachments, join(root, 'room'), 'w');
   try {
     recovered.recover();
     const end = recovered.page().entries.findLast(e => e.kind === 'task.completed')!;
@@ -2264,29 +2306,15 @@ test('Room service approvals bind the action to the lead, workspace and reviewed
   }
   assert.equal(store.listServices().length, 3);
 
-  const update = () => globalClient.callTool({ name: 'update_service', arguments: { id: foreign.id, command: 'pwd' } });
-  const globalUpdate = update();
-  await setImmediate();
-  const [globalCard] = global.state().pendingRequests;
-  assert.ok(globalCard.kind === 'approval');
-  assert.equal((globalCard.input as { workspace: string }).workspace, root);
-  hub.resolvePending(globalCard.id, { kind: 'approval', decision: 'allow_once' });
-  assert.ok(!(await globalUpdate).isError);
-  assert.equal(store.getService(foreign.id)?.command, 'pwd');
-  const removed = update();
-  await setImmediate();
-  const [pending] = global.state().pendingRequests;
-  store.deleteWorkspace('other');
-  hub.resolvePending(pending.id, { kind: 'approval', decision: 'allow_once' });
-  assert.equal((await removed).isError, true);
-  assert.equal((await update()).isError, true);
+  assert.equal((await globalClient.callTool({ name: 'update_service', arguments: { id: foreign.id, command: 'pwd' } })).isError, true);
 });
 
 test('project lead todos use the bound workspace and interrupts require a dispatched worker', async t => {
-  const { rooms, room: global, hub, project, connect } = fixture(t);
+  const { rooms, hub, project, connect } = fixture(t);
   const local = rooms.get('w');
   await local.send({ text: 'Work' });
-  await global.send({ text: 'Work' });
+  const parallel = rooms.get('w', rooms.add('w').id);
+  await parallel.send({ text: 'Work' });
   const lead = local.currentLead()!.sessionId;
   const client = await connect(lead);
   const interrupt = (id: string) => client.callTool({ name: 'interrupt', arguments: { id } });
@@ -2294,7 +2322,7 @@ test('project lead todos use the bound workspace and interrupts require a dispat
   assert.equal(hub.listTodos(false)[0].cwd, project);
   const ordinary = hub.createSession('codex', project);
   assert.ok(!(await client.callTool({ name: 'get_session', arguments: { id: ordinary.id } })).isError);
-  const other = await global.dispatch(global.currentLead()!.sessionId, { workspace: project, mode: 'scout', goal: 'Inspect' });
+  const other = await parallel.dispatch(parallel.currentLead()!.sessionId, { workspace: project, mode: 'scout', goal: 'Inspect' });
   assert.equal((await interrupt(other.sessionId)).isError, true);
   assert.equal((await interrupt(ordinary.id)).isError, true);
   const own = await local.dispatch(lead, { mode: 'scout', goal: 'Inspect' });

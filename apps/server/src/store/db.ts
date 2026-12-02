@@ -472,7 +472,7 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       session.id, session.provider, session.cwd, session.providerSessionId,
       session.status, session.model, session.effort, session.permissionMode,
       session.parentId, session.scheduleId ?? null, sessionInstructions,
-      session.roomKind ?? null, session.roomId ?? (session.roomKind ? globalRoomId : null), session.topicId ?? null, session.roomStartedSeq ?? null, session.roomKind === 'lead' ? session.createdAt : null, session.createdAt, session.updatedAt,
+      session.roomKind ?? null, session.roomId ?? (session.roomKind ? globalRoomId : null), session.topicId ?? null, session.roomStartedSeq ?? null, session.roomKind === 'lead' && session.spawnGranted ? session.createdAt : null, session.createdAt, session.updatedAt,
     );
   }
 

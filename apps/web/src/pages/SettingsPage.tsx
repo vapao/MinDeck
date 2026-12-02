@@ -27,7 +27,7 @@ const instructionFields = [
   {
     key: 'roomInstructions',
     label: 'Room Instructions',
-    help: 'Share personal background across projects and set how leads and advisors discuss topics and delegate work in every Room, including Global Room. Changes apply the next time each member speaks, even in active Rooms. Excludes blind reviewers.',
+    help: 'Share personal background across projects and set how leads and advisors discuss topics and delegate work in project Rooms only. Changes apply the next time each member speaks, even in active Rooms. Excludes blind reviewers.',
   },
 ] as const
 type InstructionKey = (typeof instructionFields)[number]['key']
@@ -653,7 +653,7 @@ export function SettingsPage() {
                 <Switch checked={settings.reviewer.autoReview ?? true} aria-describedby="auto-review-help"
                   onChange={autoReview => void commitServer('reviewer', { reviewer: { autoReview } })} />
               </label>
-              <p id="auto-review-help" className={layout.connectionInfo}>The Room lead sends high-risk changes for an independent, read-only review without asking each time.</p>
+              <p id="auto-review-help" className={layout.connectionInfo}>Project Room leads send high-risk changes for an independent, read-only review without asking each time.</p>
               {sectionErrors.reviewer && <div className={styles.error}>{sectionErrors.reviewer}</div>}
             </section>
             {settings.room && (

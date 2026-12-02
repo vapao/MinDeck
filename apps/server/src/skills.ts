@@ -4,7 +4,7 @@ import { chmod, copyFile, lstat, mkdir, readdir, readFile, realpath, stat } from
 import { homedir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { parseDocument, stringify } from 'yaml';
-import { skillNamePattern, type LocalSkillCandidate, type SkillDetail, type SkillImportBody, type SkillImportResult, type SkillInput, type SkillSummary } from '@mindeck/shared';
+import { globalRoomId, type Session, skillNamePattern, type LocalSkillCandidate, type SkillDetail, type SkillImportBody, type SkillImportResult, type SkillInput, type SkillSummary } from '@mindeck/shared';
 import { HubError } from './hub';
 
 const slug = new RegExp(skillNamePattern);
@@ -223,7 +223,9 @@ export function createSkillLibrary(directory: string, home = homedir()) {
         return [`[MinDeck skill: ${name}]\n${skill.dirPath ? 'Directory: ' + skill.dirPath + '\n' : ''}${skill.content}\n[/MinDeck skill: ${name}]`];
       }).join('\n\n');
     },
-    autoIndex(lead: boolean) {
+    autoIndex({ roomKind, roomId }: Pick<Session, 'roomKind' | 'roomId'>) {
+      const lead = roomKind === 'lead';
+      if (roomKind === 'advisor' || (lead && roomId === globalRoomId)) return '';
       const auto = catalog().filter((s) => s.trigger === 'auto');
       if (!auto.length) return '';
       return ['When a skill matches the task, call get_skill({name}) for its instructions.' + (lead ? ' Pass skill names to workers with room_dispatch(skills).' : ''),
