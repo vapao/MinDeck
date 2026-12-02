@@ -125,6 +125,10 @@ export function createNavigation({ history, url, mobile, changed }: Browser) {
 
   function fromDrawer(path: string) {
     const root = isTabPath(path) ? path : current.root
+    // 冷启动抽屉占用入口本身，离开抽屉时才建立常规移动导航栈。
+    if (current.kind === 'drawer' && !current.rooted) {
+      write({ ...current, kind: 'exit-guard', rooted: true, root }, root, true)
+    }
     if (current.kind === 'exit-guard') push('drawer', root, root)
     else write({ ...current, root }, root, true)
     push('page', root, root)
@@ -165,6 +169,9 @@ export function createNavigation({ history, url, mobile, changed }: Browser) {
   }
   function closeDrawer() {
     if (!afterPop && (current.kind === 'exit-guard' || current.kind === 'drawer')) navigate(current.root)
+  }
+  if (!history.state?.__mindeck && mobile() && currentUrl === '/') {
+    write({ ...current, kind: 'drawer' }, currentUrl, true)
   }
   // 刷新或前进到旧弹层时，表单、预览与回调已卸载，回到所属页面。
   if (current.kind === 'overlay') syncLayers()

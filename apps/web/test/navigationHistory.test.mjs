@@ -29,6 +29,34 @@ function browser(path = '/', mobile = true) {
   }
 }
 
+test('cold mobile root shows the drawer and Back can immediately leave', async () => {
+  const b = browser()
+  b.nav.prepare()
+  assert.deepEqual(b.at(), ['/', 'drawer'])
+  await b.back()
+  assert.equal(b.at()[0], 'external')
+})
+
+test('desktop root and mobile deep links start on their pages', () => {
+  assert.equal(browser('/', false).nav.state().kind, 'page')
+  for (const path of ['/s/deep', '/room', '/settings', '/workspaces']) {
+    assert.equal(browser(path).nav.state().kind, 'page')
+  }
+})
+
+for (const target of ['close', '/', '/sessions']) {
+  test(`cold drawer → ${target} closes, survives refresh, and Back restores the drawer`, async () => {
+    const b = browser()
+    const path = target === 'close' ? '/' : target
+    if (target === 'close') b.nav.closeDrawer()
+    else b.nav.navigate(target, { replace: true })
+    b.refresh()
+    assert.deepEqual(b.at(), [path, 'page'])
+    await b.back()
+    assert.deepEqual(b.at(), [path, 'drawer'])
+  })
+}
+
 for (const mobile of [true, false]) {
   test(`${mobile ? 'mobile' : 'desktop'} detail arrows traverse real parents without bouncing back`, async () => {
     const b = browser('/', mobile)
