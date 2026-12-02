@@ -22,13 +22,10 @@
   border-radius: 12px;
 }
 .thumb {
-  display: grid;
-  place-items: center;
   width: 14px;
   height: 14px;
   border-radius: 50%;
   background: var(--text-2);
-  color: var(--surface);
 }
 .button[aria-checked='true'] .track {
   background: var(--accent);
@@ -37,7 +34,6 @@
 .button[aria-checked='true'] .thumb {
   margin-left: auto;
   background: var(--on-accent);
-  color: var(--accent);
 }
 .button:focus-visible { outline: 1px solid var(--accent-ring); }
 .button:disabled { opacity: 0.42; cursor: default; }

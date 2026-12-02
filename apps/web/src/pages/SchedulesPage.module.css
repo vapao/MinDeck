@@ -109,24 +109,21 @@
   font-weight: 600;
   color: var(--text-strong);
 }
-.pill {
-  flex: none;
-  padding: 1px 7px;
-  border-radius: 9px;
-  background: var(--surface-3);
-  color: var(--text-3);
-  font-size: 11px;
-  font-weight: 500;
-}
-.pill[data-on] {
-  background: var(--ok-bg);
-  color: var(--ok);
-}
 .taskActions {
   flex: none;
   display: flex;
   gap: 2px;
   margin-left: auto;
+  padding-left: 8px;
+}
+@media (max-width: 600px) {
+  .taskHead { flex-wrap: wrap; }
+  .name { flex: 1; }
+  .taskActions {
+    flex-basis: 100%;
+    justify-content: flex-end;
+    padding-left: 0;
+  }
 }
 .meta {
   display: flex;

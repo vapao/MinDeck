@@ -75,7 +75,7 @@
 
 ### 交互态
 
-- Switch 用于表示功能、偏好或授权的启用状态，沿用所在表单的保存与确认时机。Checkbox 用于勾选待办、列表项、群聊成员和工作流启动选项。
+- Switch 用于表示功能、偏好或授权的启用状态，沿用所在表单的保存与确认时机。紧凑工具栏的纯图标位使用图标切换按钮；卡片和列表中的 Switch 与一次性操作按钮通过留白分组。Checkbox 用于勾选待办、列表项、群聊成员和工作流启动选项。
 
 - 带描边的按钮 / 下拉：悬停 `--border-3` + `--surface-2` + `--text-strong`；聚焦 `--accent-ring` 描边 + `0 0 0 2px --accent-bg` 光晕。
 - 无描边的图标按钮 / 列表项：悬停 `--hover`；当前项 `--selected` + 1px 内描边。
@@ -137,7 +137,7 @@ Room 项常驻两行，桌面行高 44px，移动抽屉 48px。13px 名称和 11
 
 Todos（`/todos`）：版式同 Automations，内容列最大 760；顶栏标题 + Open / Done 芯片 + New todo。列表上方一个输入框（回车即加）。行：18px 圆形勾选框（完成后绿底白勾、标题划线变灰）+ 标题（14px 500）/ 备注首行（12px `--text-3`）/ 项目小标签 + 等宽提醒日期（到期琥珀）；桌面行尾是关联会话按钮。点行打开编辑弹窗（标题、备注、项目、提醒日期 + Tomorrow / In 3 days / Next week 快捷芯片）。
 
-Automations（`/schedules`）：顶栏标题 + New task（描边按钮）；内容列最大 960 居中。Scheduled tasks 段：每个任务一张 `--surface` 卡片——名称（14px 600）+ On/Off 小胶囊（On 用 `--ok-bg` / `--ok`）+ 右侧图标按钮（Run now / 开关 / 编辑 / 删除）；两行 12px `--text-3` 元信息（项目、等宽 Provider · 模型、周期、权限模式；等宽 Next / Last）；错误另起一行；底部分隔线下是 Recent runs 芯片（等宽 11px、`--surface-3` 底、6px 状态点）。Upcoming wake-ups 段：每行等宽琥珀时间 + note + 会话标题 + 取消。停用的任务名称与元信息 0.55 透明度。选中项底 `--surface-3`。
+Automations（`/schedules`）：顶栏标题 + New task（描边按钮）；内容列最大 960 居中。Scheduled tasks 段：每个任务一张 `--surface` 卡片——名称（14px 600）+ 启停开关 + 独立操作组（Run now / 编辑 / 删除）；两行 12px `--text-3` 元信息（项目、等宽 Provider · 模型、周期、权限模式；等宽 Next / Last）；错误另起一行；底部分隔线下是 Recent runs 芯片（等宽 11px、`--surface-3` 底、6px 状态点）。Upcoming wake-ups 段：每行等宽琥珀时间 + note + 会话标题 + 取消。停用的任务名称与元信息 0.55 透明度。选中项底 `--surface-3`。
 
 Room 桌面右栏沿用会话侧栏的拖拽把手，默认 380px，范围 280–720px。Room 单独记住宽度和显隐。项目 Room 的页签为 Changes、Files、Services，Services 用运行点。Global Room 以及宽度低于 1024px 的项目 Room 均隐藏右栏及开关。
 

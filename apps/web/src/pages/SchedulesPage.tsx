@@ -83,13 +83,12 @@ export function SchedulesPage() {
               <div key={s.id} className={own.task} data-disabled={s.enabled ? undefined : ''}>
                 <div className={own.taskHead}>
                   <span className={own.name} title={s.name}>{s.name}</span>
-                  <span className={own.pill} data-on={s.enabled || undefined}>{s.enabled ? 'On' : 'Off'}</span>
+                  <Switch checked={s.enabled} onChange={() => toggle.mutate(s)} disabled={toggle.isPending}
+                    aria-label={s.name + ' enabled'} title={s.enabled ? 'Turn off' : 'Turn on'} />
                   <span className={own.taskActions}>
                     <button type="button" className={styles.rowButton} onClick={() => run.mutate(s.id)} disabled={run.isPending} aria-label="Run now" title="Run now (does not change the next run)">
                       <Play size={14} />
                     </button>
-                    <Switch checked={s.enabled} onChange={() => toggle.mutate(s)} disabled={toggle.isPending}
-                      aria-label={s.name + ' enabled'} title={s.enabled ? 'Turn off' : 'Turn on'} />
                     <button type="button" className={styles.rowButton} onClick={() => setEditing(s)} aria-label="Edit" title="Edit">
                       <Pencil size={14} />
                     </button>
