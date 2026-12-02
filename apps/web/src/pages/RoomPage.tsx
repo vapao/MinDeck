@@ -94,18 +94,14 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
   const [createdTopic, setCreatedTopic] = useState<string | null>(null)
   const preferred = linkedTopic ?? localStorage.getItem(key)
   const topics = rooms.data?.find(r => r.roomId === roomId)?.topics
-  const selected = topics?.find(t => t.id === preferred) ?? topics?.at(-1)
+  const target = createdTopic ? topics?.find(t => t.id === createdTopic) : undefined
+  const selected = target ?? topics?.find(t => t.id === preferred) ?? topics?.at(-1)
   useEffect(() => {
-    if (!selected) return
+    if (!selected || (createdTopic && !target)) return
     localStorage.setItem(key, selected.id)
-    if (linkedTopic && linkedTopic !== selected.id) navigate(roomPath(roomId, selected.id), { replace: true })
-  }, [key, roomId, linkedTopic, selected?.id])
-  // 等当前渲染的列表包含新话题后再导航，避免旧列表把 URL 改回原话题。
-  useEffect(() => {
-    if (!createdTopic || !topics?.some(topic => topic.id === createdTopic)) return
-    navigate(roomPath(roomId, createdTopic), { replace: true })
-    setCreatedTopic(null)
-  }, [createdTopic, topics, roomId])
+    if ((createdTopic || linkedTopic) && linkedTopic !== selected.id) navigate(roomPath(roomId, selected.id), { replace: true })
+    if (createdTopic) setCreatedTopic(null)
+  }, [key, roomId, linkedTopic, selected?.id, createdTopic, target])
   const select = (id: string) => {
     setCreatedTopic(null)
     navigate(roomPath(roomId, id), { replace: true })
@@ -200,9 +196,8 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
   const changeTopic = useMutation({
     mutationFn: (id?: string) => id ? api.closeTopic(roomId, id) : api.addTopic(roomId),
     onSuccess: async (result, id) => {
-      if (!id) onCreated(result.id)
+      if (!id || id === topicId) onCreated(result.id)
       await client.invalidateQueries({ queryKey: ['rooms'] })
-      if (id === topicId) select(result.id)
     }
   })
   const fork = useMutation({
@@ -217,7 +212,10 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
   const add = <button className={icons.button} aria-label="Open parallel topic" title="Open parallel topic" disabled={changeTopic.isPending} onClick={() => changeTopic.mutate(undefined)}><Plus size={16} /></button>
   const reset = useMutation({
     mutationFn: () => api.resetRoom(roomId, topicId),
-    onSuccess: async result => { await client.invalidateQueries({ queryKey: ['rooms'] }); select(result.id) },
+    onSuccess: async result => {
+      onCreated(result.id)
+      await client.invalidateQueries({ queryKey: ['rooms'] })
+    },
   })
   const newTopicDisabled = !connected || topics.find(t => t.id === topicId)?.busy || !!room?.tasks.length || !!room?.pendingRequests.length || active.length > 0 || reset.isPending
   const roomName = roomId === globalRoomId ? 'Global' : rooms.data?.find((r) => r.roomId === roomId)?.workspace?.alias ?? room?.workspace?.alias
