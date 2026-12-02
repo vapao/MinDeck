@@ -11,7 +11,7 @@ import { useMediaQuery } from '../session/useMediaQuery'
 import { useAutoHideScrollbar } from '../session/useAutoHideScrollbar'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { QuestionCard } from '../components/QuestionCard'
-import { AssistantMessage } from '../components/AssistantMessage'
+import { AssistantMessage, CopyMessage } from '../components/AssistantMessage'
 import { Loading } from '../components/Loading'
 import { NavigationTitle } from '../components/MobileNavigation'
 import { openNewSession } from '../components/NewSessionDialog'
@@ -214,7 +214,7 @@ function Row({ item, session, active, done }: { item: Item; session: Session | u
           <b>{kind}</b>
           {item.type === 'blocking' && <span className={styles.blocking}>Blocking</span>}
           {session?.title && <span className={styles.rowSource}>{session.title}</span>}
-          <span className={styles.ago}>{item.type === 'todo' ? formatDay(item.todo.remindOn!) : ago(item.createdAt)}</span>
+          <span className={styles.ago}>{item.type === 'todo' ? item.todo.remindOn && formatDay(item.todo.remindOn) : ago(item.createdAt)}</span>
         </span>
         <span className={styles.rowTitle} data-unread={!done || undefined}>{title}</span>
         {line && <span className={styles.rowLine}>{line}</span>}
@@ -230,6 +230,33 @@ function OpenSession({ id }: { id: string }) {
       <ArrowUpRight size={14} />
     </button>
   )
+}
+
+function joinParts(parts: (string | null | undefined)[], separator = '\n\n') {
+  return parts.filter(part => part?.trim()).join(separator)
+}
+
+function copyText(item: Item, cwd: string | undefined, projectName: (cwd: string) => string) {
+  if (item.type === 'report') return joinParts([item.report.title, item.report.body])
+  if (item.type === 'todo') {
+    const { title, note, cwd, remindOn } = item.todo
+    return joinParts([title, note, cwd && projectName(cwd), remindOn])
+  }
+
+  const r = item.request
+  if (r.kind === 'question') {
+    if (r.secret) return joinParts([r.secret.name, r.details, r.secret.shared ? 'Shared' : 'Private to this project'])
+    const questions = r.questions.map(q => joinParts([
+      q.header, q.question, ...q.options.map(o => joinParts([o.label, o.description], ' — ')),
+    ], '\n'))
+    return joinParts([...questions, r.details])
+  }
+
+  const input = r.input as Record<string, unknown>
+  const params = typeof input.command === 'string' ? input.command
+    : typeof input.file_path === 'string' ? input.file_path : JSON.stringify(r.input, null, 2)
+  const context = r.status === 'pending' ? [cwd, r.description ?? r.decisionReason] : []
+  return joinParts([r.toolName, r.title, params, ...context])
 }
 
 function Detail({ item, session, onHandled }: { item: Item; session: Session | undefined; onHandled: () => void }) {
@@ -257,6 +284,8 @@ function Detail({ item, session, onHandled }: { item: Item; session: Session | u
     </div>
   )
 
+  const copy = <CopyMessage key={item.key} text={copyText(item, session?.cwd, projectName)} className={styles.copy} />
+
   if (item.type === 'todo') {
     const t = item.todo
     return (
@@ -264,7 +293,10 @@ function Detail({ item, session, onHandled }: { item: Item; session: Session | u
         {session && source}
         <h2 className={styles.heading}>{t.title}</h2>
         {t.note && <div className={styles.todoNote}>{t.note}</div>}
-        <div className={styles.meta}>{t.cwd ? `${projectName(t.cwd)} · ` : ''}reminder for {formatDay(t.remindOn!)}</div>
+        <div className={styles.meta}>
+          <span>{joinParts([t.cwd && projectName(t.cwd), t.remindOn && `reminder for ${formatDay(t.remindOn)}`], ' · ')}</span>
+          {copy}
+        </div>
         <div className={styles.actions}>
           <button type="button" className={styles.primary} disabled={updateTodo.isPending} onClick={() => updateTodo.mutate({ id: t.id, body: { done: true } })}>Done</button>
           <button type="button" className={styles.compactGhost} disabled={updateTodo.isPending} onClick={() => updateTodo.mutate({ id: t.id, body: { remindOn: localDay(1) } })}>Tomorrow</button>
@@ -283,12 +315,13 @@ function Detail({ item, session, onHandled }: { item: Item; session: Session | u
         {source}
         <h2 className={styles.heading}>{r.title}</h2>
         <AssistantMessage sessionId={sessionId!} text={r.body} streaming={false} />
-        <div className={styles.actions}>
+        <div className={styles.reportFooter}>
           {r.readAt ? <span className={styles.note}>Read {new Date(r.readAt).toLocaleString('en-GB')}</span> : (
             <button type="button" className={styles.primary} disabled={markRead.isPending} onClick={() => markRead.mutate(r.id)}>Mark as read</button>
           )}
-          {markRead.error && <span className={styles.errorText}>{markRead.error.message}</span>}
+          {copy}
         </div>
+        {markRead.error && <span className={styles.errorText}>{markRead.error.message}</span>}
       </>
     )
   }
@@ -301,6 +334,7 @@ function Detail({ item, session, onHandled }: { item: Item; session: Session | u
         {source}
         <ApprovalCard request={r} cwd={session?.cwd ?? ''} state={state} decision={null} resolvedAt={r.resolvedAt} {...pendingProps}
           onResolve={(decision) => resolve.mutate({ id: r.id, body: { kind: 'approval', decision } })} />
+        {copy}
       </>
     )
   }
@@ -323,6 +357,7 @@ function Detail({ item, session, onHandled }: { item: Item; session: Session | u
           {dismiss.error && <span className={styles.errorText}>{dismiss.error.message}</span>}
         </div>
       )}
+      {copy}
     </>
   )
 }
