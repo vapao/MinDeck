@@ -226,8 +226,12 @@
 }
 .roomDetail[data-waiting] { color: var(--accent); }
 .roomTime { color: var(--text-3); font: 11px var(--font-mono); }
-.roomDot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
-.roomDot[data-running] { background: var(--running); }
+.roomDot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.roomSpinner { flex: none; color: var(--running); animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .roomSpinner { animation: none; }
+}
 
 @media (max-width: 1023px) {
   .primary {

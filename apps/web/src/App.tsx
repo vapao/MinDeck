@@ -2,7 +2,7 @@ import { useRoomDraft } from './session/drafts'
 import type { ReactNode } from 'react'
 import { globalRoomId, type RoomSummary } from '@mindeck/shared'
 import { useQuery } from '@tanstack/react-query'
-import { Bell, CalendarClock, LockKeyhole, FolderOpen, Inbox, ListTodo, MessageSquare, Settings } from 'lucide-react'
+import { Bell, CalendarClock, LockKeyhole, FolderOpen, Inbox, ListTodo, Loader2, MessageSquare, Settings } from 'lucide-react'
 import { api, readRetry } from './api'
 import { formatTime, providerName } from './format'
 import { isTabPath, navigate, roomIdFromPath, roomPath, usePathname } from './router'
@@ -167,8 +167,8 @@ function RoomLink({ room, current, mobile, now }: { room?: RoomSummary; current:
     <span className={styles.roomTop}>
       <span className={styles.primaryLabel} title={label}>{label}</span>
       {room && (room.pendingCount > 0 ? <span className={styles.badge} aria-label={room.pendingCount + ' pending'}>{room.pendingCount}</span>
-        : room.running || unread ? <span className={styles.roomDot} data-running={room.running || undefined}
-          role="img" aria-label={room.running ? 'Running' : 'Unread progress'} title={room.running ? 'Running' : 'Unread progress'} />
+        : room.running ? <Loader2 className={styles.roomSpinner} size={12} role="img" aria-label="Running" aria-hidden={false}><title>Running</title></Loader2>
+        : unread ? <span className={styles.roomDot} role="img" aria-label="Unread progress" title="Unread progress" />
         : room.lastEntryAt && <time className={styles.roomTime} dateTime={room.lastEntryAt} title={new Date(room.lastEntryAt).toLocaleString()}>{roomAge(room.lastEntryAt, now)}</time>)}
     </span>
     <span className={styles.roomDetail} data-waiting={!!room?.pendingCount || undefined} title={detail}>{detail}</span>
