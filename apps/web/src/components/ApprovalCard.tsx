@@ -23,7 +23,9 @@ export function ApprovalCard({ request, cwd, state, decision, resolvedAt, busy, 
   const input = request.input as Record<string, unknown>
   const command = typeof input.command === 'string' ? input.command : null
   const filePath = typeof input.file_path === 'string' ? input.file_path : null
-  const headline = state === 'pending' ? 'Approval needed' : state === 'expired' ? 'Approval expired' : `Approval · ${decisionLabel[decision!]}`
+  const topicScope = request.allowScope === 'topic'
+  const resolvedLabel = topicScope && decision === 'allow_session' ? 'Allowed for this topic' : decision && decisionLabel[decision]
+  const headline = state === 'pending' ? 'Approval needed' : state === 'expired' ? 'Approval expired' : `Approval · ${resolvedLabel}`
 
   return (
     <div className={styles.card} data-state={state}>
@@ -64,7 +66,7 @@ export function ApprovalCard({ request, cwd, state, decision, resolvedAt, busy, 
           </button>
           {request.sessionAllowPatterns.length > 0 && (
             <button type="button" className={styles.secondary} disabled={busy} onClick={() => onResolve('allow_session')}>
-              Allow for this session: {request.sessionAllowPatterns.join(', ')}
+              {topicScope ? `Allow ${request.sessionAllowPatterns.join(', ')} for this topic` : `Allow for this session: ${request.sessionAllowPatterns.join(', ')}`}
             </button>
           )}
           <button type="button" className={styles.ghost} disabled={busy} onClick={() => onResolve('deny')}>

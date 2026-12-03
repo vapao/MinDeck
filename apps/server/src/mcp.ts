@@ -496,14 +496,12 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       throw new HubError(409, 'Scheduled task changed while awaiting approval; review the updated task');
     }
   };
-  const isDocumentLead = () => leadRoomId && leadRoomId !== globalRoomId &&
-    rooms?.get(leadRoomId, caller?.topicId ?? undefined).currentLead()?.sessionId === callerId;
-  if (leadRoomId && isDocumentLead()) {
+  if (rooms && leadRoomId && leadRoomId !== globalRoomId && currentLead()) {
     const root = store.getWorkspace(leadRoomId)!.path;
-    function requireDocumentLead() {
+    const requireDocumentLead = () => {
       signal.throwIfAborted();
-      if (!isDocumentLead()) throw new HubError(403, 'Only the current project Room lead can access documents');
-    }
+      return rooms.get(leadRoomId, caller?.topicId ?? undefined).documentPermissionFor(callerId);
+    };
     const pathSchema = z.string().describe('Markdown path relative to the bound project');
     tool('read_doc', {
       description: 'Read lines of a project Markdown document.',
@@ -520,7 +518,10 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
 
     async function changeDocument(path: string, change: { content: string; overwrite: boolean } | { oldText: string; newText: string }) {
       const { abs, info } = await documentPath(root, path);
-      requireDocumentLead();
+      const permission = requireDocumentLead();
+      const requireCurrentPermission = () => {
+        if (requireDocumentLead() !== permission) throw new HubError(403, 'The Room lead changed; request approval again');
+      };
       const editing = 'oldText' in change;
       if (!editing && !change.overwrite && info) throw new HubError(409, 'Document already exists');
       const expected = info ? readDocument(abs) : null;
@@ -538,10 +539,21 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
         preview = documentPreview(content, 4096);
       }
       const action = editing ? 'edit' : expected ? 'overwrite' : 'create';
-      await approve(editing ? 'edit_doc' : 'write_doc', { workspace: root, path, action, preview }, `${action} ${path} in ${root}`);
+      if (!permission.granted) {
+        const resolution = await hub.createPending(callerId, {
+          kind: 'approval', toolName: editing ? 'edit_doc' : 'write_doc', toolUseId: randomUUID(),
+          input: { workspace: root, path, action, preview }, description: `${action} ${path} in ${root}`,
+          allowScope: 'topic', sessionAllowPatterns: ['Markdown changes'], suggestions: [],
+        }, signal);
+        if (resolution?.kind !== 'approval' || (resolution.decision !== 'allow_once' && resolution.decision !== 'allow_session')) {
+          throw new HubError(403, 'The user did not approve this change');
+        }
+        requireCurrentPermission();
+        if (resolution.decision === 'allow_session') permission.granted = true;
+      }
       await hub.withIdleRepository(root, async () => {
         const target = await documentPath(root, path);
-        requireDocumentLead();
+        requireCurrentPermission();
         if (target.abs !== abs) throw new HubError(409, 'Workspace changed while awaiting approval');
         hub.requireRoomExecuteIdle(root);
         writeDocument(target.root, target.abs, content, expected);
@@ -549,11 +561,11 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       return json({ path, action });
     }
     tool('write_doc', {
-      description: 'Create or overwrite a Markdown document only at the user’s explicit request. Requires one-time approval.',
+      description: 'Create or overwrite a Markdown document only at the user’s explicit request. The user can approve once or allow Markdown changes by the current lead for this topic.',
       inputSchema: { path: pathSchema, content: z.string(), overwrite: z.boolean().default(false) },
     }, ({ path, ...change }) => changeDocument(path, change));
     tool('edit_doc', {
-      description: 'Replace a unique literal passage in Markdown only at the user’s explicit request. Requires one-time approval.',
+      description: 'Replace a unique literal passage in Markdown only at the user’s explicit request. The user can approve once or allow Markdown changes by the current lead for this topic.',
       inputSchema: { path: pathSchema, oldText: z.string().min(1), newText: z.string() },
     }, ({ path, ...change }) => changeDocument(path, change));
   }

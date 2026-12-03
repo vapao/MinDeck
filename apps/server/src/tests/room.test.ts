@@ -9,7 +9,7 @@ import { setImmediate } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { providerIds, roomMention, type UsageInfo, type RoomPayloads, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
+import { providerIds, roomMention, type ApprovalDecision, type UsageInfo, type RoomPayloads, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
 import { geminiRoomPermission } from '../providers/gemini';
 import { quotaWindows } from '../providers/gemini/quota';
 import { createSkillLibrary } from '../skills';
@@ -2144,7 +2144,7 @@ test('Project Markdown tools enforce caller, path, approval and snapshot boundar
     assert.equal((await call('edit_doc', { path: 'a.md', oldText, newText: '' })).isError, true);
     assert.deepEqual(room.state().pendingRequests, []);
   }
-  async function decide(name: string, args: Record<string, unknown>, before: (preview: string) => void = () => {}, decision: 'allow_once' | 'allow_session' = 'allow_once') {
+  async function decide(name: string, args: Record<string, unknown>, before: (preview: string) => void = () => {}, decision: ApprovalDecision = 'allow_once') {
     const response = call(name, args);
     let card = room.state().pendingRequests[0];
     for (let i = 0; !card && i < 200; i++) {
@@ -2226,7 +2226,9 @@ test('Project Markdown tools enforce caller, path, approval and snapshot boundar
   assert.equal((await decide('write_doc', swapped, () => symlinkSync(root, join(project, 'swapped')))).isError, true);
   assert.ok(!existsSync(join(root, 'sub')));
   const create = { path: 'new.md', content: 'new' };
-  assert.equal((await decide('write_doc', create, undefined, 'allow_session')).isError, true);
+  assert.equal((await decide('write_doc', create, undefined, 'deny')).isError, true);
+  // @ts-expect-error resolve API 只校验 kind，客户端可能发送非法决议。
+  assert.equal((await decide('write_doc', create, undefined, 'unknown')).isError, true);
   assert.ok(!existsSync(join(project, create.path)));
   assert.equal((await decide('write_doc', create, () => writeFileSync(join(project, create.path), 'first'))).isError, true);
   assert.equal(readFileSync(join(project, create.path), 'utf8'), 'first');
@@ -2235,10 +2237,93 @@ test('Project Markdown tools enforce caller, path, approval and snapshot boundar
   const page = JSON.parse((read.content as { text: string }[])[0].text);
   assert.deepEqual(page, { totalLines: 401, startLine: 3, endLine: 202, truncated: true, content: Array(200).fill('line').join('\n') });
   assert.equal((await call('read_doc', { path: 'a.md', maxLines: 401 })).isError, true);
-  assert.equal((await decide('write_doc', { ...doc, overwrite: true }, () => room.configure({ lead: 'claude' }))).isError, true);
+  const stale = await decide('write_doc', { ...doc, overwrite: true }, () => {
+    room.configure({ lead: 'claude' });
+    room.configure({ lead: 'codex' });
+  }, 'allow_session');
+  assert.equal(stale.isError, true);
   assert.equal(readFileSync(nested, 'utf8'), 'external');
+  assert.equal((await decide('write_doc', { ...doc, overwrite: true }, () => room.configure({ lead: 'claude' }))).isError, true);
   await hidden(lead);
   assert.equal((await call('read_doc', { path: 'a.md' })).isError, true);
+});
+
+test('Markdown approval follows the topic and current lead provider across sessions', async t => {
+  const { rooms, hub, project, connect, reply } = fixture(t);
+  mkdirSync(project);
+  const topic = rooms.get('w');
+  await topic.send({ text: 'Write the notes' });
+  const first = topic.currentLead()!.sessionId;
+  const client = await connect(first);
+  const createPending = hub.createPending;
+  let decision: ApprovalDecision;
+  const approvals = t.mock.method(hub, 'createPending', (...args: Parameters<typeof createPending>) => {
+    const pending = createPending(...args);
+    const [card] = hub.pendingRequests(args[0]);
+    assert.ok(card?.kind === 'approval');
+    assert.equal(card.allowScope, 'topic');
+    assert.deepEqual(card.sessionAllowPatterns, ['Markdown changes']);
+    hub.resolvePending(card.id, { kind: 'approval', decision });
+    return pending;
+  });
+  const write = { name: 'write_doc', arguments: { path: 'notes.md', content: 'first', overwrite: true } };
+  const edit = { name: 'edit_doc', arguments: { path: 'notes.md', oldText: 'first', newText: 'second' } };
+  async function change(client: Client, request: typeof write | typeof edit, approve?: ApprovalDecision) {
+    decision = approve ?? 'deny';
+    const before = approvals.mock.callCount();
+    const result = await client.callTool(request);
+    assert.equal(approvals.mock.callCount() - before, approve ? 1 : 0);
+    assert.equal(!!result.isError, approve === 'deny', JSON.stringify(result.content));
+  }
+
+  await change(client, write, 'allow_once');
+  await change(client, edit, 'allow_session');
+  await change(client, write);
+  await change(client, edit);
+  assert.equal(readFileSync(join(project, 'notes.md'), 'utf8'), 'second');
+  const release = hub.reserveRoomReview(project);
+  try {
+    const blocked = await client.callTool(write);
+    assert.equal(blocked.isError, true);
+    assert.match(JSON.stringify(blocked.content), /current review/);
+  } finally { release(); }
+  reply(first, 'Notes updated');
+  hub.updateSettings({ room: { leadEffort: 'low' } });
+  rooms.settingsChanged(false);
+  await topic.send({ text: 'Continue the notes' });
+  const rotated = topic.currentLead()!.sessionId;
+  assert.notEqual(rotated, first);
+  assert.equal((await client.callTool(write)).isError, true);
+  const current = await connect(rotated);
+  await change(current, write);
+  reply(rotated, 'Continued');
+
+  const fork = rooms.get('w', rooms.fork('w', topic.topicId, topic.page().entries.at(-1)!.seq).id);
+  const fresh = rooms.get('w', rooms.add('w').id);
+  for (const other of [fork, fresh]) {
+    await other.send({ text: 'Write notes here' });
+    const lead = other.currentLead()!.sessionId;
+    await change(await connect(lead), write, 'deny');
+    reply(lead, 'Denied');
+  }
+  await change(current, edit);
+  fresh.configure({ lead: 'claude' });
+  fresh.configure({ lead: 'codex' });
+  await change(current, write, 'allow_session');
+  fresh.configure({ lead: 'claude', enabled: ['claude'] });
+  await topic.send({ text: 'Take over' });
+  const claude = topic.currentLead()!.sessionId;
+  await change(await connect(claude), write, 'deny');
+  reply(claude, 'Denied');
+  fresh.configure({ lead: 'codex', enabled: ['codex'] });
+  await topic.send({ text: 'Resume work' });
+  const returned = topic.currentLead()!.sessionId;
+  const last = await connect(returned);
+  await change(last, write, 'allow_session');
+  reply(returned, 'Finished');
+  rooms.remove('w', topic.topicId, false);
+  assert.equal((await last.callTool(edit)).isError, true);
+  assert.equal(readFileSync(join(project, 'notes.md'), 'utf8'), 'first');
 });
 
 test('Room service approvals bind the action to the lead, workspace and reviewed configuration', async t => {

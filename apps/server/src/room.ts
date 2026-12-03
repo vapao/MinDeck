@@ -29,7 +29,7 @@ function role(provider: RoomProvider, kind: 'lead' | 'advisor', roomId: string) 
   const identity = kind === 'lead' ? '主力' : '参谋';
   if (kind === 'lead' && roomId === globalRoomId) return `你是 MinDeck Room 的 ${name} ${identity}，参与开放式讨论。严禁使用 Provider 原生本地文件、终端或联网工具。`;
   const toolBoundary = kind === 'lead'
-    ? '严禁使用 Provider 原生本地文件、终端或联网工具。可用 read_doc 阅读当前项目的 .md 文档。仅在用户明确要求落盘或修改文档时才可调用 write_doc 或 edit_doc，并逐次申请审批。纯讨论阶段严禁写入。'
+    ? '严禁使用 Provider 原生本地文件、终端或联网工具。可用 read_doc 阅读当前项目的 .md 文档。仅在用户明确要求落盘或修改文档时才可调用 write_doc 或 edit_doc。用户可批准单次操作，也可授权当前 Lead 在本话题内使用这两个工具。纯讨论阶段严禁写入。'
     : boundary;
   return `你是 MinDeck Room 的 ${name} ${identity}。${toolBoundary}` + (kind === 'lead'
     ? 'room_dispatch 仅用于派发已注册项目的代码调查、修改或审核，不要用它代替其他成员在群聊中发言。scout 和 execute 默认使用 Settings 的 Worker。只读调查先派 scout；需要联网核查线上数据、接口、数据库或日志时选 codex。独立审核工作区改动派 review，默认使用 Reviewer，任务只读、无需用户审批。仅当 scout 报告明确的沙箱阻塞（如 Unix socket、SSH agent 或工具必须写临时文件）时，直接改派 execute 继续原核查，在 goal 写明仅可做无副作用的 GET、SELECT 或读日志，严禁修改项目和线上数据，无需再次询问是否联网。同话题的 worker 完成后 30 分钟内且空闲时，可用 room_dispatch 的 sessionId 续派同模式任务，例如按授权提交、推送或执行 update-when-idle，回答 worker 的反问后让它继续，或让原执行者处理同需求返工、审核打回的小修。续派提交、推送或上线收尾时，在 goal 中告诉原执行者：若其本会话刚通过验证，且验证后工作区没有新改动，可复用该结果，无需重复运行测试或构建；若有新改动、处理过冲突或尚未验证，须先验证再收尾。独立 review、跨模式、空闲超过 30 分钟、新需求或上下文过长时，省略 sessionId 并提供完整上下文。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
@@ -101,6 +101,14 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const provider = config().lead;
     return store.roomMembers(topicId).find((m) => m.provider === provider);
   };
+  // 同一话题换底层会话时保留对象；换 Lead 时丢弃对象，等待中的旧审批也随之失效。
+  let documentPermission: { provider: RoomProvider; granted: boolean } | undefined;
+  function documentPermissionFor(callerId: string) {
+    const lead = currentLead();
+    if (released || !lead || lead.sessionId !== callerId) throw new HubError(403, 'Only the current project Room lead can access documents');
+    if (documentPermission?.provider !== lead.provider) documentPermission = { provider: lead.provider, granted: false };
+    return documentPermission;
+  }
   const broadcast = (msg: RoomServerMessage) => { for (const listener of listeners) listener(msg); };
   const publish = (entry: RoomEntry) => broadcast({ type: 'room.entry', entry });
   function memoryProjectId() {
@@ -132,6 +140,10 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     return { roomId, topicId, workspace: boundWorkspace(), hasConversation: store.roomHasConversation(topicId), lastResponder: store.lastRoomResponder(topicId), ...roomOptions(), ...people };
   }
   const refresh = () => { if (listeners.size) broadcast({ type: 'room.state', state: state() }); };
+  function refreshConfig() {
+    if (documentPermission && documentPermission.provider !== config().lead) documentPermission = undefined;
+    refresh();
+  }
   const changed = () => { refresh(); notify(roomId, topicId); };
   const unwatch = (id: string) => { watched.get(id)?.(); watched.delete(id); };
   const actualModel = (s: Session) => (store.latestEvent(s.id, 'session.resumed') ?? store.latestEvent(s.id, 'session.started'))?.payload.model ?? s.model;
@@ -457,7 +469,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
 
   for (const m of store.roomMembers(topicId)) watch(hub.getSession(m.sessionId));
   return {
-    roomId, topicId, refresh,
+    roomId, topicId, refreshConfig, documentPermissionFor,
     topicsChanged(id: string) { broadcast({ type: 'room.topics', roomId, topicId: id }); },
     release(members: ReturnType<Store['roomMembers']>) {
       released = true;
@@ -491,7 +503,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       ...store.recentRoomTasks(topicId),
     ],
     settingsChanged(wasPaused: boolean) {
-      changed();
+      refreshConfig();
+      notify(roomId, topicId);
       if (wasPaused) wakeLead(latestResult());
     },
     page: (before = Number.MAX_SAFE_INTEGER, limit = 40) => store.roomPage(topicId, before, limit),
@@ -503,7 +516,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         if (lead) store.setState(stateKey('lead'), lead);
         if (enabled) store.setState(stateKey('enabled'), roomProviders.filter((p) => enabled.includes(p)));
       });
-      refresh();
+      refreshConfig();
       notify(roomId, topicId, true);
       return config();
     },
@@ -693,6 +706,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       return () => { listeners.delete(send); };
     },
     close() {
+      documentPermission = undefined;
       if (batch) clearBatch();
       deferred.clear();
       for (const stop of watched.values()) stop();
@@ -707,7 +721,7 @@ export function createRooms(store: Store, hub: Hub, attachments: AttachmentStore
   function notify(roomId: string, topicId: string, configChanged = false) {
     for (const other of rooms.values()) {
       if (other.roomId !== roomId || other.topicId === topicId) continue;
-      if (configChanged) other.refresh();
+      if (configChanged) other.refreshConfig();
       other.topicsChanged(topicId);
     }
   }

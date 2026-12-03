@@ -254,8 +254,10 @@ export type PendingRequestBody =
       title?: string;
       description?: string;
       decisionReason?: string;
-      /** "本会话允许 <pattern>" 按钮展示用；为空则不提供该按钮 */
+      /** 持续授权按钮的范围说明；为空则不提供该按钮 */
       sessionAllowPatterns: string[];
+      /** Room 文档按话题授权，其余审批沿用会话范围 */
+      allowScope?: 'topic';
       /** Provider 建议的规则原文，resolve 时原样交还 Provider，UI 不解释 */
       suggestions: unknown[];
     }
