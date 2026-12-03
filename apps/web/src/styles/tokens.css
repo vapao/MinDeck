@@ -56,3 +56,9 @@
   --stream-w: 880px;
   --user-w: 660px;
 }
+
+@media (max-width: 1023px) {
+  :root {
+    --topbar-h: 48px;
+  }
+}
