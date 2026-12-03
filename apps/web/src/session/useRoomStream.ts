@@ -14,11 +14,11 @@ export type RoomReply = {
 type Item = RoomReply | Exclude<RoomEntry, { kind: 'assistant' }>
 type State = {
   room?: RoomState; items: Item[]; first: number; last: number; hasMore: boolean
-  connection: StreamState['connection']; replay: { from: number; to: number; count: number } | null; notFound?: boolean
+  connection: StreamState['connection']; replayed: number; notFound?: boolean
 }
 type Action = RoomServerMessage | { type: 'initial'; data: RoomResponse } | { type: 'older'; page: RoomPage }
-  | { type: 'missing' } | { type: 'offline' } | { type: 'replayed'; from: number; to: number; count: number } | { type: 'dismiss' }
-const initial: State = { items: [], first: 0, last: 0, hasMore: false, connection: 'connecting', replay: null }
+  | { type: 'missing' } | { type: 'offline' }
+const initial: State = { items: [], first: 0, last: 0, hasMore: false, connection: 'connecting', replayed: 0 }
 
 function item(entry: RoomEntry): Item {
   if (entry.kind !== 'assistant') return entry
@@ -45,7 +45,8 @@ function reduce(s: State, a: Action): State {
     case 'room.entry': {
       if (a.entry.seq <= s.last) return s
       const row = item(a.entry)
-      return { ...s, first: s.first || a.entry.seq, last: a.entry.seq, items: row.kind === 'reply' ? mergeReply(s.items, row) : [...s.items, row] }
+      return { ...s, first: s.first || a.entry.seq, last: a.entry.seq, replayed: s.connection === 'reconnecting' ? s.replayed + 1 : s.replayed,
+        items: row.kind === 'reply' ? mergeReply(s.items, row) : [...s.items, row] }
     }
     case 'room.delta': {
       const member = s.room?.members[a.provider]
@@ -65,10 +66,8 @@ function reduce(s: State, a: Action): State {
       }
       return { ...s, room: a.state, connection: 'open', items }
     }
-    case 'offline': return { ...s, connection: 'reconnecting', replay: null }
+    case 'offline': return { ...s, connection: 'reconnecting', replayed: s.connection === 'reconnecting' ? s.replayed : 0 }
     case 'missing': return { ...initial, notFound: true }
-    case 'replayed': return { ...s, replay: { from: a.from, to: a.to, count: a.count } }
-    case 'dismiss': return { ...s, replay: null }
   }
 }
 
@@ -104,20 +103,13 @@ export function useRoomStream(roomId: string, topicId: string) {
     if (!data) return
     dispatch({ type: 'initial', data })
     let latest = data.entries.at(-1)?.seq ?? 0
-    let dismiss: ReturnType<typeof setTimeout>
-    let disconnected = false
-    let after = latest
-    let replayed = 0
     let subscribing = true
     const stream = openStream({
       onOpen(ws) {
         subscribing = true
-        after = latest
-        replayed = 0
-        ws.send(JSON.stringify({ type: 'room.subscribe', roomId, topicId, afterSeq: after }))
+        ws.send(JSON.stringify({ type: 'room.subscribe', roomId, topicId, afterSeq: latest }))
       },
       onDisconnect() {
-        disconnected = true
         dispatch({ type: 'offline' })
       },
       onMessage(msg) {
@@ -140,7 +132,6 @@ export function useRoomStream(roomId: string, topicId: string) {
           }
           latest = msg.entry.seq
           if (!subscribing) void client.invalidateQueries({ queryKey: ['rooms'] })
-          if (disconnected) replayed++
         } else if (msg.type === 'room.delta') {
           if (msg.roomId !== roomId || msg.topicId !== topicId) return
         } else if (msg.type === 'room.state') {
@@ -151,19 +142,10 @@ export function useRoomStream(roomId: string, topicId: string) {
           // 初次快照和重连回放共用一次列表刷新，避免逐条重放触发请求。
           subscribing = false
           void client.invalidateQueries({ queryKey: ['rooms'] })
-          if (disconnected) {
-            disconnected = false
-            dispatch({ type: 'replayed', from: after, to: latest, count: replayed })
-            clearTimeout(dismiss)
-            dismiss = setTimeout(() => dispatch({ type: 'dismiss' }), 5000)
-          }
         }
       },
     })
-    return () => {
-      clearTimeout(dismiss)
-      stream.stop()
-    }
+    return () => stream.stop()
   }, [snapshot.data, roomId, topicId, client, missing])
   const { mutate: markRead } = useMutation({
     mutationFn: (seq: number) => api.readTopic(roomId, topicId, seq),

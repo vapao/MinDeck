@@ -32,7 +32,7 @@ import icons from '../styles/IconButton.module.css'
 import styles from './SessionPage.module.css'
 
 export function SessionPage({ sessionId, requests }: { sessionId: string; requests?: PendingRequest[] }) {
-  const { session, status, model, items, connection, replay, context, turnStartedAt, gone, changesVersion, beforeSeq, loadOlder } = useSessionStream(sessionId)
+  const { session, status, model, items, connection, replayed, context, turnStartedAt, gone, changesVersion, beforeSeq, loadOlder } = useSessionStream(sessionId)
   const queryClient = useQueryClient()
   // 标题由首条消息生成、Provider 可在空会话时切换，snapshot 里的 session 不会跟着更新；列表查询在这些操作后会失效重取，优先从它读
   const sessions = useSessions()
@@ -390,10 +390,9 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
         </div>
       </header>
 
-      <ConnectionBanner connection={connection} replay={replay} />
-
       <div className={styles.body}>
         <div className={styles.conversation}>
+          <ConnectionBanner key={sessionId} connection={connection} replayed={replayed} />
           <main ref={stream} className={styles.stream} onScroll={onScroll}>
             <div ref={column} className={styles.column}>
               {beforeSeq && <button className={styles.earlier} type="button" disabled={older.isPending} onClick={() => older.mutate()}>

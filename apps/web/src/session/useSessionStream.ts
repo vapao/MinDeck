@@ -29,8 +29,8 @@ export type StreamState = {
   lastSeq: number
   /** connecting：首次连接；reconnecting：掉线后自动重连中；open：已连上 */
   connection: 'connecting' | 'reconnecting' | 'open'
-  /** 最近一次重连补齐的事件范围，给 ConnectionBanner 用；几秒后清空 */
-  replay: { from: number; to: number; count: number } | null
+  /** 本次重连实际补齐的事件数，首次加载历史时不计数。 */
+  replayed: number | null
   /** 快照里的待处理请求可能早于首屏，重放结束时按 ID 补齐。 */
   pending: PendingRequest[]
   beforeSeq: number | null
@@ -48,18 +48,15 @@ export type StreamState = {
 
 type Action =
   | { type: 'server'; message: ServerMessage }
-  | { type: 'connection'; value: StreamState['connection'] }
-  | { type: 'replay.dismiss' }
+  | { type: 'offline' }
 
-const initial: StreamState = { session: null, status: 'idle', model: null, items: [], lastSeq: 0, connection: 'connecting', replay: null, pending: [], beforeSeq: null, context: null, turnStartedAt: null, gone: false, changesVersion: 0, nextForkable: true }
+const initial: StreamState = { session: null, status: 'idle', model: null, items: [], lastSeq: 0, connection: 'connecting', replayed: null, pending: [], beforeSeq: null, context: null, turnStartedAt: null, gone: false, changesVersion: 0, nextForkable: true }
 
 function reduce(state: StreamState, action: Action): StreamState {
-  if (action.type === 'connection') return { ...state, connection: action.value }
-  if (action.type === 'replay.dismiss') return { ...state, replay: null }
+  if (action.type === 'offline') return { ...state, connection: 'reconnecting', replayed: state.connection === 'reconnecting' ? state.replayed : null }
   const m = action.message
   switch (m.type) {
     case 'snapshot':
-      // 重连时的 snapshot 记下本地已有的 seq，replay.completed 时据此算出补齐了多少
       return {
         ...(m.history ? m.history.events.reduce(applyEvent, { ...state, nextForkable: m.history.nextForkable }) : state),
         beforeSeq: m.history ? m.history.beforeSeq : state.beforeSeq,
@@ -69,11 +66,12 @@ function reduce(state: StreamState, action: Action): StreamState {
         session: m.session,
         status: m.session.status,
         pending: m.pendingRequests,
-        replay: state.connection === 'reconnecting' ? { from: state.lastSeq, to: state.lastSeq, count: 0 } : null,
+        replayed: m.history ? null : state.replayed ?? 0,
       }
     case 'event':
       if (m.event.seq <= state.lastSeq) return state
-      return applyEvent({ ...state, lastSeq: m.event.seq, replay: state.replay && state.connection !== 'open' ? { ...state.replay, count: state.replay.count + 1 } : state.replay }, m.event)
+      return applyEvent({ ...state, lastSeq: m.event.seq,
+        replayed: state.replayed !== null && state.connection === 'reconnecting' ? state.replayed + 1 : state.replayed }, m.event)
     // 流式片段不占 seq：追加到对应消息上，没见过这条消息就新开一条
     case 'message.delta':
       return { ...state, items: mergeAssistantText(state.items, m.messageId, m.text) }
@@ -89,7 +87,7 @@ function reduce(state: StreamState, action: Action): StreamState {
         if (request.kind === 'approval') items.push({ kind: 'approval', key: request.id, request, state: 'pending', decision: null, resolvedAt: null })
         else items.push({ kind: 'question', key: request.id, request, state: 'pending', answers: null, response: null, resolvedAt: null })
       }
-      return { ...state, items, connection: 'open', lastSeq: m.lastSeq, replay: state.replay && { ...state.replay, to: m.lastSeq } }
+      return { ...state, items, connection: 'open', lastSeq: m.lastSeq }
     }
     default:
       return state
@@ -213,10 +211,9 @@ function sessionStream(sessionId: string) {
       current = reduce(current, action)
       notify()
     }
-    let dismissTimer: ReturnType<typeof setTimeout>
     const stream = openStream({
       onOpen: (ws) => ws.send(JSON.stringify({ type: 'subscribe', sessionId, afterSeq: current.session ? current.lastSeq : null })),
-      onDisconnect: () => dispatch({ type: 'connection', value: 'reconnecting' }),
+      onDisconnect: () => dispatch({ type: 'offline' }),
       onMessage(message) {
         if (message.type === 'snapshot' && message.history) history = message.history.beforeSeq ? message.history.events : []
         if (current.beforeSeq || (message.type === 'snapshot' && message.history?.beforeSeq)) {
@@ -226,14 +223,9 @@ function sessionStream(sessionId: string) {
         }
         dispatch({ type: 'server', message })
         if (message.type === 'session.deleted' || (message.type === 'error' && message.code === 'not_found')) stream.stop()
-        if (message.type === 'replay.completed') {
-          clearTimeout(dismissTimer)
-          dismissTimer = setTimeout(() => dispatch({ type: 'replay.dismiss' }), 5000)
-        }
       },
     })
     return () => {
-      clearTimeout(dismissTimer)
       stream.stop()
       current = initial
       history = []

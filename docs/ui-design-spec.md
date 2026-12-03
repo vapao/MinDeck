@@ -111,7 +111,7 @@ Files 工具栏提供 `FilePlus` / `FolderPlus` 图标，在项目根新建文�
 | `turn.interrupted` | `InterruptedRow` | 虚线边框单行，`--surface-2` 底，方块图标 + "已中断 · 设备 · 时间"。 |
 | `error` | `ErrorCard` | `--danger-bg` 底、`--danger-border` 边，标题 danger，说明 text-2（含可恢复提示）。 |
 | `GET /api/usage`（5s 轮询，不走事件流） | `RateMeter` | 桌面侧栏底部、"项目 / 设置"之上，按 Provider 分组；每条：标签 `5h` / `week` + 4px 进度条（填充 `--text-2`，不用琥珀）+ 等宽 `42%` + 等宽重置倒计时 `2h14m`。周额度条上加一条比进度条高的竖线（`--text`），标出按时间均匀消耗此刻应用到的位置；用量超过竖线时填充和百分比改 `--danger`。 |
-| 连接状态 | `ConnectionBanner` | `--surface-2` 底单行：刷新图标 + "已重新连接 · 回放 n 条事件（seq a → b）"。离线时同样式换文案。 |
+| 连接状态 | `ConnectionBanner` | Session 与 Room 共用单行浮动胶囊，采用 `--surface-2` 底、细边框、轻阴影和琥珀状态点。断线后静默等待 1.5 秒，仍在重连时显示 `Reconnecting…` 和紧凑的 `Retry` 按钮。恢复时若补发 0 条事件，直接收起；实际补发时显示 `Replayed 1 event` 或 `Replayed N events`，2 秒后收起。 |
 | 附件上传 | `AttachmentChip` | `--surface-3` 底、`--border-2` 边、6px 圆角：22px 缩略图 + 等宽文件名 + 大小/进度 + 移除按钮。 |
 | Provider | `ProviderChip` | 等宽、`--border-2` 描边、`--text-2`，内容 `claude · opus-5`。不上色。 |
 
@@ -170,7 +170,7 @@ Room 输入框底栏在 Skill 与 Workflows 之间放置 Members 图标。Member
 - 发送请求期间保留输入内容，发送按钮显示转圈并禁用重复点击，输入框暂时只读；成功回执后才清空。失败时恢复编辑，原文与当前页面的附件保留，输入框上方显示可换行的完整错误与重试提示。桌面同样处理。
 - 会话页：顶栏返回（44px 触控区）+ 标题 + 状态行 + "中断"；消息流 16px 内边距；底栏：提示行 + [相机/相册 44px] [输入框 + 32px 发送]。
 - 有未回答的提问时输入框禁用（`--text-4` 文案"回答上方问题，或输入新指令…"），底栏左侧提示"回答问题后 &lt;Provider&gt; 才会继续"，右侧等宽显示当前 seq。
-- 重连时在顶栏下方插 `ConnectionBanner`。
+- `ConnectionBanner` 悬浮在消息视口顶部居中，出现或收起时消息区和输入区保持原位。胶囊外仍可点击、滚动消息，抽屉与弹窗位于胶囊上方。窄屏保持单行，`Retry` 的触控区域至少 44×44px。
 
 ## 5. 实现约定
 

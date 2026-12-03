@@ -300,7 +300,7 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
       </div>
     </ContentDialog>}
     <div className={styles.body}><div className={styles.chat}>
-    <ConnectionBanner connection={state.connection} replay={state.replay} />
+    <ConnectionBanner connection={state.connection} replayed={state.replayed} />
     <div className={styles.viewport} ref={viewport} onScroll={(e) => {
       const el = e.currentTarget
       pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64

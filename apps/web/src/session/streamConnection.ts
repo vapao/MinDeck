@@ -18,7 +18,7 @@ export function onStreamResume(resume: () => void) {
   }
 }
 
-// 横幅只作用于当前标签页，同时恢复会话 / Room 订阅和该页的通知连接。
+// 手动重试只作用于当前标签页，同时恢复会话 / Room 订阅和该页的通知连接。
 const retryEvent = 'mindeck:retry-streams'
 export function retryStreams() {
   window.dispatchEvent(new Event(retryEvent))
@@ -33,7 +33,7 @@ export function openStream(handlers: {
   let stopped = false
   let attempts = 0
   let started = 0
-  let deadline = 0
+  let probing = false
   let timeout: ReturnType<typeof setTimeout>
   let heartbeat: ReturnType<typeof setInterval>
   let backoff: ReturnType<typeof setTimeout>
@@ -42,7 +42,7 @@ export function openStream(handlers: {
     clearTimeout(timeout)
     clearTimeout(backoff)
     clearInterval(heartbeat)
-    deadline = 0
+    probing = false
     const ws = current
     current = undefined
     if (!ws) return
@@ -59,12 +59,10 @@ export function openStream(handlers: {
 
   function probe(ws: WebSocket, wait: number) {
     if (ws !== current || ws.readyState !== WebSocket.OPEN) return
-    const now = Date.now()
-    // 后台计时器可能被冻结，按原截止时间重算剩余等待；连续 focus 不能延后接管。
-    if (!deadline) ws.send(JSON.stringify({ type: 'ping' }))
-    deadline = Math.min(deadline || Infinity, now + wait)
+    probing = true
+    ws.send(JSON.stringify({ type: 'ping' }))
     clearTimeout(timeout)
-    timeout = setTimeout(() => { if (ws === current) replace(true) }, Math.max(0, deadline - now))
+    timeout = setTimeout(() => { if (ws === current) replace(true) }, wait)
   }
 
   function connect() {
@@ -73,19 +71,19 @@ export function openStream(handlers: {
     current = ws
     started = Date.now()
     const failed = () => { if (ws === current) replace(false) }
-    timeout = setTimeout(failed, 4500)
+    timeout = setTimeout(failed, 8000)
     ws.onclose = ws.onerror = failed
     ws.onopen = () => {
       if (ws !== current) return
       clearTimeout(timeout)
       attempts = 0
-      heartbeat = setInterval(() => probe(ws, 5000), 25_000)
+      heartbeat = setInterval(() => { if (!probing) probe(ws, 10_000) }, 25_000)
       handlers.onOpen(ws)
     }
     ws.onmessage = (event) => {
       if (ws !== current) return
       clearTimeout(timeout)
-      deadline = 0
+      probing = false
       const msg = JSON.parse(event.data) as ServerMessage
       if (msg.type !== 'pong') handlers.onMessage(msg)
     }
@@ -99,8 +97,9 @@ export function openStream(handlers: {
   const removeResume = onStreamResume(() => {
     attempts = 0
     clearTimeout(backoff)
-    if (current?.readyState === WebSocket.OPEN) probe(current, 2800)
-    else if (current?.readyState !== WebSocket.CONNECTING || Date.now() - started >= 1500) replace(true)
+    // 回前台重新发 ping，给当前网络完整的响应窗口。
+    if (current?.readyState === WebSocket.OPEN) probe(current, 6000)
+    else if (current?.readyState !== WebSocket.CONNECTING || Date.now() - started >= 4000) replace(true)
   })
   window.addEventListener(retryEvent, retry)
   connect()

@@ -1,68 +1,60 @@
-.banner {
-  flex: none;
+.pill {
+  position: absolute;
+  z-index: 1;
+  top: 8px;
+  inset-inline: 8px;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  margin-inline: auto;
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 32px;
-  padding: 6px 16px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  padding: 2px 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
+  border-radius: 999px;
+  box-shadow: 0 2px 6px var(--bg);
+  color: var(--text);
   font-size: 12px;
-  color: var(--text-2);
+  white-space: nowrap;
 }
-.banner[data-offline] {
-  color: var(--accent);
+.pill::before {
+  content: '';
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
 }
-.seq {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--text-3);
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .retry {
-  --retry-bg: var(--accent-bg);
+  position: relative;
   flex: none;
-  margin-left: auto;
   min-height: 30px;
   padding: 2px 10px;
   color: var(--accent);
-  background: var(--retry-bg);
+  background: var(--accent-bg);
   border: 1px solid var(--accent-border);
   border-radius: var(--radius-control);
   font: inherit;
   cursor: pointer;
 }
 @media (hover: hover) {
-  .retry:enabled:hover {
-    --retry-bg: var(--accent-bg-2);
+  .retry:hover {
+    background: var(--accent-bg-2);
   }
 }
 @media (max-width: 1023px) {
-  .banner[data-offline] {
-    padding-block: 2px;
-  }
   .retry {
-    position: relative;
-    isolation: isolate;
     min-width: 44px;
-    min-height: 44px;
-    padding-inline: 11px;
-    background: transparent;
-    border: 0;
+    font-size: 13px;
   }
-  .retry::before {
+  .retry::after {
     content: '';
     position: absolute;
-    z-index: -1;
-    inset: 0;
-    margin-block: auto;
-    height: 30px;
-    background: var(--retry-bg);
-    border: 1px solid var(--accent-border);
-    border-radius: inherit;
-    pointer-events: none;
-  }
-  .retry:disabled {
-    opacity: .42;
-    cursor: default;
+    inset: -8px -1px;
   }
 }
