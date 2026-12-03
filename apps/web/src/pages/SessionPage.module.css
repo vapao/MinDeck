@@ -55,6 +55,17 @@
   flex-direction: column;
   gap: 16px;
 }
+.earlier {
+  align-self: center;
+  padding: 4px 12px;
+  min-height: 28px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
 .footer .column:has(> [aria-label='Read aloud player']) { gap: 6px; }
 .footer {
   flex: none;

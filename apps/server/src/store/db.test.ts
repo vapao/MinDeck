@@ -155,3 +155,32 @@ test('hub restart keeps filed inbox questions and expires the rest', () => {
   assert.deepEqual(store.allPending().map((p) => p.id), ['filed']);
   assert.equal(store.getPending('approval')?.status, 'expired');
 });
+
+test('session history pages use visible events, while replay keeps the entire active turn', () => {
+  const store = openStore(':memory:');
+  const id = 'history';
+  const now = new Date().toISOString();
+  store.createSession({ id, provider: 'claude', cwd: '/tmp', providerSessionId: null, status: 'idle', title: null, model: null, effort: null, permissionMode: 'approval', archivedAt: null, parentId: null, createdAt: now, updatedAt: now });
+  const user = () => store.appendEvent(id, { type: 'message.user', payload: { text: 'hello', attachments: [] } });
+  const start = () => store.appendEvent(id, { type: 'turn.started', payload: {} });
+  const tool = () => store.appendEvent(id, { type: 'tool.started', payload: { toolUseId: 't', name: 'read', summary: 'file' } });
+  const end = () => store.appendEvent(id, { type: 'turn.completed', payload: { durationMs: 1, costUsd: 0, reason: 'completed' } });
+  user(); start(); tool(); end();
+  user(); start(); tool();
+  assert.equal(store.activeTurnStart(id), 5);
+  assert.deepEqual(store.sessionReplay(id, 0, 5).map(e => e.seq), [1, 2, 4, 5, 6, 7]);
+  end();
+  store.appendEvent(id, { type: 'context.updated', payload: { tokens: 10 } });
+  assert.equal(store.activeTurnStart(id), null);
+  const recent = store.sessionHistory(id, 10, 3);
+  assert.deepEqual(recent.events.map(e => e.seq), [5, 6, 8]);
+  assert.equal(recent.nextForkable, false);
+  assert.equal(recent.beforeSeq, 5);
+  const older = store.sessionHistory(id, recent.beforeSeq!, 3);
+  assert.deepEqual(older.events.map(e => e.seq), [1, 2, 4]);
+  assert.equal(older.beforeSeq, null);
+  assert.equal(older.nextForkable, true);
+  assert.deepEqual(store.sessionReplay(id, 8, null), []);
+  assert.equal(store.lastSeq(id), 9);
+  store.close();
+});

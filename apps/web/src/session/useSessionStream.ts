@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import type { AgentEvent, ApprovalDecision, Attachment, EventPayloads, InlineWorkflow, MessageSource, PendingRequest, QuestionAnswers, ServerMessage, Session, SessionStatus, TurnEndReason } from '@mindeck/shared'
+import { api } from '../api'
 import { openStream } from './streamConnection'
 
 // 会话页的实时状态 = 对事件流做 reduce（方案 §13.1）。一个 seq 只处理一次，重放与 live 共用同一条路径。
@@ -8,8 +9,7 @@ export type StreamItem =
   /** forkable：这条消息开启了一轮，且上一轮留有分叉锚点，可以从它之前分叉 / 回退 */
   | { kind: 'workflow'; key: string; at: string; started: EventPayloads['workflow.started']; completed?: EventPayloads['workflow.completed'] }
   | { kind: 'user'; key: string; seq: number; text: string; attachments: Attachment[]; source?: MessageSource; workflow?: InlineWorkflow; at: string; forkable: boolean }
-  /** endsReply：一轮中途答完一段的最后一条回复，折叠时和整轮的最后一条一样保持可见 */
-  | { kind: 'assistant'; key: string; messageId: string; text: string; streaming: boolean; seq?: number; endsReply?: boolean }
+  | { kind: 'assistant'; key: string; messageId: string; text: string; streaming: boolean; seq?: number }
   /** done 为 false 表示还在跑；服务端不保存工具输出，卡片只显示做了什么 */
   | { kind: 'tool'; key: string; toolUseId: string; name: string; summary: string; done: boolean; isError: boolean; at: string }
   | { kind: 'error'; key: string; seq: number; message: string; at: string; forkable: boolean }
@@ -30,9 +30,10 @@ export type StreamState = {
   /** connecting：首次连接；reconnecting：掉线后自动重连中；open：已连上 */
   connection: 'connecting' | 'reconnecting' | 'open'
   /** 最近一次重连补齐的事件范围，给 ConnectionBanner 用；几秒后清空 */
-  replay: { from: number; to: number } | null
-  /** snapshot 里仍在等待的请求 id；重放结束后据此把陈旧的 pending 卡片标成已过期 */
-  livePendingIds: string[]
+  replay: { from: number; to: number; count: number } | null
+  /** 快照里的待处理请求可能早于首屏，重放结束时按 ID 补齐。 */
+  pending: PendingRequest[]
+  beforeSeq: number | null
   /** 最近一次模型调用的上下文 token 数；还没跑过为 null */
   context: number | null
   /** 当前这一轮的开始时间，给底部"处理中"计时用；没有在跑的轮次为 null */
@@ -50,7 +51,7 @@ type Action =
   | { type: 'connection'; value: StreamState['connection'] }
   | { type: 'replay.dismiss' }
 
-const initial: StreamState = { session: null, status: 'idle', model: null, items: [], lastSeq: 0, connection: 'connecting', replay: null, livePendingIds: [], context: null, turnStartedAt: null, gone: false, changesVersion: 0, nextForkable: true }
+const initial: StreamState = { session: null, status: 'idle', model: null, items: [], lastSeq: 0, connection: 'connecting', replay: null, pending: [], beforeSeq: null, context: null, turnStartedAt: null, gone: false, changesVersion: 0, nextForkable: true }
 
 function reduce(state: StreamState, action: Action): StreamState {
   if (action.type === 'connection') return { ...state, connection: action.value }
@@ -60,15 +61,19 @@ function reduce(state: StreamState, action: Action): StreamState {
     case 'snapshot':
       // 重连时的 snapshot 记下本地已有的 seq，replay.completed 时据此算出补齐了多少
       return {
-        ...state,
+        ...(m.history ? m.history.events.reduce(applyEvent, { ...state, nextForkable: m.history.nextForkable }) : state),
+        beforeSeq: m.history ? m.history.beforeSeq : state.beforeSeq,
+        lastSeq: m.history?.events.at(-1)?.seq ?? state.lastSeq,
+        model: m.model,
+        context: m.context,
         session: m.session,
         status: m.session.status,
-        livePendingIds: m.pendingRequests.map((r) => r.id),
-        replay: state.connection === 'reconnecting' ? { from: state.lastSeq, to: state.lastSeq } : null,
+        pending: m.pendingRequests,
+        replay: state.connection === 'reconnecting' ? { from: state.lastSeq, to: state.lastSeq, count: 0 } : null,
       }
     case 'event':
       if (m.event.seq <= state.lastSeq) return state
-      return applyEvent({ ...state, lastSeq: m.event.seq }, m.event)
+      return applyEvent({ ...state, lastSeq: m.event.seq, replay: state.replay && state.connection !== 'open' ? { ...state.replay, count: state.replay.count + 1 } : state.replay }, m.event)
     // 流式片段不占 seq：追加到对应消息上，没见过这条消息就新开一条
     case 'message.delta':
       return { ...state, items: mergeAssistantText(state.items, m.messageId, m.text) }
@@ -76,17 +81,16 @@ function reduce(state: StreamState, action: Action): StreamState {
       return { ...state, gone: true }
     case 'error':
       return m.code === 'not_found' ? { ...state, gone: true } : state
-    case 'replay.completed':
-      return {
-        ...state,
-        connection: 'open',
-        replay: state.replay && { ...state.replay, to: state.lastSeq },
-        items: state.items.map((it) =>
-          (it.kind === 'approval' || it.kind === 'question') && it.state === 'pending' && !state.livePendingIds.includes(it.request.id)
-            ? { ...it, state: 'expired' }
-            : it,
-        ),
+    case 'replay.completed': {
+      const visible = state.session?.status === 'error' || state.session?.status === 'idle' ? conversationItems(state.items) : state.items
+      const items = visible.filter(it => !((it.kind === 'approval' || it.kind === 'question') && it.state === 'pending' && !state.pending.some(p => p.id === it.request.id)))
+      for (const request of state.pending) {
+        if (items.some(it => it.key === request.id)) continue
+        if (request.kind === 'approval') items.push({ kind: 'approval', key: request.id, request, state: 'pending', decision: null, resolvedAt: null })
+        else items.push({ kind: 'question', key: request.id, request, state: 'pending', answers: null, response: null, resolvedAt: null })
       }
+      return { ...state, items, connection: 'open', lastSeq: m.lastSeq, replay: state.replay && { ...state.replay, to: m.lastSeq } }
+    }
     default:
       return state
   }
@@ -99,6 +103,10 @@ function mergeAssistantText(items: StreamItem[], messageId: string, text: string
   if (i === -1) return [...items, { kind: 'assistant', key: messageId, messageId, text, seq, streaming: !done }]
   const cur = items[i] as Extract<StreamItem, { kind: 'assistant' }>
   return items.toSpliced(i, 1, { ...cur, text: done ? text : cur.text + text, seq, streaming: !done })
+}
+
+function conversationItems(items: StreamItem[]) {
+  return items.filter(it => it.kind !== 'tool' && !((it.kind === 'approval' || it.kind === 'question') && it.state !== 'pending'))
 }
 
 function applyEvent(state: StreamState, e: AgentEvent): StreamState {
@@ -122,7 +130,7 @@ function applyEvent(state: StreamState, e: AgentEvent): StreamState {
       }
     case 'tool.completed': {
       const i = items.findIndex((it) => it.kind === 'tool' && it.toolUseId === e.payload.toolUseId)
-      if (i === -1) return state
+      if (i === -1) return { ...state, changesVersion: state.changesVersion + 1 }
       const cur = items[i] as Extract<StreamItem, { kind: 'tool' }>
       return { ...state, changesVersion: state.changesVersion + 1, items: items.toSpliced(i, 1, { ...cur, done: true, isError: e.payload.isError }) }
     }
@@ -150,12 +158,8 @@ function applyEvent(state: StreamState, e: AgentEvent): StreamState {
       const started = last?.kind === 'user' && last.seq === e.seq - 1 ? items.toSpliced(-1, 1, { ...last, forkable: state.nextForkable }) : items
       return { ...state, turnStartedAt: e.createdAt, nextForkable: false, items: started }
     }
-    case 'reply.completed': {
-      const i = items.findLastIndex((it) => it.kind === 'assistant')
-      return i === -1 ? state : { ...state, items: items.toSpliced(i, 1, { ...(items[i] as Extract<StreamItem, { kind: 'assistant' }>), endsReply: true }) }
-    }
     case 'turn.failed':
-      return { ...state, turnStartedAt: null, nextForkable: !!e.payload.anchor, items: [...items, { kind: 'error', key: `e${e.seq}`, seq: e.seq, message: e.payload.message, at: e.createdAt, forkable: !!e.payload.anchor }] }
+      return { ...state, turnStartedAt: null, nextForkable: !!e.payload.anchor, items: [...conversationItems(items), { kind: 'error', key: `e${e.seq}`, seq: e.seq, message: e.payload.message, at: e.createdAt, forkable: !!e.payload.anchor }] }
     case 'error':
       return { ...state, items: [...items, { kind: 'error', key: `e${e.seq}`, seq: e.seq, message: e.payload.message, at: e.createdAt, forkable: false }] }
     case 'turn.completed': {
@@ -167,13 +171,15 @@ function applyEvent(state: StreamState, e: AgentEvent): StreamState {
         turnStartedAt: null,
         nextForkable: !!e.payload.anchor,
         changesVersion: state.changesVersion + 1,
-        items: [...items, { kind: 'turn', key: `t${e.seq}`, seq: e.seq, reply, reason: e.payload.reason, durationMs: e.payload.durationMs, at: e.createdAt, forkable: !!e.payload.anchor }],
+        items: [...conversationItems(items), { kind: 'turn', key: `t${e.seq}`, seq: e.seq, reply, reason: e.payload.reason, durationMs: e.payload.durationMs, at: e.createdAt, forkable: !!e.payload.anchor }],
       }
     }
     case 'context.updated':
       return { ...state, context: e.payload.tokens }
     case 'session.status':
-      return { ...state, status: e.payload.status }
+      return e.payload.status === 'error'
+        ? { ...state, status: 'error', turnStartedAt: null, items: conversationItems(items) }
+        : { ...state, status: e.payload.status }
     case 'session.started':
     case 'session.resumed':
       return { ...state, model: e.payload.model }
@@ -184,16 +190,40 @@ function applyEvent(state: StreamState, e: AgentEvent): StreamState {
 
 function sessionStream(sessionId: string) {
   let current = initial
+  let history: AgentEvent[] = []
+  // 分页可能切在工作流、分叉点或回复中间。向上翻页后从新页边界重新配对。
+  let tail: ServerMessage[] = []
+  let publish = () => {}
+  async function loadOlder(beforePrepend: () => void) {
+    const before = current.beforeSeq
+    if (!before) return
+    const page = await api.sessionHistory(sessionId, before)
+    if (current.beforeSeq !== before) return
+    beforePrepend()
+    history = [...page.events, ...history]
+    const base = history.reduce(applyEvent, { ...initial, nextForkable: page.nextForkable })
+    const merged = tail.reduce((s, message) => reduce(s, { type: 'server', message }), base)
+    current = { ...current, items: merged.items, nextForkable: merged.nextForkable, beforeSeq: page.beforeSeq }
+    if (!page.beforeSeq) { history = []; tail = [] }
+    publish()
+  }
   function subscribe(notify: () => void) {
+    publish = notify
     const dispatch = (action: Action) => {
       current = reduce(current, action)
       notify()
     }
     let dismissTimer: ReturnType<typeof setTimeout>
     const stream = openStream({
-      onOpen: (ws) => ws.send(JSON.stringify({ type: 'subscribe', sessionId, afterSeq: current.lastSeq })),
+      onOpen: (ws) => ws.send(JSON.stringify({ type: 'subscribe', sessionId, afterSeq: current.session ? current.lastSeq : null })),
       onDisconnect: () => dispatch({ type: 'connection', value: 'reconnecting' }),
       onMessage(message) {
+        if (message.type === 'snapshot' && message.history) history = message.history.beforeSeq ? message.history.events : []
+        if (current.beforeSeq || (message.type === 'snapshot' && message.history?.beforeSeq)) {
+          const last = tail.at(-1)
+          if (message.type === 'message.delta' && last?.type === 'message.delta' && message.messageId === last.messageId) last.text += message.text
+          else tail.push(message.type === 'snapshot' ? { ...message, history: null } : { ...message })
+        }
         dispatch({ type: 'server', message })
         if (message.type === 'session.deleted' || (message.type === 'error' && message.code === 'not_found')) stream.stop()
         if (message.type === 'replay.completed') {
@@ -206,12 +236,14 @@ function sessionStream(sessionId: string) {
       clearTimeout(dismissTimer)
       stream.stop()
       current = initial
+      history = []
+      tail = []
     }
   }
-  return { subscribe, snapshot: () => current }
+  return { subscribe, loadOlder, snapshot: () => current }
 }
 
-export function useSessionStream(sessionId: string): StreamState {
+export function useSessionStream(sessionId: string) {
   const stream = useMemo(() => sessionStream(sessionId), [sessionId])
-  return useSyncExternalStore(stream.subscribe, stream.snapshot)
+  return { ...useSyncExternalStore(stream.subscribe, stream.snapshot), loadOlder: stream.loadOlder }
 }

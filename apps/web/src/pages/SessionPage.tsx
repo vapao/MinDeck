@@ -1,5 +1,5 @@
 import { useChatViewport } from '../session/useChatViewport'
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type UIEvent } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type UIEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListTree, MessagesSquare, ChevronLeft, CornerLeftUp, GitBranch, Network, Trash2 } from 'lucide-react'
 import { Loading } from '../components/Loading'
@@ -9,7 +9,7 @@ import { formatEffort, formatModel, formatTokens, providerName } from '../format
 import { goBack, navigate } from '../router'
 import { useSessionStream, type StreamItem } from '../session/useSessionStream'
 import { saveDraft } from '../session/drafts'
-import { groupTools, layout, type Entry } from '../session/layout'
+import { layout, type Entry } from '../session/layout'
 import { useMediaQuery } from '../session/useMediaQuery'
 import { useAutoHideScrollbar } from '../session/useAutoHideScrollbar'
 import { confirmDeleteSession, leaveSession, useSessions } from '../session/useSessions'
@@ -20,7 +20,6 @@ import { UserMessage } from '../components/UserMessage'
 import { ReadAloudBar } from '../components/ReadAloud'
 import { AssistantMessage } from '../components/AssistantMessage'
 import { ToolGroup } from '../components/ToolCard'
-import { ProcessBlock } from '../components/ProcessBlock'
 import { ErrorCard } from '../components/ErrorCard'
 import { ForkLinks, TurnHistoryButton, TurnRow, WorkingRow } from '../components/TurnRow'
 import { ConnectionBanner } from '../components/ConnectionBanner'
@@ -33,7 +32,7 @@ import icons from '../styles/IconButton.module.css'
 import styles from './SessionPage.module.css'
 
 export function SessionPage({ sessionId, requests }: { sessionId: string; requests?: PendingRequest[] }) {
-  const { session, status, model, items, connection, replay, context, turnStartedAt, gone, changesVersion } = useSessionStream(sessionId)
+  const { session, status, model, items, connection, replay, context, turnStartedAt, gone, changesVersion, beforeSeq, loadOlder } = useSessionStream(sessionId)
   const queryClient = useQueryClient()
   // 标题由首条消息生成、Provider 可在空会话时切换，snapshot 里的 session 不会跟着更新；列表查询在这些操作后会失效重取，优先从它读
   const sessions = useSessions()
@@ -164,6 +163,7 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) follow.current = true
     else if (el.scrollTop < anchor.current) follow.current = false
     anchor.current = el.scrollTop
+    if (el.scrollTop < 64 && !follow.current && beforeSeq && !older.isPending && !older.isError) older.mutate()
   }
   // 跟随底部按"高度变了"而不是"事件来了"触发：流式文本、处理中行、卡片出现、底部状态栏换行挤压可视区都算
   useEffect(() => {
@@ -182,10 +182,12 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
     follow.current = true
     anchor.current = 0
     positioned.current = false
+    olderAnchor.current = null
+    older.reset()
   }, [sessionId])
   useLayoutEffect(() => {
     if (positioned.current || session?.id !== sessionId || connection !== 'open') return
-    // 历史回放中过程块折叠会让 scrollTop 回退，不能把它当作用户上翻而漏掉首次定位。
+    // 首屏历史与进行中轮次全部到达后再定位到底部。
     const el = stream.current!
     follow.current = true
     el.scrollTop = el.scrollHeight
@@ -193,21 +195,24 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
     positioned.current = true
   }, [sessionId, session?.id, connection])
 
-  // 已结束轮次的过程块默认折叠；展开的记在这里（按块 key），换会话清空
-  const [opened, setOpened] = useState<Set<string>>(() => new Set())
-  useEffect(() => setOpened(new Set()), [sessionId])
   const entries = useMemo(() => layout(items), [items])
-  const toggleProcess = (key: string) => {
-    // 展开 / 收起改变的是历史区域的高度，不该把视口拽到底部
-    follow.current = false
-    setOpened((s) => {
-      const next = new Set(s)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }
-
+  const olderAnchor = useRef<{ before: number; height: number; top: number } | null>(null)
+  const older = useMutation({
+    mutationFn: () => loadOlder(() => {
+      const el = stream.current!
+      follow.current = false
+      olderAnchor.current = { before: beforeSeq!, height: el.scrollHeight, top: el.scrollTop }
+    }),
+    onError: (err) => dialog.alert({ title: 'Could not load earlier messages', message: err.message }),
+  })
+  useLayoutEffect(() => {
+    const saved = olderAnchor.current
+    if (!saved || saved.before === beforeSeq) return
+    olderAnchor.current = null
+    const el = stream.current!
+    el.scrollTop = saved.top + el.scrollHeight - saved.height
+    anchor.current = el.scrollTop
+  }, [beforeSeq])
   const running = status === 'running' || status === 'waiting_user'
   // snapshot 到达前先按 claude 渲染，随后被真实 provider 覆盖
   const provider = info?.provider ?? 'claude'
@@ -353,12 +358,6 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
       switch (e.kind) {
         case 'tools':
           return <ToolGroup key={e.key} items={e.items} />
-        case 'process':
-          return (
-            <ProcessBlock key={e.key} steps={e.steps} tools={e.tools} open={opened.has(e.key)} onToggle={() => toggleProcess(e.key)}>
-              {renderEntries(groupTools(e.items))}
-            </ProcessBlock>
-          )
         default:
           return renderItem(e)
       }
@@ -397,6 +396,9 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
         <div className={styles.conversation}>
           <main ref={stream} className={styles.stream} onScroll={onScroll}>
             <div ref={column} className={styles.column}>
+              {beforeSeq && <button className={styles.earlier} type="button" disabled={older.isPending} onClick={() => older.mutate()}>
+                {older.isPending ? 'Loading…' : 'Load earlier messages'}
+              </button>}
               {connection !== 'open' && entries.length === 0 && (
                 <Loading label="Loading conversation…" />
               )}

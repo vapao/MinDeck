@@ -11,6 +11,9 @@ export type Store = ReturnType<typeof openStore>;
 /** pid 是服务进程组的组长；startedAt 是它在 ps 里的启动时间，用来识别 pid 是否已被别的进程复用 */
 export type ServiceRow = ServiceConfig & { id: string; workspaceId: string; pid: number | null; startedAt: string | null; createdAt: string };
 
+const conversationTypes = "('message.user','message.completed','turn.started','turn.completed','turn.failed','error','workflow.started','workflow.completed')";
+const turnBoundaryTypes = "('turn.started','turn.completed','turn.failed')";
+
 const nonUserRoomKinds = "('assistant'),('task.started'),('task.completed'),('error')";
 
 function roomPreview(entry: RoomEntry): string | null {
@@ -740,6 +743,34 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
           SELECT 1 FROM events done WHERE done.session_id = start.session_id AND done.type = 'workflow.completed'
             AND json_extract(done.payload, '$.childSessionId') = json_extract(start.payload, '$.childSessionId')
         )`).all().map((row) => rowToEvent(row) as AgentEvent<'workflow.started'>);
+    },
+    sessionHistory(id: string, before: number, limit = 40) {
+      const events = db.prepare(`SELECT * FROM events WHERE session_id=? AND seq<? AND type IN ${conversationTypes}
+        ORDER BY seq DESC LIMIT ?`).all(id, before, limit + 1).map(rowToEvent);
+      const hasOlder = events.length > limit;
+      if (hasOlder) events.pop();
+      events.reverse();
+      const first = events[0]?.seq ?? before;
+      const previous = db.prepare(`SELECT type, json_extract(payload,'$.anchor') AS anchor FROM events
+        WHERE session_id=? AND seq<? AND type IN ${turnBoundaryTypes} ORDER BY seq DESC LIMIT 1`).get(id, first);
+      return { events, beforeSeq: hasOlder ? first : null, nextForkable: !previous || !!previous.anchor };
+    },
+    sessionModel(id: string) {
+      const row = db.prepare(`SELECT json_extract(payload,'$.model') AS model FROM events WHERE session_id=?
+        AND type IN ('session.started','session.resumed') ORDER BY seq DESC LIMIT 1`).get(id);
+      return row?.model as string | undefined;
+    },
+    activeTurnStart(id: string) {
+      const row = db.prepare(`SELECT seq,type FROM events WHERE session_id=? AND type IN ${turnBoundaryTypes} ORDER BY seq DESC LIMIT 1`).get(id);
+      // 开轮的用户消息紧邻 turn.started，一起恢复以保留分叉入口。
+      if (row?.type !== 'turn.started') return null;
+      const seq = Number(row.seq);
+      const previous = db.prepare('SELECT type FROM events WHERE session_id=? AND seq=?').get(id, seq - 1);
+      return previous?.type === 'message.user' ? seq - 1 : seq;
+    },
+    sessionReplay(id: string, after: number, activeStart: number | null) {
+      return db.prepare(`SELECT * FROM events WHERE session_id=? AND seq>? AND
+        (type IN ${conversationTypes} OR seq>=?) ORDER BY seq`).all(id, after, activeStart).map(rowToEvent);
     },
     eventsAfter(sessionId: string, afterSeq: number): AgentEvent[] {
       return selectEventsAfter.all(sessionId, afterSeq).map(rowToEvent);

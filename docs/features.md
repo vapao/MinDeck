@@ -11,6 +11,8 @@
 5. Codex Provider：app-server stdio adapter 映射到同一套事件；审批 / requestUserInput / localImage。
 6. Tailscale Serve、launchd、PWA manifest、移动端、断线重连。
 
+Session 首屏显示最近 40 条对话及轮次、工作流事件。上翻可继续加载，每页 40 条。进行中的轮次额外完整恢复工具进度，跨轮等待的审批和问答由快照补齐。断线后从服务端上次扫描到的 seq 继续。
+
 桌面安装的 PWA 支持 Window Controls Overlay：会话栏并入系统标题栏，避开窗口控件与 Chrome 菜单，空白处可拖动，按钮可点击。非会话页保留拖动区域；窄窗口预留系统标题栏。普通浏览器、手机与关闭覆盖模式时保持原布局。
 
 ## 切片 7：易用性

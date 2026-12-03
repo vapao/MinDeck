@@ -715,10 +715,12 @@ export type RoomServerMessage =
 
 // ---- WebSocket ----
 
+export type SessionHistoryPage = { events: AgentEvent[]; beforeSeq: number | null; nextForkable: boolean };
+
 export type ClientMessage =
   | { type: 'room.subscribe'; topicId?: string; roomId?: string; afterSeq: number }
   | { type: 'room.unsubscribe' }
-  | { type: 'subscribe'; sessionId: string; afterSeq: number }
+  | { type: 'subscribe'; sessionId: string; afterSeq: number | null }
   | { type: 'unsubscribe'; sessionId: string }
   | { type: 'ping' }
   /** 页面在线状态，变了就报；决定要不要推送到手机。locked 只在电脑授权了锁屏检测（IdleDetector）时可能为 true */
@@ -731,7 +733,7 @@ export type Notice = {
 
 export type ServerMessage =
   | RoomServerMessage
-  | { type: 'snapshot'; session: Session; pendingRequests: PendingRequest[]; lastSeq: number }
+  | { type: 'snapshot'; session: Session; pendingRequests: PendingRequest[]; model: string | null; context: number | null; history: SessionHistoryPage | null }
   | { type: 'event'; event: AgentEvent }
   | MessageDelta
   | { type: 'replay.completed'; lastSeq: number }

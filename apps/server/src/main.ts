@@ -271,6 +271,12 @@ app.patch('/api/settings', (req) => {
   return hub.settings();
 });
 
+app.get<{ Params: { id: string }; Querystring: { beforeSeq: number } }>('/api/sessions/:id/history', {
+  schema: { querystring: { type: 'object', required: ['beforeSeq'], properties: { beforeSeq: { type: 'integer', minimum: 1 } } } },
+}, (req) => {
+  hub.getSession(req.params.id);
+  return store.sessionHistory(req.params.id, req.query.beforeSeq);
+});
 app.get('/api/usage', (): UsageResponse => hub.usage);
 
 app.get('/api/sessions', () => hub.listSessions());
@@ -535,6 +541,9 @@ app.get('/ws', { websocket: true, preValidation: (req, reply, done) => (checkOri
         subscriptions.delete(msg.sessionId);
         return;
       case 'subscribe': {
+        if (msg.afterSeq !== null && (!Number.isSafeInteger(msg.afterSeq) || msg.afterSeq < 0)) {
+          return send({ type: 'error', code: 'bad_cursor', message: 'Invalid session cursor' });
+        }
         subscriptions.get(msg.sessionId)?.();
         let session;
         try {
@@ -543,9 +552,15 @@ app.get('/ws', { websocket: true, preValidation: (req, reply, done) => (checkOri
           return send({ type: 'error', code: 'not_found', message: (err as Error).message });
         }
         // 快照 → 从 afterSeq 重放 → 挂上 live 监听。全程同步，中间不会漏掉新事件。
-        send({ type: 'snapshot', session, pendingRequests: hub.pendingRequests(msg.sessionId), lastSeq: hub.lastSeq(msg.sessionId) });
-        for (const event of hub.eventsAfter(msg.sessionId, msg.afterSeq)) send({ type: 'event', event });
-        send({ type: 'replay.completed', lastSeq: hub.lastSeq(msg.sessionId) });
+        const id = session.id;
+        const lastSeq = store.lastSeq(id);
+        const activeStart = session.status === 'running' || session.status === 'waiting_user' ? store.activeTurnStart(id) : null;
+        const history = msg.afterSeq === null ? store.sessionHistory(id, activeStart ?? lastSeq + 1) : null;
+        send({ type: 'snapshot', session, pendingRequests: hub.pendingRequests(id), history, model: store.sessionModel(id) ?? null,
+          context: store.latestEvent(id, 'context.updated')?.payload.tokens ?? null });
+        const after = msg.afterSeq ?? (activeStart === null ? lastSeq : activeStart - 1);
+        for (const event of store.sessionReplay(id, after, activeStart)) send({ type: 'event', event });
+        send({ type: 'replay.completed', lastSeq });
         subscriptions.set(
           msg.sessionId,
           hub.subscribe(msg.sessionId, send, () => {

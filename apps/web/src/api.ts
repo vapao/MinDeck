@@ -1,4 +1,4 @@
-import type { PatchSettingsBody, TtsRequest, TtsResponse, LocalSkillCandidate, SkillDetail, SkillImportResult, SkillInput } from '@mindeck/shared'
+import type { SessionHistoryPage, PatchSettingsBody, TtsRequest, TtsResponse, LocalSkillCandidate, SkillDetail, SkillImportResult, SkillInput } from '@mindeck/shared'
 import type { ProjectFilesResponse, CreateServiceBody, ListServicesResponse, Service, ServiceLogResponse, UpdateServiceBody, CreateSessionBody, CreateSessionResponse, CreateWorkspaceBody, DeleteSessionResponse, DiffResponse, EntriesResponse, ForkSessionBody, ForkSessionResponse, InterruptResponse, ListChangesResponse, ListDirsResponse, ListSessionsResponse, ListWorkspacesResponse, ResolvePendingBody, ResolvePendingResponse, SendMessageBody, SendMessageResponse, SettingsResponse, SkillsResponse, UpdateSessionBody, UpdateSessionResponse, UpdateSettingsBody, UpdateWorkspaceBody, UploadAttachmentResponse, UsageResponse, Workspace } from '@mindeck/shared'
 import type { CreateTodoBody, InboxResponse, ListTodosResponse, Todo, UpdateTodoBody, ListSchedulesResponse, ListWakeupsResponse, RunScheduleResponse, Schedule, ScheduleConfig, UpdateStatusResponse } from '@mindeck/shared'
 import type { ForkTopicBody, ForkTopicResponse, RoomReviewBody, RoomReviewStatus, RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomSummary } from '@mindeck/shared'
@@ -67,6 +67,7 @@ const roomUrl = (roomId: string) => '/api/rooms/' + encodeURIComponent(roomId)
 const topicUrl = (id: string, topicId: string) => roomUrl(id) + '/topics/' + encodeURIComponent(topicId)
 
 export const api = {
+  sessionHistory: (id: string, beforeSeq: number) => request<SessionHistoryPage>(`/api/sessions/${encodeURIComponent(id)}/history?beforeSeq=${beforeSeq}`),
   listRooms: ({ signal, timeoutMs }: ReadOptions = {}) => request<RoomSummary[]>('/api/rooms', { signal, timeoutMs }),
   addTopic: (id: string) => request<{ id: string }>(roomUrl(id) + '/topics', { method: 'POST' }),
   forkTopic: (id: string, topicId: string, body: ForkTopicBody) => request<ForkTopicResponse>(topicUrl(id, topicId) + '/fork', { method: 'POST', body: JSON.stringify(body) }),

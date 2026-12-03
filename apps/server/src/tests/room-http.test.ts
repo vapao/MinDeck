@@ -575,3 +575,50 @@ test('Topic fork copies an inclusive settled history with Room-owned attachments
   assert.equal(firstOnly.status, 200);
   assert.deepEqual([...store.roomAfter((await firstOnly.json()).id, 0)].map(e => e.kind), ['user']);
 });
+
+test('session WS snapshot paginates history, restores active tools and advances past a filtered tail', { timeout: 15_000 }, async t => {
+  const { url, root, store } = await fixture(t);
+  const id = 'stream';
+  const now = new Date().toISOString();
+  store.createSession({ id, provider: 'codex', cwd: root, status: 'running', title: null, archivedAt: null, parentId: null,
+    model: null, effort: null, permissionMode: 'approval', providerSessionId: null, createdAt: now, updatedAt: now });
+  store.appendEvent(id, { type: 'session.started', payload: { providerSessionId: 'native', model: 'first' } });
+  store.appendEvent(id, { type: 'session.resumed', payload: { providerSessionId: 'native', model: 'latest' } });
+  for (let i = 0; i < 45; i++) store.appendEvent(id, { type: 'message.completed', payload: { messageId: String(i), text: 'reply' } });
+  store.appendEvent(id, { type: 'context.updated', payload: { tokens: 123 } });
+  store.appendEvent(id, { type: 'message.user', payload: { text: 'next', attachments: [] } });
+  store.appendEvent(id, { type: 'turn.started', payload: {} });
+  store.appendEvent(id, { type: 'tool.started', payload: { toolUseId: 'tool', name: 'read', summary: 'file' } });
+  const ws = new WebSocket(url.replace('http:', 'ws:') + '/ws');
+  const messages = on(ws, 'message');
+  const next = async (): Promise<ServerMessage> => JSON.parse((await messages.next()).value![0].data);
+  const subscribe = (afterSeq: number | null) => ws.send(JSON.stringify({ type: 'subscribe', sessionId: id, afterSeq }));
+  try {
+    await once(ws, 'open');
+    for (const cursor of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      subscribe(cursor);
+      assert.deepEqual(await next(), { type: 'error', code: 'bad_cursor', message: 'Invalid session cursor' });
+    }
+    subscribe(null);
+    const snapshot = await next();
+    assert.ok(snapshot.type === 'snapshot' && snapshot.history);
+    assert.equal(snapshot.model, 'latest');
+    assert.equal(snapshot.context, 123);
+    assert.equal(snapshot.history.events.length, 40);
+    assert.equal(snapshot.history.beforeSeq, 8);
+    const older = await (await fetch(url + '/api/sessions/stream/history?beforeSeq=8')).json();
+    assert.deepEqual(older.events.map((e: { seq: number }) => e.seq), [3, 4, 5, 6, 7]);
+    for (const type of ['message.user', 'turn.started', 'tool.started']) {
+      const frame = await next();
+      assert.ok(frame.type === 'event' && frame.event.type === type);
+    }
+    assert.deepEqual(await next(), { type: 'replay.completed', lastSeq: 51 });
+    store.appendEvent(id, { type: 'turn.completed', payload: { reason: 'completed', durationMs: 1, costUsd: 0 } });
+    store.setSessionStatus(id, 'idle');
+    store.appendEvent(id, { type: 'session.status', payload: { status: 'idle' } });
+    subscribe(52);
+    const resumed = await next();
+    assert.ok(resumed.type === 'snapshot' && resumed.history === null && resumed.session.status === 'idle');
+    assert.deepEqual(await next(), { type: 'replay.completed', lastSeq: 53 });
+  } finally { ws.close(); }
+});
