@@ -2,7 +2,7 @@ import { useChatViewport } from '../session/useChatViewport'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import historyStyles from '../components/TurnRow.module.css'
-import { GitBranch, Plus, X, BookOpen, MessagesSquare, PanelRight, Square } from 'lucide-react'
+import { GitBranch, Plus, X, MessagesSquare, PanelRight, Square } from 'lucide-react'
 import { globalRoomId, skillToken, roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
 import { api } from '../api'
 import { navigate, roomPath, useRoomTopicParam } from '../router'
@@ -18,7 +18,8 @@ import { ChangesPanel } from '../components/ChangesPanel'
 import { useSidebarToggle } from '../components/ProjectSidebar'
 import { ContentDialog } from '../components/Dialog'
 import modal from '../components/Dialog.module.css'
-import { RoomMemoryDialog } from '../components/RoomMemoryDialog'
+import { useModal } from '../components/useOverlay'
+import drawer from '../components/MobileNavigation.module.css'
 import icons from '../styles/IconButton.module.css'
 import { RoomTaskCard } from '../components/RoomTaskCard'
 import { LiveElapsed } from '../components/TurnRow'
@@ -119,10 +120,28 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
   return <TopicPage key={selected.id} roomId={roomId} rooms={rooms} topicId={selected.id} select={select} onCreated={setCreatedTopic} />
 }
 
+function TopicDrawer({ children, onClose, onCreate, pending }: { children: ReactNode; onClose: () => void; onCreate: () => void; pending: boolean }) {
+  const ref = useModal(onClose)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => { closeRef.current?.focus({ preventScroll: true }) }, [])
+  return <dialog ref={ref} className={`${drawer.drawer} ${styles.topicDrawer}`} aria-labelledby="topics-heading" onClick={e => e.target === ref.current && onClose()}>
+    <div className={styles.topicPanel}>
+      <div className={drawer.brand}>
+        <span id="topics-heading">Topics</span>
+        <button className={drawer.close} aria-label="Close topic drawer" ref={closeRef} onClick={onClose}><X size={20} /></button>
+      </div>
+      <div className={styles.topicList}>{children}</div>
+      <div className={styles.topicFooter}>
+        <button className={styles.createTopic} disabled={pending} onClick={onCreate}><Plus size={16} />New topic</button>
+      </div>
+    </div>
+  </dialog>
+}
+
 function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: string; rooms: UseQueryResult<RoomSummary[]>; topicId: string; select: (id: string) => void; onCreated: (id: string) => void }) {
   const topics = rooms.data!.find(r => r.roomId === roomId)!.topics
+  const [pickerOpen, setPickerOpen] = useState(false)
   const [newTopicOpen, setNewTopicOpen] = useState(false)
-  const [memoryOpen, setMemoryOpen] = useState(false)
   const client = useQueryClient()
   const { state, snapshot, prepend, notFound } = useRoomStream(roomId, topicId)
   const draftKey = roomDraftKey(topicId)
@@ -208,7 +227,32 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
   const tabBar = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     tabBar.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [topicId])
+  }, [topicId, desktop, topics.length])
+  const mobilePicker = !desktop && topics.length > 1
+  const topicIndex = topics.findIndex(t => t.id === topicId)
+  const topicNumber = Math.max(1, topicIndex + 1)
+  const otherBusy = topics.some(t => t.id !== topicId && t.busy)
+  const otherUnread = topics.some(t => t.id !== topicId && t.unread > 0)
+  const pickerLabel = `Switch topic, Topic ${topicNumber} of ${topics.length}${otherBusy ? ', other topic running' : otherUnread ? ', other topic unread' : ''}`
+  const topicRows = () => topics.map((t, index) => {
+    const current = t.id === topicId
+    const title = t.title || 'New topic'
+    return <div key={t.id} className={styles.topicRow} data-selected={current}>
+      <button className={styles.selectTopic} aria-pressed={current} onClick={() => {
+        setPickerOpen(false)
+        select(t.id)
+      }}>
+        <span className={styles.topicDot} data-busy={t.busy} data-unread={!!t.unread} role="img" aria-label={t.busy ? 'Running' : t.unread ? 'Unread' : 'Idle'} />
+        {mobilePicker && <span className={styles.topicNumber}>#{index + 1}</span>}
+        <span className={styles.topicLabel}>{title}</span>
+      </button>
+      <button className={styles.archiveTopic} aria-label={(desktop ? 'Close ' : 'Archive ') + title} disabled={t.busy || changeTopic.isPending}
+        title={t.busy ? 'Wait for members and tasks to finish' : 'Close topic'} onClick={() => {
+          setPickerOpen(false)
+          changeTopic.mutate(t.id)
+        }}><X size={desktop ? 13 : 16} /></button>
+    </div>
+  })
   const add = <button className={icons.button} aria-label="Open parallel topic" title="Open parallel topic" disabled={changeTopic.isPending} onClick={() => changeTopic.mutate(undefined)}><Plus size={16} /></button>
   const reset = useMutation({
     mutationFn: () => api.resetRoom(roomId, topicId),
@@ -217,27 +261,32 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
       await client.invalidateQueries({ queryKey: ['rooms'] })
     },
   })
-  const newTopicDisabled = !connected || topics.find(t => t.id === topicId)?.busy || !!room?.tasks.length || !!room?.pendingRequests.length || active.length > 0 || reset.isPending
+  const newTopicDisabled = !connected || topics[topicIndex]?.busy || !!room?.tasks.length || !!room?.pendingRequests.length || active.length > 0 || reset.isPending
   const roomName = roomId === globalRoomId ? 'Global' : rooms.data?.find((r) => r.roomId === roomId)?.workspace?.alias ?? room?.workspace?.alias
   return <div ref={pageRef} className={styles.page}>
     <header className={styles.topbar}>
       {desktop && <MessagesSquare size={18} />}<h1><NavigationTitle>{roomName ?? 'Room'}</NavigationTitle></h1>
       {desktop && status && <span className={styles.activity}>{status}</span>}
       <div className={icons.topbarActions}>
-        {room && <div className={styles.lead}>Lead
+        {room && <div className={styles.lead}>{desktop && 'Lead'}
           <Select variant="ghost" ariaLabel="Room lead" value={room.config.lead ?? ''} placeholder="No available lead"
             options={available.map((p) => ({ value: p, label: providerName[p] }))}
             disabled={!available.length || !connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
         </div>}
-        {add}
-        {room?.workspace && <button type="button" className={icons.button} aria-label="Project memory" title="Project memory" onClick={() => setMemoryOpen(true)}><BookOpen size={16} /></button>}
+        {mobilePicker ? <button className={icons.button} aria-haspopup="dialog" aria-expanded={pickerOpen} onClick={() => setPickerOpen(true)}
+          aria-label={pickerLabel} title={pickerLabel}>
+          <span className={styles.topicBadge}>#{topicNumber}
+            {(otherBusy || otherUnread) && <span className={styles.topicDot} data-busy={otherBusy} data-unread={otherUnread} />}
+          </span>
+        </button> : add}
         {desktop && room?.workspace && <button type="button" className={icons.button} data-active={showPanel || undefined} aria-label="Room panel" aria-expanded={showPanel} onClick={togglePanel} title="Show / hide Room panel"><PanelRight size={16} /></button>}
       </div>
     </header>
-    {topics.length > 1 && <nav ref={tabBar} aria-label="Active topics" className={styles.topicBar}>{topics.map(t => <div key={t.id} data-selected={t.id === topicId}>
-      <button aria-pressed={topicId === t.id} onClick={() => select(t.id)}><span data-busy={t.busy} data-unread={!!t.unread} /><span className={styles.topicLabel}>{t.title || 'New topic'}</span></button>
-      <button aria-label={'Close ' + (t.title || 'topic')} disabled={t.busy || changeTopic.isPending} title={t.busy ? 'Wait for members and tasks to finish' : 'Close topic'} onClick={() => changeTopic.mutate(t.id)}><X size={13} /></button>
-    </div>)}</nav>}
+    {desktop && topics.length > 1 && <nav ref={tabBar} aria-label="Active topics" className={styles.topicBar}>{topicRows()}</nav>}
+    {mobilePicker && pickerOpen && <TopicDrawer onClose={() => setPickerOpen(false)} pending={changeTopic.isPending} onCreate={() => {
+      setPickerOpen(false)
+      changeTopic.mutate(undefined)
+    }}>{topicRows()}</TopicDrawer>}
     {fork.error && <div role="alert" className={styles.topicError}>{fork.error.message}</div>}
     {changeTopic.error && <div role="alert" className={styles.topicError}>{changeTopic.error.message}</div>}
     {newTopicOpen && <ContentDialog title="Start a new topic?" onClose={() => setNewTopicOpen(false)}>
@@ -250,7 +299,6 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
         }}>Start new topic</button>
       </div>
     </ContentDialog>}
-    {room?.workspace && memoryOpen && <RoomMemoryDialog roomId={roomId} onClose={() => setMemoryOpen(false)} />}
     <div className={styles.body}><div className={styles.chat}>
     <ConnectionBanner connection={state.connection} replay={state.replay} />
     <div className={styles.viewport} ref={viewport} onScroll={(e) => {

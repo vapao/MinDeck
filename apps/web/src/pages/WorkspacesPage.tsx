@@ -1,9 +1,10 @@
 import { useModal } from '../components/useOverlay'
+import { RoomMemoryDialog } from '../components/RoomMemoryDialog'
 import { RoomDraftBadge } from '../components/RoomDraftBadge'
 import { Loading } from '../components/Loading'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, CornerLeftUp, Folder, FolderOpen, FolderPlus, MessagesSquare, MessageSquarePlus, Pencil, SquareTerminal, Trash2, X } from 'lucide-react'
+import { BookOpen, ChevronLeft, ChevronRight, CornerLeftUp, Folder, FolderOpen, FolderPlus, MessagesSquare, MessageSquarePlus, Pencil, SquareTerminal, Trash2, X } from 'lucide-react'
 import { api } from '../api'
 import { goBack, navigate, roomPath } from '../router'
 import { dialog } from '../components/Dialog'
@@ -21,6 +22,7 @@ export function WorkspacesPage() {
   const invalidate = () => Promise.all(['workspaces', 'rooms'].map((key) => queryClient.invalidateQueries({ queryKey: [key] })))
   const remove = useMutation({ mutationFn: api.deleteWorkspace, onSuccess: invalidate })
   const rename = useMutation({ mutationFn: ({ id, alias }: { id: string; alias: string }) => api.updateWorkspace(id, { alias }), onSuccess: invalidate })
+  const [memoryRoom, setMemoryRoom] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   // Finder / Terminal 唤起浏览器这台 Mac 上的 helper，只在桌面显示
   const desktop = useMediaQuery('(min-width: 1024px)')
@@ -66,6 +68,9 @@ export function WorkspacesPage() {
                 <button type="button" className={`${styles.compactRowButton} ${layout.roomButton}`} onClick={() => navigate(roomPath(w.id))} aria-label={`Open ${w.alias} Room`} title="Open project Room">
                   <MessagesSquare size={14} /><RoomDraftBadge roomId={w.id} />
                 </button>
+                <button type="button" className={styles.compactRowButton} onClick={() => setMemoryRoom(w.id)} aria-label={`Project memory for ${w.alias}`} title="Project memory">
+                  <BookOpen size={14} />
+                </button>
                 {desktop && (
                   <>
                     <button type="button" className={styles.rowButton} onClick={() => openProjectFinder(w.path)} aria-label="Open in Finder" title="Open this project folder in Finder">
@@ -86,6 +91,7 @@ export function WorkspacesPage() {
             </div>
           ))}
         </div>
+        {memoryRoom && <RoomMemoryDialog roomId={memoryRoom} onClose={() => setMemoryRoom(null)} />}
         {adding && <DirPicker onClose={() => setAdding(false)} />}
       </div>
     </div>

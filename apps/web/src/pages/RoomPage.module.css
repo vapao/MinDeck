@@ -164,14 +164,43 @@
 }
 
 .topicBar { display: flex; align-items: center; gap: 4px; padding: 4px 12px; min-width: 0; max-width: 100%; overflow-x: auto; scroll-behavior: smooth; flex: none; }
-.topicBar > div { display: flex; flex: none; align-items: center; border-radius: var(--radius-control); }
-.topicBar > div[data-selected="true"] { background: var(--selected); }
-.topicBar button { display: inline-flex; align-items: center; gap: 5px; font: inherit; border: 0; background: transparent; color: var(--text-2); padding: 4px; cursor: pointer; }
-.topicBar button:disabled { opacity: .4; cursor: default; }
-.topicLabel { white-space: nowrap; max-width: min(18rem, 55vw); overflow: hidden; text-overflow: ellipsis; }
-@media (max-width: 1023px) {
-  .topicBar button { min-width: 44px; min-height: 44px; justify-content: center; }
+.topicRow { display: flex; align-items: center; flex: none; color: var(--text-3); border: 1px solid transparent; border-radius: var(--radius-control); }
+.topicRow[data-selected="true"] { color: var(--text-strong); background: var(--surface-2); border-color: var(--border-3); font-weight: 500; }
+.topicRow[data-selected="false"]:hover { color: var(--text); background: var(--hover); }
+.topicRow button, .createTopic { display: flex; align-items: center; gap: 6px; font: inherit; border: 0; background: transparent; color: inherit; padding: 4px 6px; cursor: pointer; }
+.topicRow button:disabled, .createTopic:disabled { opacity: .4; cursor: default; }
+.topicBar .topicRow[data-selected="false"]:not(:hover):not(:focus-within) .archiveTopic { opacity: 0; pointer-events: none; }
+.topicLabel { white-space: nowrap; max-width: 18rem; overflow: hidden; text-overflow: ellipsis; }
+.topicDot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--border); }
+.topicDot[data-unread="true"] { background: var(--ok); }
+.topicDot[data-busy="true"] { background: var(--running); }
+
+.topicBadge { position: relative; display: grid; place-items: center; min-width: 22px; height: 20px; padding-inline: 3px; border: 1.5px solid currentColor; border-radius: 5px; font: 12px var(--font-mono); }
+.topicBadge .topicDot { position: absolute; top: -3px; right: -3px; box-shadow: 0 0 0 1px var(--panel); }
+.topicPanel {
+  composes: panel from '../components/MobileNavigation.module.css';
+  margin-left: auto;
+  padding-inline: 0 env(safe-area-inset-right);
+  border-left: 1px solid var(--border);
+  border-right: 0;
 }
-.topicBar [data-busy] { width: 6px; height: 6px; border-radius: 50%; background: var(--border); }
-.topicBar span[data-unread="true"] { background: var(--ok); }
-.topicBar span[data-busy="true"] { background: var(--running); }
+dialog.topicDrawer { overflow: clip; }
+.topicDrawer::backdrop { background: transparent; }
+.topicList { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; }
+@media (prefers-reduced-motion: no-preference) {
+  dialog.topicDrawer .topicPanel { animation: topic-slide-in 160ms ease-out; }
+}
+@keyframes topic-slide-in { from { transform: translateX(100%); } }
+.topicList .topicRow { color: var(--text-2); font-size: 13px; line-height: 18px; font-weight: 500; }
+.topicList .topicRow[data-selected="true"] { color: var(--text-strong); background: var(--selected); border-color: var(--border); }
+.topicList button { min-height: 44px; }
+.topicList .selectTopic { flex: 1; min-width: 0; text-align: left; }
+.topicNumber { flex: none; min-width: 3ch; color: var(--text-3); font: 12px var(--font-mono); }
+.topicList .topicLabel { flex: 1; white-space: normal; max-width: none; overflow-wrap: anywhere; }
+.topicList .archiveTopic { flex: none; width: 44px; justify-content: center; border-radius: var(--radius-control); color: var(--text-3); }
+@media (hover: hover) {
+  .topicList .archiveTopic:enabled:hover { background: var(--hover); color: var(--text); }
+}
+.topicList .archiveTopic:enabled:active { background: var(--selected); color: var(--text-strong); }
+.topicFooter { flex: none; padding: 10px; border-top: 1px solid var(--border); }
+.createTopic { min-height: 44px; width: 100%; font-size: 13px; font-weight: 500; color: var(--text-2); }
