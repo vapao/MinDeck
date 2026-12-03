@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
@@ -22,55 +23,80 @@ if (process.argv[2] !== '--worker') {
   });
   closeSync(fd);
   child.on('error', (error) => { throw error; });
-  // 等待进程写好初始状态再返回，避免把重复安排或启动失败报成成功。
-  child.once('message', ({ message, ok }) => {
+  // 收到已安排或已合并的确认后，调用方即可结束本轮。
+  child.once('message', (message) => {
     console.log(`${message}；日志：${log}`);
-    if (!ok) process.exitCode = 1;
     child.disconnect();
     child.unref();
   });
-  child.once('exit', (code) => { if (code) process.exitCode = code; });
+  child.once('exit', (code, signal) => { if (code || signal) process.exitCode = code ?? 1; });
 } else {
-  // 上次被强制结束或机器重启留下的锁可以清理；活进程持有的锁不能覆盖。
-  try {
-    const pid = Number(readFileSync(lockPath, 'utf8'));
-    if (pid > 0) {
-      try { process.kill(pid, 0); }
-      catch (error) {
-        if (error.code !== 'ESRCH') throw error;
-        rmSync(lockPath);
-      }
-    }
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-  let lock;
-  try { lock = openSync(lockPath, 'wx'); }
-  catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    process.send?.({ ok: false, message: '已有空闲后更新任务，本次未重复安排' });
-    process.exit(1);
-  }
-  writeFileSync(lock, String(process.pid));
-  closeSync(lock);
-  process.once('exit', () => rmSync(lockPath, { force: true }));
+  await worker();
+}
 
-  const idleTimeoutMinutes = 30;
-  const deadline = Date.now() + idleTimeoutMinutes * 60 * 1000;
+async function worker() {
+  // 只在同步读写 PID / 状态的临界区持有 SQLite 文件锁，进程崩溃时由系统释放。
+  // 单独使用一个文件，排队、构建和重启均不锁住 Hub 数据库。
+  const guard = new DatabaseSync(resolve(dataDir, 'update-when-idle.guard.sqlite'));
+  guard.exec('PRAGMA busy_timeout = 5000');
+  const exclusive = (fn) => {
+    guard.exec('BEGIN IMMEDIATE');
+    try { return fn(); }
+    finally { guard.exec('ROLLBACK'); }
+  };
   const baseUrl = `http://127.0.0.1:${process.env.MINDECK_PORT ?? 8004}`;
   const status = { id: randomUUID(), pid: process.pid, requestedAt: new Date().toISOString() };
   const report = (message) => console.log(`[${new Date().toISOString()} PID ${process.pid}] ${message}`);
-  let phase = 'waiting';
-  const save = (nextPhase, error) => {
-    phase = nextPhase;
-    // 原子替换，避免 Hub 读到只写了一半的 JSON。
-    writeFileSync(`${statusPath}.tmp`, JSON.stringify({ ...status, phase, updatedAt: new Date().toISOString(), ...(error ? { error } : {}) }));
+  const readStatus = () => JSON.parse(readFileSync(statusPath, 'utf8'));
+  const writeStatus = (value) => {
+    writeFileSync(`${statusPath}.tmp`, JSON.stringify({ ...value, updatedAt: new Date().toISOString() }));
     renameSync(`${statusPath}.tmp`, statusPath);
   };
-  process.once('SIGTERM', () => {
-    save('failed', 'Update cancelled');
-    process.exit(143);
+  let phase = 'waiting';
+  const save = (nextPhase, buildPending, error) => {
+    phase = nextPhase;
+    writeStatus({ ...status, phase, buildPending, ...(error ? { error } : {}) });
+    if (phase === 'completed' || phase === 'failed') rmSync(lockPath);
+  };
+  const owner = exclusive(() => {
+    let pid;
+    try {
+      pid = Number(readFileSync(lockPath, 'utf8'));
+      if (pid > 0 && pid !== process.pid) {
+        process.kill(pid, 0);
+      } else {
+        pid = undefined;
+      }
+    } catch (error) {
+      if (error.code === 'ESRCH') report(`接管已退出的更新进程 PID ${pid}`);
+      else if (error.code !== 'ENOENT') throw error;
+      pid = undefined;
+    }
+    if (pid) {
+      const current = readStatus();
+      if (!current.buildPending) {
+        writeStatus({ ...current, buildPending: true });
+        report(`已为 PID ${pid} 标记重编`);
+      }
+      return pid;
+    }
+    writeFileSync(lockPath, String(process.pid));
+    save('waiting', true);
+    return process.pid;
   });
+  const message = `${owner === process.pid ? '已安排空闲后更新' : '已合并到现有更新'}，PID ${owner}；取消：kill ${owner}`;
+  report(message);
+  process.send?.(message);
+  if (owner !== process.pid) {
+    guard.close();
+    return;
+  }
+  const cancel = () => {
+    exclusive(() => save('failed', false, 'Update cancelled'));
+    report('更新已取消');
+    process.exit(143);
+  };
+  process.once('SIGTERM', cancel);
   const readHub = async (path, until = Date.now() + 60_000) => {
     while (true) {
       try {
@@ -91,13 +117,12 @@ if (process.argv[2] !== '--worker') {
     }
   };
   const waitUntilIdle = async () => {
-    while (Date.now() < deadline) {
-      const sessions = await readHub('/api/sessions', Math.min(deadline, Date.now() + 60_000));
+    while (true) {
+      const sessions = await readHub('/api/sessions');
       // 后台任务跑在 Provider 子进程里，重启会把它连同之后的自动唤醒一起杀掉
       if (sessions.every((session) => (session.status === 'idle' || session.status === 'error') && !session.backgroundTasks)) return;
       await setTimeout(2000);
     }
-    throw new Error(`Timed out waiting for idle sessions (${idleTimeoutMinutes} minutes); Hub was not restarted`);
   };
   const run = (command, args) => new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: root, stdio: 'inherit' });
@@ -105,37 +130,55 @@ if (process.argv[2] !== '--worker') {
     child.once('exit', (code, signal) => code === 0 ? resolve() : reject(new Error(`${command} failed: ${signal ?? code}`)));
   });
 
-  try {
-    save('waiting');
-    process.send?.({ ok: true, message: `已安排空闲后更新，PID ${process.pid}；取消等待：kill ${process.pid}` });
-    report('等待所有会话空闲；running / waiting_user 及后台任务均阻止更新');
-    await waitUntilIdle();
-    save('building');
-    report('开始构建前端');
-    await run('pnpm', ['build']);
-    const previousInstance = (await readHub('/api/update-status'))?.instanceId ?? null;
-    // 构建期间可能开始了新一轮；不能沿用构建前的空闲判断。
-    save('waiting');
-    await waitUntilIdle();
-    save('restarting');
-    report('会话空闲，重启 Hub');
-    await run('/bin/zsh', [resolve(root, 'scripts/launchd.sh'), 'restart']);
+  // buildPending 在构建开始时消费。检查标记和进入下一阶段必须与合并请求互斥。
+  const advanceOrRebuild = (nextPhase, buildError) => exclusive(() => {
+    if (readStatus().buildPending) {
+      save('waiting', true);
+      report('有合并的更新请求，重新等待空闲后构建');
+      return true;
+    }
+    if (buildError) throw buildError;
+    save(nextPhase, false);
+    return false;
+  });
+  const waitForRestart = async (previousInstance) => {
     const readyDeadline = Date.now() + 60_000;
-    let ready = false;
     while (Date.now() < readyDeadline) {
       const current = await readHub('/api/update-status', readyDeadline);
-      if (typeof current?.instanceId === 'string' && current.instanceId !== previousInstance) {
-        ready = true;
-        break;
-      }
+      if (typeof current?.instanceId === 'string' && current.instanceId !== previousInstance) return;
       await setTimeout(1000);
     }
-    if (!ready) throw new Error('Hub did not become ready within 60 seconds after restart');
-    save('completed');
+    throw new Error('Hub did not become ready within 60 seconds after restart');
+  };
+
+  try {
+    while (true) {
+      report('等待所有会话和后台任务空闲后构建，无等待时限');
+      await waitUntilIdle();
+      exclusive(() => save('building', false));
+      report('开始构建前端');
+      let buildError;
+      try { await run('pnpm', ['build']); }
+      catch (error) { buildError = error; report(inspect(error)); }
+      if (advanceOrRebuild('waiting', buildError)) continue;
+
+      report('构建完成，等待所有会话和后台任务空闲后重启');
+      const previousInstance = (await readHub('/api/update-status'))?.instanceId ?? null;
+      await waitUntilIdle();
+      if (advanceOrRebuild('restarting')) continue;
+      report('会话空闲，重启 Hub');
+      await run('/bin/zsh', [resolve(root, 'scripts/launchd.sh'), 'restart']);
+      await waitForRestart(previousInstance);
+      // 已进入重启阶段后才到达的请求，要在新 Hub 就绪后再跑一轮。
+      if (!advanceOrRebuild('completed')) break;
+    }
     report('更新完成，新 Hub 已就绪');
   } catch (error) {
-    save('failed', `${phase}: ${error.message}`);
+    exclusive(() => save('failed', false, `${phase}: ${error.message}`));
     report(inspect(error, { depth: 5 }));
     process.exitCode = 1;
+  } finally {
+    process.off('SIGTERM', cancel);
+    guard.close();
   }
 }
