@@ -282,13 +282,10 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
         {desktop && room?.workspace && <button type="button" className={icons.button} data-active={showPanel || undefined} aria-label="Room panel" aria-expanded={showPanel} onClick={togglePanel} title="Show / hide Room panel"><PanelRight size={16} /></button>}
       </div>
     </header>
-    {desktop && topics.length > 1 && <nav ref={tabBar} aria-label="Active topics" className={styles.topicBar}>{topicRows()}</nav>}
     {mobilePicker && pickerOpen && <TopicDrawer onClose={() => setPickerOpen(false)} pending={changeTopic.isPending} onCreate={() => {
       setPickerOpen(false)
       changeTopic.mutate(undefined)
     }}>{topicRows()}</TopicDrawer>}
-    {fork.error && <div role="alert" className={styles.topicError}>{fork.error.message}</div>}
-    {changeTopic.error && <div role="alert" className={styles.topicError}>{changeTopic.error.message}</div>}
     {newTopicOpen && <ContentDialog title="Start a new topic?" onClose={() => setNewTopicOpen(false)}>
       <div className={modal.message}>This will archive the current topic and open a blank topic.</div>
       <div className={modal.actions}>
@@ -299,7 +296,12 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
         }}>Start new topic</button>
       </div>
     </ContentDialog>}
-    <div className={styles.body}><div className={styles.chat}>
+    <div className={styles.body}>
+    <div className={styles.chatColumn}>
+      {desktop && topics.length > 1 && <nav ref={tabBar} aria-label="Active topics" className={styles.topicBar}>{topicRows()}</nav>}
+      {fork.error && <div role="alert" className={styles.topicError}>{fork.error.message}</div>}
+      {changeTopic.error && <div role="alert" className={styles.topicError}>{changeTopic.error.message}</div>}
+      <div className={styles.chat}>
     <ConnectionBanner connection={state.connection} replayed={state.replayed} />
     <div className={styles.viewport} ref={viewport} onScroll={(e) => {
       const el = e.currentTarget
@@ -351,6 +353,7 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
           onNewTopic={() => setNewTopicOpen(true)} resetting={reset.isPending} topicBusy={!!newTopicDisabled}
         onSent={() => { refreshRooms(); pinned.current = true; if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }} />
     </div></footer>}
+      </div>
     </div>
     {desktop && showPanel && room?.workspace && <ChangesPanel target={{ workspaceId: room.workspace.id }} cwd={room.workspace.path} />}
     </div>
