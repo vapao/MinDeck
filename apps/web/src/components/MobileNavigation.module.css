@@ -79,6 +79,7 @@
   font-weight: 600;
   color: var(--text-strong);
 }
+.drawerTitle:focus { outline: none; }
 .close { width: 44px; margin-left: auto; color: var(--text-2); }
 @media (prefers-reduced-motion: no-preference) {
   .drawer .panel { animation: slide-in 160ms ease-out; }

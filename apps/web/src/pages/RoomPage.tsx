@@ -27,7 +27,7 @@ import { roomDraftKey } from '../session/drafts'
 import { ReadAloudButton, ReadAloudBar } from '../components/ReadAloud'
 import { RoomComposer } from '../components/RoomComposer'
 import { Select } from '../components/Select'
-import { NavigationTitle } from '../components/MobileNavigation'
+import { NavigationTitle, trapDrawerTab } from '../components/MobileNavigation'
 import { formatElapsed, useElapsed } from '../components/useElapsed'
 import { useAutoHideScrollbar } from '../session/useAutoHideScrollbar'
 import { roomBusy, useRoomStream, type RoomReply } from '../session/useRoomStream'
@@ -122,13 +122,14 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
 
 function TopicDrawer({ children, onClose, onCreate, pending }: { children: ReactNode; onClose: () => void; onCreate: () => void; pending: boolean }) {
   const ref = useModal(onClose)
-  const closeRef = useRef<HTMLButtonElement>(null)
-  useLayoutEffect(() => { closeRef.current?.focus({ preventScroll: true }) }, [])
-  return <dialog ref={ref} className={`${drawer.drawer} ${styles.topicDrawer}`} aria-labelledby="topics-heading" onClick={e => e.target === ref.current && onClose()}>
+  const titleRef = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => { titleRef.current!.focus({ preventScroll: true }) }, [])
+  return <dialog ref={ref} className={`${drawer.drawer} ${styles.topicDrawer}`} aria-labelledby="topics-heading"
+    onClick={e => e.target === ref.current && onClose()} onKeyDown={e => trapDrawerTab(e, titleRef.current)}>
     <div className={styles.topicPanel}>
       <div className={drawer.brand}>
-        <span id="topics-heading">Topics</span>
-        <button className={drawer.close} aria-label="Close topic drawer" ref={closeRef} onClick={onClose}><X size={20} /></button>
+        <span id="topics-heading" ref={titleRef} tabIndex={-1} className={drawer.drawerTitle}>Topics</span>
+        <button className={drawer.close} aria-label="Close topic drawer" onClick={onClose}><X size={20} /></button>
       </div>
       <div className={styles.topicList}>{children}</div>
       <div className={styles.topicFooter}>
