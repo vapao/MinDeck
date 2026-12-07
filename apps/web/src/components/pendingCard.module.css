@@ -108,6 +108,21 @@
     border-color 120ms ease,
     background 120ms ease;
 }
+.approvalActions {
+  align-items: stretch;
+}
+.approvalActions > button {
+  height: auto;
+  min-height: 30px;
+  padding-block: 4px;
+  line-height: 1.4;
+}
+.approvalActions > .secondary {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
 .primary {
   border: 0;
   background: var(--accent);
@@ -212,5 +227,15 @@
   .secondary,
   .ghost {
     height: 44px;
+  }
+  .approvalActions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .approvalActions > button {
+    min-height: 44px;
+    padding-block: 8px;
+  }
+  .approvalActions > .primary {
+    min-height: 46px;
   }
 }

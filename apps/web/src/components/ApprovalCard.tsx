@@ -60,7 +60,7 @@ export function ApprovalCard({ request, cwd, state, decision, resolvedAt, busy, 
         )}
       </div>
       {state === 'pending' && (
-        <div className={styles.actions}>
+        <div className={`${styles.actions} ${styles.approvalActions}`}>
           <button type="button" className={styles.primary} disabled={busy} onClick={() => onResolve('allow_once')}>
             Allow once
           </button>
