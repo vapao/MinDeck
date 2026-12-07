@@ -6,7 +6,6 @@ import { Check, ChevronLeft, ChevronRight, Copy, Download } from 'lucide-react'
 import Markdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { api, fileTargetUrl, type FileTarget, type OutputFile } from '../api'
-import { navigate } from '../router'
 import { overlayEscape, useModal } from './useOverlay'
 import { dialog } from './Dialog'
 import { PreviewCode } from './PreviewCode'
@@ -61,66 +60,6 @@ export function fileReference(href: string) {
   const match = value.match(/(?::(\d+)(?::\d+)?|#L(\d+)(?:C\d+)?(?:-L?\d+)?)$/)
   if (match) value = value.slice(0, match.index)
   try { return { path: decodeURIComponent(value), line: match ? Number(match[1] ?? match[2]) : undefined } } catch { return null }
-}
-const mappingKey = 'finder:mapping'
-function mapping() { return JSON.parse(localStorage.getItem(mappingKey) ?? '{"remote":"","local":""}') as { remote: string; local: string } }
-export type LocalSettings = { mode: 'auto' | 'local' | 'remote'; remote: string; local: string; sshHost: string }
-export function readLocalSettings(): LocalSettings { return { mode: (localStorage.getItem('desktop:mode') as LocalSettings['mode']) ?? 'auto', ...mapping(), sshHost: localStorage.getItem('terminal:sshHost') ?? '' } }
-export function saveLocalSettings(value: LocalSettings) {
-  localStorage.setItem('desktop:mode', value.mode)
-  localStorage.setItem(mappingKey, JSON.stringify({ remote: value.remote, local: value.local }))
-  localStorage.setItem('terminal:sshHost', value.sshHost)
-}
-export function isLocalConnection(mode = readLocalSettings().mode) {
-  return mode === 'local' || (mode === 'auto' && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname))
-}
-export function mappedPath(path: string) {
-  if (isLocalConnection()) return path
-  const { remote, local } = mapping()
-  const prefix = remote.replace(/\/+$/, '')
-  if (!local || !remote || (path !== prefix && !path.startsWith(prefix + '/'))) return null
-  return local.replace(/\/+$/, '') + path.slice(prefix.length)
-}
-function desktopHelp(title: string, message: string) {
-  void dialog.confirm({ title, message, ok: 'Open setup', cancel: 'Close' }).then((setup) => {
-    if (!setup) return
-    navigate('/settings#desktop-helper')
-    document.getElementById('desktop-helper')?.scrollIntoView({ block: 'start' })
-  })
-}
-let helperFrame: HTMLIFrameElement | null = null
-function launchDesktopHelper(url: string) {
-  // An unknown protocol can navigate to a browser error page; keep that navigation off the app page.
-  if (!helperFrame) {
-    helperFrame = document.createElement('iframe')
-    helperFrame.hidden = true
-    helperFrame.title = 'Desktop helper launcher'
-    document.body.append(helperFrame)
-  }
-  helperFrame.src = url
-}
-function openFinderPath(local: string) {
-  launchDesktopHelper(`mindeck-finder://reveal?path=${encodeURIComponent(local)}`)
-}
-export function openProjectFinder(path: string) {
-  const local = mappedPath(path)
-  if (!local) {
-    desktopHelp('Set up Finder', `No Finder mapping matches this Hub path:\n${path}\n\nIn Settings → Finder on this Mac, map the Hub folder to its mounted folder on this Mac and save. MinDeck Finder must also be installed on this Mac.`)
-    return
-  }
-  openFinderPath(local)
-}
-export function openProjectTerminal(path: string) {
-  if (isLocalConnection()) {
-    launchDesktopHelper(`mindeck-finder://local-terminal?path=${encodeURIComponent(path)}`)
-    return
-  }
-  const host = localStorage.getItem('terminal:sshHost') ?? ''
-  if (!host) {
-    desktopHelp('Set up SSH', 'No SSH host is configured. Save a host alias or user@hostname in Settings → iTerm2 on this Mac. Both MinDeck Finder and iTerm2 must be installed on this Mac.')
-    return
-  }
-  launchDesktopHelper(`mindeck-finder://terminal?host=${encodeURIComponent(host)}&path=${encodeURIComponent(path)}`)
 }
 export function FilePreviewHost() {
   const { selected } = usePreviewState()
@@ -369,7 +308,6 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
   const json = useMemo(() => file?.kind === 'text' && (/\.json$/i.test(file.name) || /(?:[/+]json)$/.test(file.mime)) && !file.truncated && content !== undefined
     ? formatJson(content) : null, [file?.kind, file?.name, file?.mime, file?.truncated, content])
   const htmlUrl = html ? api.previewUrl(target, file!.path) : undefined
-  const local = file && !attachmentId && !image && mappedPath(file.path)
   const url = attachmentId ? api.attachmentUrl(attachmentId) : image?.url ?? api.outputUrl(target, path)
   const downloadUrl = attachmentId ? api.attachmentUrl(attachmentId, true) : image?.downloadUrl ?? image?.url ?? api.outputUrl(target, path, true)
   const relativeToFile = (target: string) => target.startsWith('/') || target.startsWith('~/') ? target : `${file!.path.slice(0, file!.path.lastIndexOf('/') + 1)}${target}`
@@ -431,7 +369,7 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
       {q.error && <p role="alert">{q.error.message}</p>}
       {!file && !q.error && <p>Loading…</p>}
       {file && <>
-        {file.kind === 'image' && <>{imageError ? <p>Image preview unavailable. Use Finder or download the file.</p> : <div className={styles.image} {...pan} data-dragging={dragging || undefined} onClickCapture={(e) => { if (dragged.current) { dragged.current = false; e.preventDefault(); e.stopPropagation() } }} onClick={(e) => { if (navigation && e.target === e.currentTarget) dismiss() }}><img ref={imageRef} draggable={false} style={scale === null ? undefined : { width: natural * scale, maxWidth: 'none', maxHeight: 'none' }} src={url} alt={file.name} onLoad={(e) => setNatural(e.currentTarget.naturalWidth)} onDoubleClick={(e) => zoomTo(scale === null ? 1 : null, e.clientX, e.clientY)} onError={() => setImageError(true)} /></div>}</>}
+        {file.kind === 'image' && <>{imageError ? <p>Image preview unavailable. Download the file to open it.</p> : <div className={styles.image} {...pan} data-dragging={dragging || undefined} onClickCapture={(e) => { if (dragged.current) { dragged.current = false; e.preventDefault(); e.stopPropagation() } }} onClick={(e) => { if (navigation && e.target === e.currentTarget) dismiss() }}><img ref={imageRef} draggable={false} style={scale === null ? undefined : { width: natural * scale, maxWidth: 'none', maxHeight: 'none' }} src={url} alt={file.name} onLoad={(e) => setNatural(e.currentTarget.naturalWidth)} onDoubleClick={(e) => zoomTo(scale === null ? 1 : null, e.clientX, e.clientY)} onError={() => setImageError(true)} /></div>}</>}
         {file.kind === 'pdf' && <><object className={styles.pdf} data={url} type="application/pdf"><p>PDF preview is unavailable on this device.</p></object></>}
         {file.kind === 'audio' && <audio controls src={url} />}
         {file.kind === 'video' && <video className={styles.video} controls src={url} />}
@@ -443,7 +381,8 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
           }, table: ({ node: _, ...props }) => <div className={styles.table}><table {...props} /></div>, img: ({ src, alt }) => { const f = fileReference(src ?? ''); return <img src={!attachmentId && f ? api.outputUrl(target, relativeToFile(f.path)) : src || undefined} alt={alt} loading="lazy" /> }, a: ({ href, children }) => <a href={href || undefined} onClick={(e) => { const f = fileReference(href ?? ''); if (!attachmentId && f) { e.preventDefault(); showFile(target, relativeToFile(f.path), f.line) } }} target="_blank" rel="noreferrer">{children}</a> }}>{file.content}</Markdown></div> : json !== null && !source && !dirty ? <CodeView key="json-preview" className={styles.code} text={json} path={file.name} mime={file.mime} /> : <CodeView key="source" className={styles.code} text={content!} path={file.name} mime={file.mime} line={line} editable={!!file.editable && !writeDisabled} dirty={dirty} onChange={edit} onSave={() => void save()} />}
           {file.truncated && <p>Showing the first 512 KiB. Download for the complete file.</p>}
         </>}
-        {file.kind === 'binary' && <p>{attachmentId ? 'No inline preview for this file. Download a copy to open it.' : 'No inline preview for this file. Open its location in Finder or download a copy.'}</p>}
+        {file.kind === 'directory' && <p>This path points to a folder.</p>}
+        {file.kind === 'binary' && <p>No inline preview for this file. Download a copy to open it.</p>}
       </>}
     </div>
     {file?.editable && writeDisabled && <p className={styles.writeDisabled}>{writeDisabled}</p>}
@@ -451,12 +390,11 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
       <button className={modal.secondary} onClick={() => { void confirmDiscard().then((ok) => { if (ok) { setDraft(null); void q.refetch() } }) }}>Cancel</button>
       <button className={modal.primary} onClick={() => void save()} disabled={saving || !!writeDisabled}>{saving ? 'Saving…' : 'Save'}</button>
     </footer>}
-    {file && !dirty && <footer className={`${modal.actions} ${styles.footer}`}>
+    {file && !dirty && file.kind !== 'directory' && <footer className={`${modal.actions} ${styles.footer}`}>
       {file.kind === 'image' && discardButton}
       {html && <a className={`${modal.secondary} ${styles.action}`} href={htmlUrl} target="_blank" rel="noreferrer">Open in new tab</a>}
       {file.content !== null && <button className={`${modal.secondary} ${styles.copyButton}`} onClick={() => { void navigator.clipboard.writeText(file.content!).then(() => setCopied(true)) }}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Copied' : 'Copy text'}</button>}
-      {local && <a className={`${modal.primary} ${styles.action}`} onClick={(e) => { e.preventDefault(); dismiss(); openFinderPath(local) }} href={`mindeck-finder://reveal?path=${encodeURIComponent(local)}`}>Show in Finder</a>}
-      {file.kind !== 'directory' && <a className={`${modal.secondary} ${styles.action}`} onClick={dismiss} href={downloadUrl} download={file.name}>Download</a>}
+      <a className={`${modal.secondary} ${styles.action}`} onClick={dismiss} href={downloadUrl} download={file.name}>Download</a>
     </footer>}
     </>}
   </>

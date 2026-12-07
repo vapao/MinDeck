@@ -13,6 +13,12 @@
 .handle[data-side='right'] {
   left: -3px;
 }
+.handle[data-side='bottom'] {
+  inset: -3px 0 auto;
+  width: auto;
+  height: 6px;
+  cursor: row-resize;
+}
 .handle:active {
   background: var(--border-3);
 }

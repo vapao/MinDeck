@@ -28,7 +28,7 @@
 
 | 项 | 说明 |
 |---|---|
-| 系统 | **macOS**。核心服务在 Linux 上大概率能跑，但未验证；常驻脚本（launchd）、Finder / iTerm2 联动只支持 macOS，Services 功能依赖 `/bin/zsh` |
+| 系统 | **macOS**。核心服务在 Linux 上大概率能跑，但未验证；常驻脚本（launchd）只支持 macOS，Services 功能依赖 `/bin/zsh` |
 | Node | ≥ 24（使用内置 `node:sqlite`） |
 | pnpm | 11 |
 | Claude | 本机已登录 Claude Code（`claude` 登录一次即可，SDK 自带可执行文件）。不使用 `ANTHROPIC_API_KEY` |
@@ -110,13 +110,11 @@ pnpm --filter @mindeck/server test
 
 设计与实现文档（中文）在 `docs/`：`features.md` 是各功能的行为与边界，`remote_agent_hub_technical_plan.md` 是架构与协议。AI 编码助手的约定见 `AGENTS.md`。
 
-### Finder / iTerm2 联动（可选）
+### 项目上传与终端
 
-适用于在另一台 Mac 上使用 MinDeck 的情况。在 Settings → Finder & Terminal 点击 **Copy install command**，将命令粘贴到**使用浏览器的那台 Mac** 的终端执行。它会自动识别芯片、下载并校验已编译助手，安装到 `~/Applications/MinDeck Finder.app`；无需下载源码或安装 Xcode，重复执行即可更新，也不会安装 Hub。
+在桌面会话或项目 Room 的 **Files** 中选择多个文件，也可以把文件夹拖到目标目录。每个文件上限为 256 MiB。同名时选择 **Replace** 覆盖或 **Skip** 跳过。
 
-先在这台 Mac 挂载共享目录，再在设置页填写 Hub 目录到本机挂载目录的映射、SSH 主机名。保存后点击 **Test Finder / Test SSH**，在 Finder / iTerm2 中确认结果；远程 SSH 需要本机已安装 iTerm2。之后可以在会话里一键打开项目目录或 SSH 到项目。
-
-开发者也可在浏览器所在 Mac 运行 `bash scripts/install-finder-helper.sh` 从源码安装（需要 Xcode Command Line Tools）。
+Projects、会话和项目 Room 的终端按钮会在 Hub 的项目目录中启动登录 shell，使用 Hub 账户权限执行命令。收起面板后命令继续运行，再次打开可接着查看近期输出。点 **Close shell** 结束会话。
 
 ## License
 

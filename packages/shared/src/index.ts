@@ -414,6 +414,7 @@ export type ForkSessionResponse = Session;
 export type DeleteSessionResponse = { ok: true };
 
 export type ListWorkspacesResponse = Workspace[];
+export type ListTerminalsResponse = { workspaceIds: string[] };
 /** POST /api/workspaces；path 必须在家目录内且已存在，重复添加 409 */
 export type CreateWorkspaceBody = { path: string; alias: string };
 /** PATCH /api/workspaces/:id */
@@ -532,6 +533,12 @@ export type ProjectFilesResponse = EntriesResponse & { truncated: boolean; write
 export type CreateProjectEntryBody = { path: string; dir: boolean };
 /** DELETE /api/sessions/:id/files；永久删除，dir 用于校验确认后条目类型未变化 */
 export type DeleteProjectEntryBody = { path: string; dir: boolean };
+export const projectUploadConflict = 'A file already exists at the upload path';
+export const maxProjectUploadBytes = 256 * 1024 * 1024;
+
+export type TerminalInput = { type: 'input'; data: string } | { type: 'resize'; cols: number; rows: number } | { type: 'restart' | 'close' | 'clear' };
+export type TerminalOutput = { type: 'data'; data: string } | { type: 'reset' } | { type: 'exit'; code: number } | { type: 'error'; message: string };
+
 /** PUT /api/sessions/:id/files/content；path 为预览返回的绝对路径，只覆盖 cwd 内已存在的 UTF-8 文本文件。
  * expected 为开始编辑时读到的内容，磁盘内容已不同则 409；省略表示确认覆盖 */
 export const fileContentConflict = 'This file changed on disk since you started editing';

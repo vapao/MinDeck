@@ -12,7 +12,7 @@ export function useSidebarToggle(key: string) {
 }
 
 export function ProjectSidebar({ room, tabs, children }: { room?: boolean; tabs: ReactNode; children: ReactNode }) {
-  const { width, handle } = useResizable(room ? 'room' : 'changes', 380, 280, 720, 'right')
+  const { size: width, handle } = useResizable(room ? 'room' : 'changes', 380, 280, 720, 'right')
   return <aside className={styles.panel} style={{ width }} aria-label={room ? 'Room sidebar' : 'Project sidebar'}>
     <div {...handle} />
     <header className={styles.head}>{tabs}</header>

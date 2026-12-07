@@ -1,3 +1,5 @@
+import { startHeartbeat } from './ws-heartbeat';
+import { registerTerminalRoute } from './terminal-route';
 import { registerTtsRoutes } from './tts';
 import { outputFile } from './output-files';
 import { registerProjectRoutes, workspaceOutputFile } from './project-routes';
@@ -52,7 +54,13 @@ if (process.env.MINDECK_SEED_WORKSPACE !== '0' && store.listWorkspaces().length 
 
 const app = Fastify({ logger: true });
 const instanceId = randomUUID();
-await app.register(websocket);
+await app.register(websocket, {
+  async preClose() {
+    // 静默掉线的客户端无法完成 WS 关闭握手，不能让它拖住后续 onClose。
+    for (const socket of app.websocketServer.clients) socket.terminate();
+    await new Promise<void>((resolve, reject) => app.websocketServer.close((error?: Error) => error ? reject(error) : resolve()));
+  },
+});
 
 app.setErrorHandler((err: Error & { statusCode?: number }, _req, reply) => {
   if (!(err instanceof HubError)) app.log.error(err);
@@ -108,9 +116,10 @@ app.patch<{ Params: { id: string }; Body: UpdateWorkspaceBody }>(
 );
 
 // 只从列表移除；该目录下已有的会话及其记录不动，服务配置一起删（还有服务在跑时 409）
-app.delete<{ Params: { id: string } }>('/api/workspaces/:id', (req) => {
+app.delete<{ Params: { id: string } }>('/api/workspaces/:id', async (req) => {
   if (services.anyRunning(req.params.id)) throw new HubError(409, 'Stop the project services first');
   if (!store.deleteWorkspace(req.params.id)) throw new HubError(404, 'Workspace not found');
+  await terminals.stop(req.params.id);
   return { ok: true };
 });
 
@@ -332,6 +341,7 @@ function workspaceCwd(id: string) {
   if (!workspace) throw new HubError(404, 'Workspace not found');
   return workspace.path;
 }
+const terminals = registerTerminalRoute(app, workspaceCwd);
 registerProjectRoutes(app, '/api/workspaces/:id', workspaceCwd, workspaceOutputFile, hub);
 
 app.get<{ Params: { id: string }; Querystring: { q?: string } }>('/api/sessions/:id/entries', (req) => listEntries(hub.getSession(req.params.id).cwd, req.query.q ?? ''));
@@ -499,13 +509,7 @@ const checkOrigin = (req: { headers: { origin?: string; host?: string } }) => !r
 app.get('/ws', { websocket: true, preValidation: (req, reply, done) => (checkOrigin(req) ? done() : void reply.code(403).send({ message: 'Origin mismatch' })) }, (socket, req) => {
   const send = (m: ServerMessage) => socket.send(JSON.stringify(m));
   const subscriptions = new Map<string, () => void>();
-  // 协议层 ping 由浏览器网络层回 pong，不受后台标签页的定时器节流；合盖睡眠后回不来，连续 3 次没回就断开，在线状态随之清掉
-  let missed = 0;
-  socket.on('pong', () => { missed = 0; });
-  const heartbeat = setInterval(() => {
-    if (missed++ >= 3) socket.terminate();
-    else socket.ping();
-  }, 15_000);
+  startHeartbeat(socket);
 
   socket.on('message', (data: { toString(): string }) => {
     let msg: ClientMessage;
@@ -574,17 +578,20 @@ app.get('/ws', { websocket: true, preValidation: (req, reply, done) => (checkOri
   });
 
   socket.on('close', () => {
-    clearInterval(heartbeat);
     push.leave(socket);
     for (const unsubscribe of subscriptions.values()) unsubscribe();
   });
 });
 
-app.addHook('onClose', () => {
+app.addHook('onClose', async () => {
   stopScheduler();
-  rooms.close();
-  hub.close();
-  store.close();
+  try {
+    await terminals.close();
+  } finally {
+    rooms.close();
+    hub.close();
+    store.close();
+  }
 });
 
 await app.listen({ port, host: '127.0.0.1' });
@@ -592,3 +599,24 @@ await app.listen({ port, host: '127.0.0.1' });
 rooms.recover();
 hub.deliverRecoveredCallbacks();
 const stopScheduler = scheduler.start();
+
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const timeout = setTimeout(() => {
+    app.log.error('Hub shutdown timed out');
+    process.exit(1);
+  }, 5000);
+  try {
+    await app.close();
+  } catch (error) {
+    app.log.error(error);
+    process.exitCode = 1;
+  } finally {
+    clearTimeout(timeout);
+    process.exit(process.exitCode ?? 0);
+  }
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

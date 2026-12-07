@@ -74,7 +74,7 @@ for (const mobile of [true, false]) {
 }
 
 test('a deep link without an app parent replaces itself and keeps external history', async () => {
-  const b = browser('/settings#desktop-helper', false)
+  const b = browser('/settings#read-aloud', false)
   b.nav.goBack('/')
   assert.deepEqual(b.stack(), ['/'])
   await b.back()

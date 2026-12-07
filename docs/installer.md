@@ -6,9 +6,8 @@
 
 ## 目录与生命周期
 
-- `~/.mindeck/app/`：Node、服务端单文件 bundle、前端 dist、从 npm 安装的 Claude / Codex 平台可执行文件、脚本和助手副本，升级整体替换。
+- `~/.mindeck/app/`：Node、服务端单文件 bundle、前端 dist、从 npm 安装的 Claude / Codex 平台可执行文件、脚本及项目终端运行库，升级整体替换。
 - `~/.mindeck/data/`：SQLite、uploads、logs、room；升级及卸载均保留。
-- `~/.mindeck/MinDeck Finder.app`：稳定路径的已编译助手，注册 `mindeck-finder:`；没有常驻进程。
 - `~/.mindeck/install.json`：安装版本、端口和 launchd label；升级沿用端口及 label。
 - `~/Library/LaunchAgents/com.mindeck.hub.plist`：当前用户登录后启动、异常退出重启。安装时复制当前 shell 的代理变量；改代理后重跑安装命令。
 
@@ -18,7 +17,7 @@
 
 已有同名 launchd 服务但没有本安装器的安装记录时拒绝覆盖，因此不会替换源码部署。端口占用也会在替换前报错。源码部署用户需自行选择迁移或用不同端口与 label 并存，不自动迁移数据。
 
-卸载（停止服务、删除程序和助手，保留数据）：
+卸载（停止服务、删除程序，保留数据）：
 
 ```sh
 sh ~/.mindeck/app/scripts/uninstall.sh
@@ -41,22 +40,15 @@ pnpm typecheck
 pnpm build:release v0.1.0
 ```
 
-在对应芯片的 Mac 上打包；Node 版本固定于 `scripts/release-config.json`，下载 [Node 官方发行包](https://nodejs.org/download/release/v24.20.0/)并验证其 SHA-256。Swift 助手在构建机编译、临时签名；用户机器不编译。输出在 gitignore 的 `dist/`：
+在对应芯片的 Mac 上打包；Node 版本固定于 `scripts/release-config.json`，下载 [Node 官方发行包](https://nodejs.org/download/release/v24.20.0/)并验证其 SHA-256。node-pty 的 JS 与当前架构的 pty.node、spawn-helper 随包复制，spawn-helper 权限设为 0755。输出在 gitignore 的 `dist/`：
 
 - `mindeck-darwin-arm64.tar.gz` 或 `mindeck-darwin-x64.tar.gz`
 - 相应 `.sha256`
 - 已填入仓库和 tag 的 `install.sh`
-- 独立的 `mindeck-helper-darwin-arm64.tar.gz` / `mindeck-helper-darwin-x64.tar.gz`、相应 `.sha256` 和 `install-helper.sh`，供浏览器所在 Mac 单独安装助手
 
 `.github/workflows/release.yml` 在推送 `v*` tag 时，分别用 `macos-15` 与 `macos-15-intel` 构建（架构标签见 [GitHub 官方 runner 文档](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job)），再把两套包及安装脚本上传到 Release。不需要预先创建 Release。Node 与 SDK JS 的许可说明随包提供，平台程序由用户安装时直接从官方 npm 包下载。
 
-独立助手安装：Settings → Finder & Terminal 根据同一份 `release-config.json` 的 repository（CI 可用 `MINDECK_REPOSITORY` 覆盖）生成 `https://github.com/vapao/MinDeck/releases/latest/download/install-helper.sh` 安装命令。latest 脚本内部固定 tag，助手包和校验文件来自同一版本。修改仓库配置后需要重新构建前端，且包含助手的 Release 发布成功后命令才可用。设置页只提供安装步骤，不展示发布配置原因；源码构建未配置有效仓库时仍提供源码安装步骤。
-
-在浏览器所在 Mac 执行命令后，脚本识别架构、验证 SHA-256 和包内签名，随后替换 `~/Applications/MinDeck Finder.app` 并注册协议。仅安装助手，不启动 Hub、不需要 Node / Xcode 或 sudo；重复执行 latest 命令即更新。安装到 Mac Mini 不会同步到 MacBook。移除此应用即可卸载独立助手；完整 Hub 安装器管理的助手仍位于 `~/.mindeck/`。
-
-独立助手安装边界检查：`node scripts/test-helper-installer.mjs`，验证下载失败或校验失败时保留原助手。
-
-构建机与运行系统的支持范围受所选 Node、SDK 与 Swift 系统框架限制；双架构发布需要分别验收，不能仅以 workflow 配置代替真机验证。
+构建机与运行系统的支持范围受所选 Node、SDK 与 PTY 原生模块限制；双架构发布需要分别验收，不能仅以 workflow 配置代替真机验证。
 
 ## 隔离验收
 
@@ -79,6 +71,6 @@ env HOME="$test_home" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
 node scripts/test-installer.mjs dist/mindeck-darwin-arm64.tar.gz
 ```
 
-它使用带空格的临时 HOME、随机空闲端口与独立 label，验证无 Node/pnpm 的安装、空项目初始状态、升级后项目/会话/附件保留，以及卸载后数据库/附件/服务日志保留，以及同名非本安装器 launchd 配置不会被覆盖。还验证 Release 未夹带平台二进制、SHA-512 不匹配时旧 Hub 不受影响、同版本平台包复用，以及崩溃循环下可升级/卸载。finally 清理测试服务、助手注册和临时目录。
+它使用带空格的临时 HOME、随机空闲端口与独立 label，验证无 Node/pnpm 的安装、空项目初始状态、升级后项目/会话/附件保留，以及卸载后数据库/附件/服务日志保留，以及同名非本安装器 launchd 配置不会被覆盖。还验证 Release 未夹带平台二进制、SHA-512 不匹配时旧 Hub 不受影响、同版本平台包复用，以及崩溃循环下可升级/卸载。finally 清理测试服务和临时目录。
 
-真实对话验收：在隔离 HOME 中登录两个包内 CLI，再在独立端口的 Hub 各创建一条 Claude / Codex 会话并发送不调用工具的短消息。源码验收也须指定独立 `MINDECK_PORT`、`MINDECK_DB`、`MINDECK_UPLOADS` 和临时 HOME；通过进程命令行核对 Codex 来自项目依赖，并用该路径的 `--version` 核对版本。测试完成后卸载临时服务并删除临时 HOME。Finder / Terminal 联动另外手动验收。
+真实对话验收：在隔离 HOME 中登录两个包内 CLI，再在独立端口的 Hub 各创建一条 Claude / Codex 会话并发送不调用工具的短消息。源码验收也须指定独立 `MINDECK_PORT`、`MINDECK_DB`、`MINDECK_UPLOADS` 和临时 HOME；通过进程命令行核对 Codex 来自项目依赖，并用该路径的 `--version` 核对版本。测试完成后卸载临时服务并删除临时 HOME。

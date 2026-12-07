@@ -196,10 +196,12 @@ Room 输入框底栏在 Skill 与 Workflows 之间放置 Members 图标。Member
 - 图片支持 Fit image / Actual size；文本带行号；Markdown 与 HTML 支持 Source / Preview，HTML 默认在 iframe 中展示页面，带行号时默认源码，底部提供 Open in new tab；PDF 与音视频使用浏览器原生能力。文件预览标题栏下方显示 Mac Mini 上的完整路径，使用等宽字体，支持选中复制和长路径换行；聊天上传图片与待发送图片不展示路径。无法预览的文件展示名称、路径与操作。
 - HTML 内嵌预览中的图片和图片文件链接打开上层图片弹窗；点遮罩、图片周围空白或按 Escape 返回报告并保留滚动位置。标题栏提供上一张 / 下一张、序号及原有缩放控件，左右方向键切换，首尾按钮禁用。
 - 图片弹窗的视口高度和工具栏位置不随图片缩放变化，Fit / 百分比占用固定宽度。支持触控板双指缩放及放大后按住图片拖动，普通滚动平移图片，不带动底层报告。
-- 操作为 Show in Finder / Download to this device，点击任一操作后立即关闭预览弹层，不等待外部应用或下载完成。Finder 按当前浏览器的目录映射交给 Mac 本地辅助应用，路径不存在时由辅助应用提示。Changes 面板点击文件即打开同一个预览弹窗。
-- Settings 增加 Finder on this Mac，映射仍只存于当前浏览器，失焦或回车自动保存。详细使用说明见 `docs/file-preview.md`。
-- 桌面 Composer 底部在 Start fresh 左侧紧邻放置 SquareTerminal 图标（符号自带外框），tooltip / aria-label 为 Open in iTerm2；手机不显示。点击使用当前会话 cwd 打开 SSH 终端，未配置主机时使用统一提示弹窗。Settings 的 iTerm2 on this Mac 同样失焦或回车自动保存 SSH host 到当前浏览器，不应用 Finder 路径映射。
-- 终端图标左侧放置 FolderOpen 图标，aria-label 为 Open in Finder；同样仅桌面显示。点击将当前会话 cwd 按 Finder 映射交给辅助应用直接打开目录；无匹配映射时用统一弹窗提示配置 Settings → Finder on this Mac。
+- 预览底部提供 Copy text 与 Download，点击下载后关闭弹层。Changes 与 Files 共用文件预览。
+- 桌面（≥1024px）从 Projects 项目行、会话或项目 Room 输入框的 SquareTerminal 图标切换终端，入口选中态跟随当前可见面板。面板收起且该项目仍有 Shell 运行时，图标右上角显示 6px 的 `--running` 蓝点，tooltip 与无障碍名称追加 `(running)`。面板停靠在输入框下方，横跨主区与右栏，左导航保持全高。
+- 同一项目的 Room 和各会话按 `workspaceId` 共享展开状态和后台 Shell。切换项目时按目标项目的展开状态显示，切回已展开的项目时重新连接并回放输出。Global Room、Inbox、Todos、Settings、Automations 等无项目归属的页面隐藏终端。Projects 页可临时展开一个项目终端，离页即清除临时选择，各项目原有展开状态保留。
+- 终端顶缘沿用侧栏的 6px 拖拽热区，默认高 300px，拖动下限 160px，高度始终受视口的 65% 限制。浏览器记住拖动高度。工具栏左侧显示项目别名与连接状态，右侧使用 28×28px 按钮、16px 图标，每项提供 tooltip 和无障碍名称。运行时依次为 Eraser（Clear，清屏后焦点回到终端）、Trash2（Close shell，危险悬停态）、ChevronDown（Hide，收起面板）。收起、切页和切至窄屏（≤1023px）时，Shell 在后台继续运行。Esc 交给终端。
+- 点击 Trash2 后，顶栏右侧原地显示 `End shell?`、危险色 End 和 Cancel。点击 Cancel、点到确认区外或约 5 秒无操作即恢复图标。点击 End 会结束所有标签页共享的 Shell，立即收起当前面板，并清除本标签页对该项目的展开状态。在终端输入 `exit`、进程自行退出或其他标签页结束 Shell 时，已打开的面板保留最后输出，显示退出状态和 RotateCw（Restart shell）。
+- Files 工具栏和目录行提供 Upload 图标。拖动文件或文件夹时高亮目标，文件树上方显示上传状态；覆盖确认展示完整相对路径及 Replace / Skip。
 
 ## Codex 模型与思考等级（2026-09-23）
 
@@ -214,7 +216,7 @@ Room 输入框底栏在 Skill 与 Workflows 之间放置 Members 图标。Member
 
 ## 内置工作流入口
 
-- Workflows 使用 Workflow 图标，是整个会话的操作，不附在消息落款上。桌面放在 Composer 底部 Finder 左侧；手机放在 Commands 右侧，同时将上传图片收进 Commands 菜单，桌面保留独立上传图标。
+- Workflows 使用 Workflow 图标，是整个会话的操作，不附在消息落款上。桌面放在 Composer 底部终端左侧；手机放在 Commands 右侧，同时将上传图片收进 Commands 菜单，桌面保留独立上传图标。
 - 空会话已连接且空闲时，消息区依次显示 Clarify an idea、Coordinate a task、Simplify project 三张起手卡。Clarify an idea 聚焦输入框并显示可取消的 Mode: Clarify 标签；Simplify project 打开只含可选 Focus 的配置。就地消息在用户气泡顶部显示模式，正文保留用户原话。
 - 面板向上展开，手机与输入框同宽。SECOND OPINION 包含 Review plan、带改动文件数的 Review changes、Simplify project；THIS SESSION 包含 Clarify 和 Coordinate。空会话的 Simplify 归入 THIS SESSION，仅有改动时显示 SECOND OPINION 的 Review changes。桌面 Changes 的 Working tree 有改动时可直接进入 Review changes 配置。
 - Coordinate a task 起手卡与菜单的 Coordinate 打开同一个单页表单。空会话自动聚焦必填的 Goal。已有会话默认选 Current discussion，选 New goal 才展开必填输入框。Stop at 默认 Execute & verify，可切换 Plan only。仅执行模式显示 Git changes，默认 Keep uncommitted，另可选 Local commits (no push)。
@@ -228,16 +230,8 @@ Room 输入框底栏在 Skill 与 Workflows 之间放置 Members 图标。Member
 - 更新提示独立于右下角会话通知，固定在顶部栏下方居中，桌面最大宽 560px、手机两侧留 16px。使用 Application update 标签、36px 图标底座和加粗左边框；进行中为琥珀色、成功为绿色、失败为红色，复用现有语义颜色变量。包括 Update queued、Building update、Restarting MinDeck、MinDeck updated、MinDeck update failed，显示阶段时间和失败原因，不自动消失。
 - 成功状态附 Refresh 按钮，由用户主动加载新界面；不自动刷新。关闭提示仅隐藏该任务的当前阶段，完成或失败仍提示；关闭状态按浏览器记住，刷新和重开页面不重复显示已关闭的结果。
 
-## 桌面助手安装与验证
-
-Settings → Finder & Terminal 提供独立助手安装命令和 Copy install command，命令完整换行显示，复制结果原地提示；明确在浏览器所在 Mac 的终端执行。页面只展示安装操作，不解释仓库配置、CI 或发布准备等内部原因；源码构建未配置有效仓库时提供源码安装步骤，不提供占位下载命令。
-
-远程模式下，Finder / iTerm2 分组标题右侧分别放 Test Finder / Test SSH，使用现有次级按钮样式。测试使用已保存的本机配置，点击测试前自动校验并保存当前输入，必需字段为空或校验失败时禁用。Finder 打开映射根目录，SSH 进入 Hub folder（未填则 `/`）；界面提示在对应应用中确认结果，不声称网页检测到安装或连接成功。
-
-Finder / Terminal 的常规打开与测试直接唤起助手，不弹出打开提示框；设置页 Nothing opens? 收纳安装、浏览器授权、挂载与 SSH 排查步骤。缺少目录映射或 SSH 主机时仍使用统一配置提示弹窗。
-
 ## 设置页改版：分类页签与自动保存
 
-- 设置页固定顶栏下方增加 5 个横向分类页签：`Providers`（Claude / Codex / DeepSeek / Gemini）、`Features`（Session Instructions / Room Instructions / Read aloud / Reviewer / Room）、`Skills`、`This Mac`（Finder & Terminal / Finder on this Mac / iTerm2 on this Mac）、`Secrets`；沿用 Inbox / Todos 同款芯片样式，手机端单行横向滚动。通过 `/settings#desktop-helper` 跳转时自动切至 `This Mac` 并定位安装区。
+- 设置页固定顶栏下方增加 4 个横向分类页签：`Providers`（Claude / Codex / DeepSeek / Gemini）、`Features`（Session Instructions / Room Instructions / Read aloud / Reviewer / Room）、`Skills`、`Secrets`；沿用 Inbox / Todos 同款芯片样式，手机端单行横向滚动。
 - 移除页底全局 `Save changes` 按钮：下拉项选中即保存；`Permissions` 切至 `Bypass approval` 时立即弹危险确认框，确认后保存、取消则保持原值；文本输入在失焦、回车或停止输入防抖后校验保存；`DeepSeek API Key` 保留行内 `Save` 与确认后立即生效的 `Clear`。
 - 顶栏右侧显示轻量保存状态（`Saving…` / 带绿勾的 `Saved`，2 秒后淡出）；各分组校验或请求错误直接在对应字段 / 分组原地显示，互不阻塞其它分组保存。

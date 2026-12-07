@@ -3,6 +3,7 @@ import type { ProjectFilesResponse, CreateServiceBody, ListServicesResponse, Ser
 import type { CreateTodoBody, InboxResponse, ListTodosResponse, Todo, UpdateTodoBody, ListSchedulesResponse, ListWakeupsResponse, RunScheduleResponse, Schedule, ScheduleConfig, UpdateStatusResponse } from '@mindeck/shared'
 import type { ForkTopicBody, ForkTopicResponse, RoomReviewBody, RoomReviewStatus, RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomSummary } from '@mindeck/shared'
 import type { RoomMemory } from '@mindeck/shared'
+import type { ListTerminalsResponse } from '@mindeck/shared'
 import type { StartReviewBody, StartReviewResponse } from '@mindeck/shared'
 import type { SaveSecretBody, Secret, SecretValueResponse, UpdateSecretBody } from '@mindeck/shared'
 import type { CreateProjectEntryBody, DeleteProjectEntryBody, DiscardChangeBody, SaveProjectFileBody } from '@mindeck/shared'
@@ -95,6 +96,7 @@ export const api = {
   outputUrl: (target: FileTarget, path: string, download = false) => `${fileTargetUrl(target)}/output/content?path=${encodeURIComponent(path)}${download ? '&download=1' : ''}`,
   previewUrl: (target: FileTarget, path: string) => `${fileTargetUrl(target)}/preview${path.split('/').map(encodeURIComponent).join('/')}`,
   listWorkspaces: ({ signal, timeoutMs }: ReadOptions = {}) => request<ListWorkspacesResponse>('/api/workspaces', { signal, timeoutMs }),
+  listTerminals: ({ signal }: ReadOptions = {}) => request<ListTerminalsResponse>('/api/terminals', { signal }),
   createWorkspace: (body: CreateWorkspaceBody) => request<Workspace>('/api/workspaces', { method: 'POST', body: JSON.stringify(body) }),
   updateWorkspace: (id: string, body: UpdateWorkspaceBody) => request<Workspace>(`/api/workspaces/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteWorkspace: (id: string) => request<{ ok: true }>(`/api/workspaces/${id}`, { method: 'DELETE' }),
@@ -135,6 +137,11 @@ export const api = {
   localSkills: () => request<LocalSkillCandidate[]>('/api/skills/local-candidates'),
   importSkills: (sourcePaths: string[]) => request<SkillImportResult[]>('/api/skills/import', { method: 'POST', body: JSON.stringify({ sourcePaths }) }),
   listProjectFiles: (target: FileTarget, path: string, q: string, hidden: boolean) => request<ProjectFilesResponse>(`${fileTargetUrl(target)}/files?${new URLSearchParams({ path, q, hidden: String(hidden) })}`),
+  uploadProjectFile: (target: FileTarget, path: string, file: File, overwrite = false) => {
+    const body = new FormData()
+    body.append('file', file, encodeURIComponent(path))
+    return request<{ ok: true }>(`${fileTargetUrl(target)}/files/upload${overwrite ? '?overwrite=1' : ''}`, { method: 'PUT', body })
+  },
   createProjectEntry: (target: FileTarget, body: CreateProjectEntryBody) => request<{ ok: true }>(`${fileTargetUrl(target)}/files`, { method: 'POST', body: JSON.stringify(body) }),
   deleteProjectEntry: (target: FileTarget, body: DeleteProjectEntryBody) => request<{ ok: true }>(`${fileTargetUrl(target)}/files`, { method: 'DELETE', body: JSON.stringify(body) }),
   saveProjectFile: (target: FileTarget, body: SaveProjectFileBody) => request<{ ok: true }>(`${fileTargetUrl(target)}/files/content`, { method: 'PUT', body: JSON.stringify(body) }),

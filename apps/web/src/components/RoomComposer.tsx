@@ -1,14 +1,15 @@
+import { TerminalButton } from './TerminalButton'
 import { useOverlay } from './useOverlay'
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, File, Folder, FolderOpen, SquareTerminal, LoaderCircle, MessageSquarePlus, Paperclip, Square, Sparkles, Star, Users, X } from 'lucide-react'
+import { ArrowUp, File, Folder, LoaderCircle, MessageSquarePlus, Paperclip, Square, Sparkles, Star, Users, X } from 'lucide-react'
 import { maxAttachmentBytes, maxAttachmentsPerMessage, roomMention, isAcpProvider, roomSpeakers, type Attachment, type RoomConfig, type RoomProvider, type RoomReviewBody, type RoomState, type SkillSummary, type Settings } from '@mindeck/shared'
 import { api } from '../api'
 import { providerName } from '../format'
 import { readDraft, saveDraft, saveDraftAttachments } from '../session/drafts'
 import { shownTypes, weekPace } from './RateMeter'
 import { RoomWorkflows } from './RoomWorkflows'
-import { openProjectFinder, openProjectTerminal, showAttachment } from './FilePreview'
+import { showAttachment } from './FilePreview'
 import modal from './Dialog.module.css'
 import review from './ReviewPanel.module.css'
 import composer from './Composer.module.css'
@@ -291,10 +292,7 @@ export function RoomComposer({ roomId, topicId, workspace, desktop, hasConversat
           <RoomWorkflows page={panel === 'members' ? null : panel} setPage={setPanel} tasksRunning={tasksRunning} running={running} roomId={roomId} topicId={topicId} project={!!workspace} available={available} config={config} reviewer={settings?.reviewer.provider} hasConversation={hasConversation} lastResponder={lastResponder}
             disabled={!connected || !config.lead || sending || configuring || resetting}
             onClarify={() => { setClarifying(true); input.current?.focus() }} onStarted={() => { setClarifying(false); onSent() }} />
-          {desktop && workspace && <>
-            <button type="button" className={composer.fresh} onClick={() => openProjectFinder(workspace.path)} aria-label="Open in Finder" title="Open this project folder in Finder"><FolderOpen size={16} /></button>
-            <button type="button" className={composer.fresh} onClick={() => openProjectTerminal(workspace.path)} aria-label="Open in Terminal" title="Open a terminal in this project"><SquareTerminal size={16} /></button>
-          </>}
+          {desktop && workspace && <TerminalButton workspace={workspace} className={composer.fresh} />}
           <button type="button" className={composer.fresh} aria-label="New topic" aria-haspopup="dialog"
             title={topicBusy ? 'Wait for members and tasks to finish' : 'Start a new topic in this Room'} disabled={topicBusy}
             onClick={onNewTopic}><MessageSquarePlus size={16} /></button>

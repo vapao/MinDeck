@@ -1,0 +1,54 @@
+.panel {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  max-height: 65dvh;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+.controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 600;
+}
+.controls > span {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.confirm { flex: none; color: var(--text-2); font-size: 12px; }
+.confirm button {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.confirm button:hover { background: var(--hover); }
+.confirm .end {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.confirm .end:hover { background: var(--danger-hover); }
+.viewport { flex: 1; min-height: 0; padding: 4px 8px; overflow: hidden; }

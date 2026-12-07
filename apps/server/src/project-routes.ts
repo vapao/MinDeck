@@ -2,8 +2,9 @@ import { createReadStream } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { CreateProjectEntryBody, DeleteProjectEntryBody, DiscardChangeBody, SaveProjectFileBody } from '@mindeck/shared';
+import { maxProjectUploadBytes } from '@mindeck/shared';
 import { discardChange, fileDiff, listChanges, readWorkspaceFile } from './changes';
-import { createProjectEntry, deleteProjectEntry, editablePath, listProjectFiles, saveProjectFile, workspaceReadPath } from './files';
+import { createProjectEntry, deleteProjectEntry, editablePath, listProjectFiles, saveProjectFile, stageProjectUpload, workspaceReadPath } from './files';
 import { inspectFile, type outputFile } from './output-files';
 import { HubError, type createHub } from './hub';
 
@@ -58,6 +59,36 @@ export function registerProjectRoutes(app: FastifyInstance, base: string, cwdFor
   }, async (req) => {
     const cwd = cwdFor(req.params.id);
     return { ...await listProjectFiles(cwd, req.query.path ?? '', req.query.q ?? '', req.query.hidden ?? false), writeDisabled: hub.repositoryBusyReason(cwd) };
+  });
+
+  app.put<{ Params: { id: string }; Querystring: { overwrite?: string } }>(`${base}/files/upload`, async (req, reply) => {
+    const cwd = cwdFor(req.params.id);
+    await hub.withIdleRepository(cwd, async () => {
+      const paths = new Set<string>();
+      const staged: Awaited<ReturnType<typeof stageProjectUpload>>[] = [];
+      try {
+        const parts = req.parts({ preservePath: true, limits: { files: 256, parts: 256, fields: 0, fileSize: maxProjectUploadBytes } });
+        for await (const part of parts) {
+          if (part.type !== 'file') throw new HubError(400, 'Expected a file part');
+          try {
+            if (part.fieldname !== 'file') throw new HubError(400, 'Expected a file part');
+            let path: string;
+            try { path = decodeURIComponent(part.filename); } catch { throw new HubError(400, 'Invalid encoded path'); }
+            if (paths.has(path)) throw new HubError(400, 'Duplicate path in upload');
+            paths.add(path);
+            staged.push(await stageProjectUpload(cwd, path, part.file, req.query.overwrite === '1'));
+          } catch (error) {
+            part.file.destroy();
+            throw error;
+          }
+        }
+        if (!staged.length) throw new HubError(400, 'Select files to upload');
+        for (const upload of staged) await upload.publish();
+      } finally {
+        await Promise.all(staged.map(upload => upload.cleanup()));
+      }
+    }, 'Uploading project files');
+    return reply.code(201).send({ ok: true });
   });
 
   const projectEntryBody = { schema: { body: { type: 'object', additionalProperties: false, required: ['path', 'dir'], properties: {

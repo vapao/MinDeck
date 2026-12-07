@@ -103,7 +103,5 @@ try {
 } finally {
   // Clean only this run's label and temporary directory, even if an assertion fails.
   spawnSync('/bin/launchctl', ['bootout', `gui/${process.getuid()}/${label}`], { stdio: 'ignore' });
-  const helper = resolve(root, 'MinDeck Finder.app');
-  if (existsSync(helper)) spawnSync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-u', helper], { stdio: 'ignore' });
   rmSync(home, { recursive: true, force: true });
 }

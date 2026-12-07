@@ -4,6 +4,7 @@ packages:
 
 allowBuilds:
   esbuild: true
+  node-pty: true
 
 # 0.3.280 / 0.3.284 分别是首个支持 Opus 5.5 / Sonnet 5.5 的 SDK，发布不足 24h 时经开发者同意提前放行；仅限这两个版本
 minimumReleaseAgeExclude:

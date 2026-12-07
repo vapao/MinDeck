@@ -3,7 +3,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListTree, MessagesSquare, ChevronLeft, CornerLeftUp, GitBranch, Network, Trash2 } from 'lucide-react'
 import { Loading } from '../components/Loading'
-import { skillToken, type PendingRequest, type ProviderId, type Resolution, type SendMessageBody, type Session } from '@mindeck/shared'
+import { skillToken, type PendingRequest, type ProviderId, type Resolution, type SendMessageBody, type Session, type Workspace } from '@mindeck/shared'
 import { api } from '../api'
 import { formatEffort, formatModel, formatTokens, providerName } from '../format'
 import { goBack, navigate } from '../router'
@@ -25,13 +25,12 @@ import { ForkLinks, TurnHistoryButton, TurnRow, WorkingRow } from '../components
 import { ConnectionBanner } from '../components/ConnectionBanner'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { QuestionCard } from '../components/QuestionCard'
-import { openProjectFinder, openProjectTerminal } from '../components/FilePreview'
 import { Composer, type WorkflowControls } from '../components/Composer'
 import { dialog } from '../components/Dialog'
 import icons from '../styles/IconButton.module.css'
 import styles from './SessionPage.module.css'
 
-export function SessionPage({ sessionId, requests }: { sessionId: string; requests?: PendingRequest[] }) {
+export function SessionPage({ sessionId, requests, terminalWorkspace }: { sessionId: string; requests?: PendingRequest[]; terminalWorkspace?: Workspace }) {
   const { session, status, model, items, connection, replayed, context, turnStartedAt, gone, changesVersion, beforeSeq, loadOlder } = useSessionStream(sessionId)
   const queryClient = useQueryClient()
   // 标题由首条消息生成、Provider 可在空会话时切换，snapshot 里的 session 不会跟着更新；列表查询在这些操作后会失效重取，优先从它读
@@ -423,8 +422,7 @@ export function SessionPage({ sessionId, requests }: { sessionId: string; reques
                 running={running}
                 interrupting={interrupt.isPending}
                 onInterrupt={() => interrupt.mutate()}
-                onTerminal={desktop && info?.cwd ? () => openProjectTerminal(info.cwd) : undefined}
-                onFinder={desktop && info?.cwd ? () => openProjectFinder(info.cwd) : undefined}
+                terminalWorkspace={terminalWorkspace}
                 onFresh={session && !fresh.isPending ? onFresh : undefined}
                 // Hub 对运行中 / 等待中 / 空会话的 /compact 回 409，这里提前置灰
                 canCompact={hasSessionActivity && (status === 'idle' || status === 'error')}

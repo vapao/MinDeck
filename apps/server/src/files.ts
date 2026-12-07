@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
+import type { Readable } from 'node:stream';
 import { closeSync, constants, fstatSync, ftruncateSync, mkdirSync, openSync, readSync, writeFileSync, writeSync } from 'node:fs';
-import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, open, rename, unlink, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { CreateProjectEntryBody, DeleteProjectEntryBody, ProjectFilesResponse, SaveProjectFileBody } from '@mindeck/shared';
-import { fileContentConflict } from '@mindeck/shared';
+import { fileContentConflict, projectUploadConflict } from '@mindeck/shared';
 import { HubError } from './hub';
 
 /** 已删除的文件仍可看 Git diff，检查最近的现存祖先以保留工作区边界。 */
@@ -126,7 +129,7 @@ export async function saveProjectFile(cwd: string, body: SaveProjectFileBody): P
 }
 
 // Darwin 的 O_NOFOLLOW_ANY 对 open 的整条路径生效，Node 仅导出了叶子节点的 O_NOFOLLOW。
-const docOpenFlags = constants.O_NONBLOCK | (process.platform === 'darwin' ? 0x20000000 : constants.O_NOFOLLOW);
+const noFollowFlags = constants.O_NONBLOCK | (process.platform === 'darwin' ? 0x20000000 : constants.O_NOFOLLOW);
 
 export async function documentPath(cwd: string, path: string) {
   if (!path.toLowerCase().endsWith('.md')) throw new HubError(400, 'Only .md documents are allowed');
@@ -157,42 +160,47 @@ function documentSnapshot(fd: number) {
 }
 
 export function readDocument(abs: string) {
-  const fd = openSync(abs, constants.O_RDONLY | docOpenFlags);
+  const fd = openSync(abs, constants.O_RDONLY | noFollowFlags);
   try { return documentSnapshot(fd); } finally { closeSync(fd); }
 }
 
-// 目录只相对于已打开的父目录创建，检查后父路径被换成链接也不会沿链接建目录。
-function ensureDocumentDirectory(root: string, dir: string): void {
-  let fd: number;
+function directoryAnchor(fd: number) {
+  const { dev, ino } = fstatSync(fd, { bigint: true });
+  return process.platform === 'darwin' ? `/.vol/${dev}/${ino}` : `/proc/self/fd/${fd}`;
+}
+
+// 每一级都相对于已打开的父目录创建或打开，目录被换成链接时不会沿链接写入。
+function openWorkspaceDirectory(root: string, dir: string): number {
+  const flags = constants.O_DIRECTORY | noFollowFlags;
+  let fd = openSync(root, flags);
   try {
-    fd = openSync(dir, constants.O_DIRECTORY | docOpenFlags);
-  } catch (error) {
-    if (dir === root || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    const parent = dirname(dir);
-    ensureDocumentDirectory(root, parent);
-    fd = openSync(parent, constants.O_DIRECTORY | docOpenFlags);
-    try {
-      const info = fstatSync(fd, { bigint: true });
-      const anchored = process.platform === 'darwin' ? `/.vol/${info.dev}/${info.ino}` : `/proc/self/fd/${fd}`;
+    for (const component of relative(root, dir).split(sep).filter(Boolean)) {
+      const child = join(directoryAnchor(fd), component);
+      let next: number;
       try {
-        mkdirSync(join(anchored, basename(dir)));
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        next = openSync(child, flags);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        try { mkdirSync(child); } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        }
+        next = openSync(child, flags);
       }
-    } finally { closeSync(fd); }
-    return;
-  }
-  closeSync(fd);
+      closeSync(fd);
+      fd = next;
+    }
+    return fd;
+  } catch (error) { closeSync(fd); throw error; }
 }
 
 export function writeDocument(root: string, abs: string, content: string, expected: ReturnType<typeof documentSnapshot> | null) {
   if (expected === null) {
-    ensureDocumentDirectory(root, dirname(abs));
-    const fd = openSync(abs, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | docOpenFlags);
+    closeSync(openWorkspaceDirectory(root, dirname(abs)));
+    const fd = openSync(abs, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | noFollowFlags);
     try { writeFileSync(fd, content); } finally { closeSync(fd); }
     return;
   }
-  const fd = openSync(abs, constants.O_RDWR | docOpenFlags);
+  const fd = openSync(abs, constants.O_RDWR | noFollowFlags);
   try {
     const current = documentSnapshot(fd);
     if (current.nlink !== 1n || current.dev !== expected.dev || current.ino !== expected.ino ||
@@ -204,4 +212,53 @@ export function writeDocument(root: string, abs: string, content: string, expect
     while (offset < data.length) offset += writeSync(fd, data, offset, data.length - offset, offset);
     ftruncateSync(fd, data.length);
   } finally { closeSync(fd); }
+}
+
+// 固定父目录直到发布和清理都结束，避免流式写入期间路径被替换为链接。
+export async function stageProjectUpload(cwd: string, path: string, stream: Readable & { truncated: boolean }, overwrite: boolean) {
+  const { root, abs, info } = await workspaceWritePath(cwd, path);
+  if (info && !info.isFile()) throw new HubError(400, 'Only regular files can be replaced');
+  if (info && !overwrite) throw new HubError(409, projectUploadConflict);
+  const parent = openWorkspaceDirectory(root, dirname(abs));
+  const anchor = directoryAnchor(parent);
+  const target = join(anchor, basename(abs));
+  const temp = join(anchor, '.mindeck-upload-' + randomUUID());
+  let created = false;
+  const cleanup = async () => {
+    try { if (created) await unlink(temp); } finally { closeSync(parent); }
+  };
+  try {
+    const file = await open(temp, 'wx', 0o600);
+    created = true;
+    try {
+      if (overwrite && info) await file.chmod(info.mode & 0o777);
+      // multipart 可能在异步路径检查期间就因断线而销毁输入流。
+      if (stream.destroyed) throw new HubError(400, 'Upload ended before the file was received');
+      await pipeline(stream, file.createWriteStream());
+    } finally { await file.close(); }
+    if (stream.truncated) throw new HubError(413, 'Files must be at most 256 MiB');
+    return {
+      cleanup,
+      async publish() {
+        // 再次核对目标父目录，原位置移动或变为链接时拒绝发布。
+        const current = await workspaceWritePath(cwd, path);
+        const dir = await lstat(dirname(current.abs), { bigint: true });
+        const pinned = fstatSync(parent, { bigint: true });
+        if (dir.dev !== pinned.dev || dir.ino !== pinned.ino) throw new HubError(409, 'Upload directory changed');
+        if (current.info && !current.info.isFile()) throw new HubError(400, 'Only regular files can be replaced');
+        if (overwrite) {
+          await rename(temp, target);
+          created = false;
+        } else {
+          try { await link(temp, target); } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new HubError(409, projectUploadConflict);
+            throw error;
+          }
+        }
+      },
+    };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }

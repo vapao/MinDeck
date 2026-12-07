@@ -6,7 +6,6 @@ import { availableProviders, defaultRoomWorker, mergeSettingsPatch, roomLeadRole
 import { api } from '../api'
 import { providerName } from '../format'
 import { goBack } from '../router'
-import { isLocalConnection, openProjectFinder, openProjectTerminal, readLocalSettings, saveLocalSettings, type LocalSettings } from '../components/FilePreview'
 import { Select } from '../components/Select'
 import { TtsSettings } from '../components/TtsSettings'
 import { SkillsSection } from '../components/SkillsSection'
@@ -17,7 +16,7 @@ import layout from './SettingsPage.module.css'
 
 // 应用级默认值：新建会话时用；已有会话不受影响。是否生效看会话头部的模型标签。
 
-type SettingsTab = 'providers' | 'features' | 'mac' | 'secrets' | 'skills'
+type SettingsTab = 'providers' | 'features' | 'secrets' | 'skills'
 const instructionFields = [
   {
     key: 'sessionInstructions',
@@ -37,13 +36,12 @@ const tabs: readonly { id: SettingsTab; label: string }[] = [
   { id: 'providers', label: 'Providers' },
   { id: 'features', label: 'Features' },
   { id: 'skills', label: 'Skills' },
-  { id: 'mac', label: 'This Mac' },
   { id: 'secrets', label: 'Secrets' },
 ]
 
 function initialTab(): SettingsTab {
   if (location.hash === '#read-aloud') return 'features'
-  return location.hash === '#desktop-helper' ? 'mac' : 'providers'
+  return 'providers'
 }
 
 function RoleFields({ title, role, settings, onChange }: {
@@ -109,16 +107,6 @@ export function SettingsPage() {
   const [revealing, setRevealing] = useState(false)
   const [savingKey, setSavingKey] = useState(false)
 
-  // 本机浏览器设置（localStorage）
-  const [localSettings, setLocalSettings] = useState(readLocalSettings)
-  const savedLocalRef = useRef(localSettings)
-  const [finderError, setFinderError] = useState('')
-  const [sshError, setSshError] = useState('')
-  const [copyStatus, setCopyStatus] = useState('')
-
-  const helperCommand = import.meta.env.VITE_HELPER_INSTALL_URL
-    ? `curl -fsSL '${import.meta.env.VITE_HELPER_INSTALL_URL}' | sh` : ''
-
   const flashSaved = () => {
     if (!mountedRef.current) return
     setSavedNotice(true)
@@ -149,7 +137,6 @@ export function SettingsPage() {
 
   useEffect(() => {
     const onLocation = () => {
-      if (location.hash === '#desktop-helper') setTab('mac')
       if (location.hash === '#read-aloud') setTab('features')
     }
     window.addEventListener('hashchange', onLocation)
@@ -162,9 +149,6 @@ export function SettingsPage() {
 
   const settingsLoaded = settings !== null
   useEffect(() => {
-    if (tab === 'mac' && location.hash === '#desktop-helper') {
-      document.getElementById('desktop-helper')?.scrollIntoView({ block: 'start' })
-    }
     if (tab === 'features' && location.hash === '#read-aloud') document.getElementById('read-aloud')?.scrollIntoView({ block: 'start' })
   }, [tab, settingsLoaded])
 
@@ -367,65 +351,8 @@ export function SettingsPage() {
     if (await saveDeepseekBaseUrl()) testConnection.mutate()
   }
 
-  const persistLocal = (patch: Partial<LocalSettings>, onError: (msg: string) => void): boolean => {
-    const next: LocalSettings = { ...savedLocalRef.current, ...patch }
-    try {
-      saveLocalSettings(next)
-    } catch {
-      onError('Could not save settings in this browser. Check browser storage permissions.')
-      return false
-    }
-    savedLocalRef.current = next
-    setLocalSettings((cur) => ({ ...cur, ...patch }))
-    flashSaved()
-    return true
-  }
-
-  const onLocalModeChange = (mode: LocalSettings['mode']) => {
-    if (isLocalConnection(mode)) {
-      setFinderError('')
-      setSshError('')
-    }
-    setLocalSettings((cur) => ({ ...cur, mode }))
-    persistLocal({ mode }, setFinderError)
-  }
-
-  const saveFinder = (remoteRaw = localSettings.remote, localRaw = localSettings.local): boolean => {
-    const remote = remoteRaw.trim()
-    const local = localRaw.trim()
-    const cur = savedLocalRef.current
-    if (!isLocalConnection(cur.mode) && local && (!remote.startsWith('/') || !local.startsWith('/'))) {
-      setFinderError('Use absolute paths starting with / for the Finder mapping.')
-      return false
-    }
-    setFinderError('')
-    if (remote === cur.remote && local === cur.local) {
-      if (remoteRaw !== remote || localRaw !== local) setLocalSettings((s) => ({ ...s, remote, local }))
-      return true
-    }
-    return persistLocal({ remote, local }, setFinderError)
-  }
-
-  const saveSsh = (hostRaw = localSettings.sshHost): boolean => {
-    const sshHost = hostRaw.trim()
-    const cur = savedLocalRef.current
-    if (!isLocalConnection(cur.mode) && sshHost && !/^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(sshHost)) {
-      setSshError('Enter an SSH host alias or user@hostname, without spaces or command options.')
-      return false
-    }
-    setSshError('')
-    if (sshHost === cur.sshHost) {
-      if (hostRaw !== sshHost) setLocalSettings((s) => ({ ...s, sshHost }))
-      return true
-    }
-    return persistLocal({ sshHost }, setSshError)
-  }
-
   const selectTab = (next: SettingsTab) => {
     setTab(next)
-    if (next !== 'mac' && location.hash === '#desktop-helper') {
-      history.replaceState(history.state, '', location.pathname + location.search)
-    }
     scrollRef.current?.scrollTo({ top: 0 })
   }
 
@@ -669,157 +596,6 @@ export function SettingsPage() {
                 {sectionErrors.room && <div className={styles.error}>{sectionErrors.room}</div>}
               </section>
             )}
-          </>}
-
-          {tab === 'mac' && <>
-            <section className={layout.section} aria-labelledby="desktop-heading">
-              <div className={layout.sectionHead}><h2 id="desktop-heading">Finder &amp; Terminal</h2></div>
-              <div id="desktop-helper" className={layout.helperSetup}>
-                <h3>Install desktop helper on this Mac</h3>
-                <p className={layout.connectionInfo}>Install MinDeck Finder on the Mac where you use this browser.</p>
-                {helperCommand ? <>
-                  <p className={layout.connectionInfo}>Paste this command into that Mac’s terminal to install or update the helper. No Xcode or source download needed.</p>
-                  <textarea className={`${styles.input} ${layout.installCommand}`} aria-label="Helper install command" readOnly rows={3} value={helperCommand} onFocus={(e) => e.currentTarget.select()} />
-                  <button type="button" className={styles.compactSecondary} onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(helperCommand)
-                      setCopyStatus('Copied. Run it in the terminal on this Mac.')
-                    } catch {
-                      setCopyStatus('Could not copy. Select the command above and copy it manually.')
-                    }
-                  }}>Copy install command</button>
-                  {copyStatus && <p className={layout.connectionInfo} role="status">{copyStatus}</p>}
-                </> : (
-                  <details className={layout.sourceInstall}>
-                    <summary>Install from source in the meantime</summary>
-                    <p>On the Mac running this browser, download the project source or copy these two files, keeping their folders:</p>
-                    <pre>scripts/install-finder-helper.sh{'\n'}scripts/finder-helper/main.swift</pre>
-                    <p>With Xcode Command Line Tools installed, run this from the project folder:</p>
-                    <pre>bash scripts/install-finder-helper.sh</pre>
-                    <p>The helper is installed in ~/Applications/MinDeck Finder.app. Return here to configure your mapping and SSH host, then test again.</p>
-                  </details>
-                )}
-                <details className={layout.sourceInstall}>
-                  <summary>Nothing opens?</summary>
-                  <p>Install MinDeck Finder on the Mac running this browser. If it is already installed, run the install command again and allow your browser to open the app when prompted.</p>
-                  <p>For Finder, check that the folder exists on this Mac; mount remote shares and check the folder mapping below. For remote SSH, install iTerm2, allow MinDeck Finder to control it in System Settings → Privacy &amp; Security → Automation, and check iTerm2 for connection errors or login prompts.</p>
-                </details>
-              </div>
-              <div className={`${styles.field} ${layout.field}`}>
-                <span>Hub location</span>
-                <Select
-                  ariaLabel="Hub location"
-                  value={localSettings.mode}
-                  onChange={(mode) => onLocalModeChange(mode as LocalSettings['mode'])}
-                  options={[
-                    { value: 'auto', label: 'Auto' },
-                    { value: 'local', label: 'This Mac' },
-                    { value: 'remote', label: 'Remote Mac' },
-                  ]}
-                />
-              </div>
-              <p className={layout.connectionInfo}>Saved in this browser only. Auto treats localhost and loopback addresses as this Mac. For an SSH tunnel, choose Remote Mac.</p>
-              {isLocalConnection(localSettings.mode) && (
-                <p className={layout.connectionInfo}>Finder opens local paths directly. Terminal opens a new window in the project folder. If you installed the Hub on this Mac with the installer, the helper is already included.</p>
-              )}
-            </section>
-
-            {!isLocalConnection(localSettings.mode) && <>
-              <section className={layout.section} aria-labelledby="finder-heading">
-                <div className={layout.sectionHead}>
-                  <h2 id="finder-heading">Finder on this Mac</h2>
-                  <button
-                    type="button"
-                    className={styles.compactSecondary}
-                    disabled={!localSettings.remote.trim() || !localSettings.local.trim() || Boolean(finderError)}
-                    onClick={() => {
-                      if (saveFinder()) openProjectFinder(savedLocalRef.current.remote)
-                    }}
-                  >
-                    Test Finder
-                  </button>
-                </div>
-                <label className={`${styles.field} ${layout.field}`}>
-                  <span>Hub folder</span>
-                  <input
-                    className={styles.input}
-                    value={localSettings.remote}
-                    placeholder="/Users/you"
-                    onChange={(e) => {
-                      setLocalSettings((s) => ({ ...s, remote: e.target.value }))
-                      setFinderError('')
-                    }}
-                    onBlur={() => saveFinder()}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        saveFinder()
-                      }
-                    }}
-                  />
-                </label>
-                <label className={`${styles.field} ${layout.field}`}>
-                  <span>Mounted folder on this Mac</span>
-                  <input
-                    className={styles.input}
-                    value={localSettings.local}
-                    placeholder="/Volumes/Your share"
-                    onChange={(e) => {
-                      setLocalSettings((s) => ({ ...s, local: e.target.value }))
-                      setFinderError('')
-                    }}
-                    onBlur={() => saveFinder()}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        saveFinder()
-                      }
-                    }}
-                  />
-                </label>
-                {finderError && <div className={layout.connectionInfo}><div className={styles.error}>{finderError}</div></div>}
-                <p className={layout.connectionInfo}>Mount the shared folder on this Mac first, then map its path here. Test Finder opens the mapped folder; check Finder to confirm. Saved in this browser only; clear the mounted folder to disable.</p>
-              </section>
-
-              <section className={layout.section} aria-labelledby="terminal-heading">
-                <div className={layout.sectionHead}>
-                  <h2 id="terminal-heading">iTerm2 on this Mac</h2>
-                  <button
-                    type="button"
-                    className={styles.compactSecondary}
-                    disabled={!localSettings.sshHost.trim() || Boolean(sshError)}
-                    onClick={() => {
-                      if (saveSsh()) openProjectTerminal(savedLocalRef.current.remote || '/')
-                    }}
-                  >
-                    Test SSH
-                  </button>
-                </div>
-                <label className={`${styles.field} ${layout.field}`}>
-                  <span>SSH host</span>
-                  <input
-                    className={styles.input}
-                    value={localSettings.sshHost}
-                    placeholder="mac-mini"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    onChange={(e) => {
-                      setLocalSettings((s) => ({ ...s, sshHost: e.target.value }))
-                      setSshError('')
-                    }}
-                    onBlur={() => saveSsh()}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        saveSsh()
-                      }
-                    }}
-                  />
-                </label>
-                {sshError && <div className={layout.connectionInfo}><div className={styles.error}>{sshError}</div></div>}
-                <p className={layout.connectionInfo}>Requires iTerm2 on this Mac. Use a host alias from ~/.ssh/config or user@hostname; configure ports and keys in SSH config. Test SSH opens the Hub folder (or / if unset); check iTerm2 to confirm. Saved in this browser only; Finder mapping is not used.</p>
-              </section>
-            </>}
           </>}
 
           {tab === 'skills' && <SkillsSection />}

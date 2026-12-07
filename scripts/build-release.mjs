@@ -2,7 +2,7 @@ import { build } from 'esbuild';
 import { parse } from 'yaml';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
@@ -22,11 +22,18 @@ run('pnpm', ['build']);
 await build({
   entryPoints: [resolve(root, 'apps/server/src/main.ts')],
   outfile: resolve(stage, 'apps/server/src/main.mjs'),
-  bundle: true, platform: 'node', target: 'node24', format: 'esm',
+  external: ['node-pty'], bundle: true, platform: 'node', target: 'node24', format: 'esm',
   banner: { js: 'import { createRequire as bundleRequire } from "node:module"; import { fileURLToPath as bundleFilePath } from "node:url"; import { dirname as bundleDirname } from "node:path"; const require = bundleRequire(import.meta.url); const __filename = bundleFilePath(import.meta.url); const __dirname = bundleDirname(__filename);' },
 });
 cpSync(resolve(root, 'apps/web/dist'), resolve(stage, 'apps/web/dist'), { recursive: true });
 const require = createRequire(resolve(root, 'apps/server/package.json'));
+const ptyRoot = dirname(require.resolve('node-pty/package.json'));
+const ptyDest = resolve(stage, 'node_modules/node-pty');
+const nativeDir = `prebuilds/darwin-${process.arch}`;
+for (const name of ['package.json', 'LICENSE', 'lib', nativeDir]) {
+  cpSync(resolve(ptyRoot, name), resolve(ptyDest, name), { recursive: true });
+}
+chmodSync(resolve(ptyDest, nativeDir, 'spawn-helper'), 0o755);
 const lock = parse(readFileSync(resolve(root, 'pnpm-lock.yaml'), 'utf8'));
 const sdk = JSON.parse(readFileSync(resolve(dirname(require.resolve('@anthropic-ai/claude-agent-sdk')), 'package.json')));
 const codexRoot = dirname(require.resolve('@openai/codex/package.json'));
@@ -63,16 +70,10 @@ cpSync(resolve(cache, `node-v${config.nodeVersion}-darwin-${process.arch}/bin/no
 mkdirSync(resolve(stage, 'licenses'), { recursive: true });
 cpSync(resolve(cache, `node-v${config.nodeVersion}-darwin-${process.arch}/LICENSE`), resolve(stage, 'licenses/Node.txt'));
 cpSync(resolve(dirname(require.resolve('@anthropic-ai/claude-agent-sdk')), 'README.md'), resolve(stage, 'licenses/Claude-Agent-SDK.md'));
-run('bash', ['scripts/install-finder-helper.sh', '--build', resolve(stage, 'MinDeck Finder.app')]);
-const helperArchive = resolve(out, `mindeck-helper-darwin-${process.arch}.tar.gz`);
-run('tar', ['-czf', helperArchive, '-C', stage, 'MinDeck Finder.app'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
-writeFileSync(`${helperArchive}.sha256`, `${createHash('sha256').update(readFileSync(helperArchive)).digest('hex')}  ${helperArchive.split('/').pop()}\n`);
 writeFileSync(resolve(stage, 'release.json'), JSON.stringify({ version, repository, nodeVersion: config.nodeVersion, arch: process.arch, agentPackages }) + '\n');
 const archive = `${stage}.tar.gz`;
 run('tar', ['-czf', archive, '-C', stage, '.'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
 writeFileSync(`${archive}.sha256`, `${createHash('sha256').update(readFileSync(archive)).digest('hex')}  ${archive.split('/').pop()}\n`);
-for (const name of ['install.sh', 'install-helper.sh']) {
-  const installer = readFileSync(resolve(root, 'scripts', name), 'utf8').replaceAll('@REPOSITORY@', repository).replaceAll('@VERSION@', version);
-  writeFileSync(resolve(out, name), installer, { mode: 0o755 });
-}
+const installer = readFileSync(resolve(root, 'scripts/install.sh'), 'utf8').replaceAll('@REPOSITORY@', repository).replaceAll('@VERSION@', version);
+writeFileSync(resolve(out, 'install.sh'), installer, { mode: 0o755 });
 console.log(`Release ready: ${archive}`);

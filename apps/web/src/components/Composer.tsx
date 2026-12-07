@@ -1,8 +1,9 @@
+import { TerminalButton } from './TerminalButton'
 import { useOverlay } from './useOverlay'
 import { useEffect, useImperativeHandle, useRef, useState, type Ref, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, ChevronUp, Workflow, DollarSign, File, Folder, FoldVertical, FolderOpen, Hash, Paperclip, LoaderCircle, MessageSquare, MessageSquarePlus, Sparkles, Square, SquareSlash, SquareTerminal, X } from 'lucide-react'
-import { availableProviders, getProviderUnavailableReason, isAcpProvider, baseMimeType, formatAttachmentSize, isImageMime, maxAttachmentBytes, maxAttachmentsPerMessage, getEffortOptions, modelOptions, type Attachment, skillToken, type EntriesResponse, type ProviderId, type InlineWorkflow, type Session, type SkillsResponse } from '@mindeck/shared'
+import { ArrowUp, ChevronUp, Workflow, DollarSign, File, Folder, FoldVertical, Hash, Paperclip, LoaderCircle, MessageSquare, MessageSquarePlus, Sparkles, Square, SquareSlash, X } from 'lucide-react'
+import { availableProviders, getProviderUnavailableReason, isAcpProvider, baseMimeType, formatAttachmentSize, isImageMime, maxAttachmentBytes, maxAttachmentsPerMessage, getEffortOptions, modelOptions, type Workspace, type Attachment, skillToken, type EntriesResponse, type ProviderId, type InlineWorkflow, type Session, type SkillsResponse } from '@mindeck/shared'
 import { api } from '../api'
 import { Select } from './Select'
 import { ReviewPanel, type ReviewPage } from './ReviewPanel'
@@ -32,8 +33,7 @@ type Props = {
   workflowDisabledReason?: string
   emptyConversation?: boolean
   spawnGranted?: boolean
-  onTerminal?: () => void
-  onFinder?: () => void
+  terminalWorkspace?: Workspace
   provider: ProviderId
   uploadsAllowed?: boolean
   imagesAllowed?: boolean
@@ -70,7 +70,7 @@ function mentionAt(text: string, caret: number): Mention | null {
 // 选中即上传，发送时只引用服务端返回的 attachmentId（方案 §9.1）
 type Draft = { key: string; file: File; previewUrl?: string } & ({ status: 'uploading' } | { status: 'done'; id: string } | { status: 'error'; message: string })
 
-export function Composer({ draftKey, disabled, sending, running, interrupting, onInterrupt, onFresh, canCompact, workflowRef, workflowDisabledReason, emptyConversation = false, spawnGranted = false, onTerminal, onFinder, provider, uploadsAllowed = true, imagesAllowed = true, onSwitchProvider, switchingPending, modelSelect, meta, hint, hintError, placeholder, upload, search, onSend }: Props) {
+export function Composer({ draftKey, disabled, sending, running, interrupting, onInterrupt, onFresh, canCompact, workflowRef, workflowDisabledReason, emptyConversation = false, spawnGranted = false, terminalWorkspace, provider, uploadsAllowed = true, imagesAllowed = true, onSwitchProvider, switchingPending, modelSelect, meta, hint, hintError, placeholder, upload, search, onSend }: Props) {
   const [text, setText] = useState(() => readDraft(draftKey))
   useEffect(() => {
     saveDraft(draftKey, text)
@@ -602,8 +602,7 @@ export function Composer({ draftKey, disabled, sending, running, interrupting, o
               </span>
             )}
             {workflowDisabledReason !== undefined && <button ref={reviewButton} type="button" className={`${styles.fresh} ${styles.review}`} onClick={() => { if (reviewing) setReviewing(null); else openWorkflow('menu') }} disabled={!!workflowDisabledReason} aria-label="Workflows" title={workflowDisabledReason || "Workflows"} aria-expanded={!!reviewing}><Workflow size={16} /></button>}
-            {onFinder && <button type="button" className={styles.fresh} onClick={onFinder} aria-label="Open in Finder" title="Open this project folder in Finder"><FolderOpen size={16} /></button>}
-            {onTerminal && <button type="button" className={styles.fresh} onClick={onTerminal} aria-label="Open in Terminal" title="Open a terminal in this project"><SquareTerminal size={16} /></button>}
+            {terminalWorkspace && <TerminalButton workspace={terminalWorkspace} className={styles.fresh} />}
             <button type="button" className={styles.fresh} onClick={onFresh} disabled={sending || !onFresh} aria-label="Start fresh" title="Start a new session in the same workspace with a fresh context">
               <MessageSquarePlus size={16} />
             </button>

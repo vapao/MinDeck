@@ -190,3 +190,5 @@
 @container (max-width: 340px) {
   .head:has(> :nth-child(4)) .tab svg { display: none; }
 }
+
+.dropTarget { box-shadow: inset 0 0 0 1px var(--accent-ring); background: var(--accent-bg); }

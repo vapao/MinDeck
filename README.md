@@ -28,7 +28,7 @@ Single user, self-hosted. Not a SaaS, no accounts.
 
 | Item | Details |
 |---|---|
-| OS | **macOS**. The core server will probably run on Linux but is untested; the launchd service script and the Finder / iTerm2 integration are macOS-only, and the Services feature needs `/bin/zsh` |
+| OS | **macOS**. The core server will probably run on Linux but is untested; the launchd service script requires macOS, and the Services feature needs `/bin/zsh` |
 | Node | ≥ 24 (uses the built-in `node:sqlite`) |
 | pnpm | 11 |
 | Claude | Logged in to Claude Code on this machine (log in with `claude` once; the SDK ships its own executable). `ANTHROPIC_API_KEY` is not used |
@@ -110,13 +110,11 @@ If a Hub is already running as a service, develop on another port and give both 
 
 Design and implementation docs in `docs/` are in Chinese: `features.md` covers each feature's behavior and limits, `remote_agent_hub_technical_plan.md` the architecture and protocol. Conventions for AI coding assistants are in `AGENTS.md`.
 
-### Finder / iTerm2 integration (optional)
+### Project uploads and terminal
 
-For using MinDeck from a different Mac than the one running the Hub. In Settings → Finder & Terminal, click **Copy install command** and paste it into a terminal on **the Mac you browse from**. It detects the chip, downloads and verifies the compiled helper, and installs it to `~/Applications/MinDeck Finder.app`. No source checkout or Xcode needed; run the same command again to update. It does not install the Hub.
+In a desktop session or project Room, open **Files** to upload files or drop a folder onto its destination. Each file can be up to 256 MiB. Choose **Replace** or **Skip** when a name already exists.
 
-Mount the shared folder on this Mac, then configure the folder mapping and SSH host in Settings. Save and use **Test Finder / Test SSH**, checking Finder / iTerm2 for the result. Remote SSH requires iTerm2 on this Mac. Sessions can then open project folders or SSH into the project directory.
-
-Developers can also run `bash scripts/install-finder-helper.sh` on the browsing Mac to install from source (requires Xcode Command Line Tools).
+The terminal button in Projects, a session, or a project Room opens a login shell on the Hub Mac in that project's directory. Hide the panel to leave a command running. Reopen it to see recent output, or use **Close shell** to end the session. The shell runs with the Hub user's permissions.
 
 ## License
 

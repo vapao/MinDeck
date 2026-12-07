@@ -18,8 +18,6 @@ if (!/^[a-zA-Z0-9.-]+$/.test(label) || !Number.isInteger(port) || port < 1 || po
 if (saved && label !== saved.label) throw new Error(`Use the existing label ${saved.label}, or uninstall first`);
 const target = `gui/${process.getuid()}/${label}`;
 const plist = resolve(homedir(), 'Library/LaunchAgents', `${label}.plist`);
-const helper = resolve(root, 'MinDeck Finder.app');
-const register = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 const run = (cmd, args) => execFileSync(cmd, args, { stdio: 'inherit' });
 const loaded = () => spawnSync('/bin/launchctl', ['print', target], { stdio: 'ignore' }).status === 0;
 const url = `http://127.0.0.1:${port}`;
@@ -46,8 +44,7 @@ if (process.argv[2] === 'uninstall') {
   await requireIdle();
   await stop();
   rmSync(plist, { force: true });
-  if (existsSync(helper)) run(register, ['-u', helper]);
-  for (const path of [app, helper, resolve(root, 'previous'), resolve(root, 'app-new'), configPath]) rmSync(path, { recursive: true, force: true });
+  for (const path of [app, resolve(root, 'previous'), resolve(root, 'app-new'), configPath]) rmSync(path, { recursive: true, force: true });
   console.log(`MinDeck uninstalled. Your data is kept at ${data}.`);
 } else if (process.argv[2] === 'install') {
   const release = JSON.parse(readFileSync(resolve(source, 'release.json'), 'utf8'));
@@ -124,10 +121,6 @@ if (process.argv[2] === 'uninstall') {
     await delay(500);
   }
   if (!healthy) throw new Error(`MinDeck did not start. See ${data}/logs/hub.log; previous program kept at ${root}/previous.`);
-  // Stable helper path keeps LaunchServices registration valid across app upgrades.
-  rmSync(helper, { recursive: true, force: true });
-  cpSync(resolve(app, 'MinDeck Finder.app'), helper, { recursive: true });
-  run(register, ['-f', helper]);
   rmSync(resolve(root, 'previous'), { recursive: true, force: true });
   const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
   const claude = resolve(app, `node_modules/@anthropic-ai/claude-agent-sdk-darwin-${process.arch}/claude`);

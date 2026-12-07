@@ -1,6 +1,6 @@
 import { useRoomDraft } from './session/drafts'
-import type { ReactNode } from 'react'
-import { globalRoomId, type RoomSummary } from '@mindeck/shared'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import { globalRoomId, type RoomSummary, type Workspace } from '@mindeck/shared'
 import { useQuery } from '@tanstack/react-query'
 import { Bell, CalendarClock, LockKeyhole, FolderOpen, Inbox, ListTodo, Loader2, MessageSquare, Settings } from 'lucide-react'
 import { api, readRetry } from './api'
@@ -16,6 +16,7 @@ import { useMarkSeen } from './session/seen'
 import { MobileNavigation } from './components/MobileNavigation'
 import { RateMeter } from './components/RateMeter'
 import { useResizable } from './components/Resizer'
+import { TerminalContext, type TerminalWorkspace } from './components/TerminalButton'
 import { NewSessionHost } from './components/NewSessionDialog'
 import { SessionListPage } from './pages/SessionListPage'
 import { RoomPage } from './pages/RoomPage'
@@ -27,6 +28,8 @@ import { InboxPage } from './pages/InboxPage'
 import { TodosPage, useTodos } from './pages/TodosPage'
 import { TodoHost } from './components/TodoDialog'
 import styles from './App.module.css'
+
+const TerminalPanel = lazy(() => import('./components/TerminalPanel'))
 
 // 新建会话是全局弹窗，不占路由。路由：/ 与 /inbox/:kind/:id Inbox、/sessions 会话列表、/todos 待办、/s/:id 会话页、/workspaces 项目、/schedules 定时任务、/settings 设置
 export default function App() {
@@ -42,17 +45,24 @@ export default function App() {
   const notifications = useNotifications(screenLock.locked)
 
   const rooms = useQuery({ queryKey: ['rooms'], queryFn: api.listRooms, ...readRetry, refetchInterval: 10_000 })
+  const projectsPage = pathname === '/workspaces'
+  const projectRoomId = roomId === globalRoomId ? undefined : roomId
+  const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces, enabled: desktop && (!!sessionId || !!projectRoomId || projectsPage) })
+  const sessionCwd = sessionId && sessions.data?.find(s => s.id === sessionId)?.cwd
+  const pageWorkspace = sessionId
+    ? workspaces.data?.find(w => w.path === sessionCwd)
+    : workspaces.data?.find(w => w.id === projectRoomId)
   const pending = inboxCount(inbox.data)
   const primary = <PrimaryNavigation pathname={pathname} mobile={!desktop} pending={pending} rooms={rooms.data} now={rooms.dataUpdatedAt} />
-  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} /> : pathname === '/workspaces' ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/sessions' ? <SessionListPage /> : <InboxPage />
+  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} terminalWorkspace={desktop ? pageWorkspace : undefined} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} /> : projectsPage ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/sessions' ? <SessionListPage /> : <InboxPage />
 
   return (
     <>
       {desktop ? (
-        <div className={styles.shell}>
-          <Sidebar primary={primary} screenLock={screenLock} />
-          <main className={styles.main} data-chat={sessionId || roomId ? '' : undefined}>{page}</main>
-        </div>
+        <DesktopLayout sidebar={<Sidebar primary={primary} screenLock={screenLock} />} chat={!!(sessionId || roomId)}
+          pageWorkspace={pageWorkspace} projects={projectsPage ? workspaces.data ?? [] : undefined}>
+          {page}
+        </DesktopLayout>
       ) : (
         <MobileNavigation pending={pending > 0 || !!rooms.data?.some((r) => r.pendingCount > 0)} menu={topLevel && <>{primary}<NavigationFooter /></>}>
           {page}
@@ -66,9 +76,60 @@ export default function App() {
   )
 }
 
+function DesktopLayout({ sidebar, chat, children, pageWorkspace, projects }: {
+  sidebar: ReactNode; chat: boolean; children: ReactNode; pageWorkspace?: Workspace; projects?: Workspace[]
+}) {
+  const [expanded, setExpanded] = useState(() => new Set<string>())
+  const [previewId, setPreviewId] = useState<string | null>(null)
+  const { data: terminals, refetch: refreshTerminals } = useQuery({
+    queryKey: ['terminals'], queryFn: api.listTerminals, initialData: { workspaceIds: [] },
+    refetchOnWindowFocus: 'always', refetchInterval: 15_000, ...readRetry,
+  })
+  useEffect(() => {
+    const refresh = () => { void refreshTerminals() }
+    window.addEventListener('mindeck:navigation', refresh)
+    return () => window.removeEventListener('mindeck:navigation', refresh)
+  }, [refreshTerminals])
+  if (!projects && previewId !== null) setPreviewId(null)
+  const workspace = projects ? projects.find(w => w.id === previewId)
+    : pageWorkspace && expanded.has(pageWorkspace.id) ? pageWorkspace : undefined
+  function toggle(target: TerminalWorkspace) {
+    if (projects) {
+      setPreviewId(current => current === target.id ? null : target.id)
+    } else {
+      setExpanded(current => {
+        const next = new Set(current)
+        if (next.has(target.id)) next.delete(target.id)
+        else next.add(target.id)
+        return next
+      })
+    }
+  }
+  function collapseEnded(id: string) {
+    setPreviewId(current => current === id ? null : current)
+    setExpanded(current => {
+      const next = new Set(current)
+      next.delete(id)
+      return next
+    })
+  }
+  return <div className={styles.shell}>
+    {sidebar}
+    <main className={styles.main} data-chat={chat ? '' : undefined}>
+      <TerminalContext.Provider value={{ visibleWorkspaceId: workspace?.id, runningWorkspaceIds: terminals.workspaceIds, toggle }}>
+        <div className={styles.page}>{children}</div>
+      </TerminalContext.Provider>
+      {workspace && <Suspense fallback={null}>
+        <TerminalPanel key={workspace.id} workspace={workspace} onHide={() => toggle(workspace)}
+          onEnd={() => collapseEnded(workspace.id)} onShellChange={refreshTerminals} />
+      </Suspense>}
+    </main>
+  </div>
+}
+
 function Sidebar({ screenLock, primary }: { screenLock: ReturnType<typeof useScreenLock>; primary: ReactNode }) {
   const notify = useNotificationPermission()
-  const { width, handle } = useResizable('sidebar', 280, 220, 480, 'left')
+  const { size: width, handle } = useResizable('sidebar', 280, 220, 480, 'left')
   return (
     <aside className={styles.sidebar} style={{ width }}>
       <div {...handle} />
