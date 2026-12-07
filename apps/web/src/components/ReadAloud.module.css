@@ -1,11 +1,7 @@
-.action { opacity: 0; }
-*:focus-within > .action, .action[data-active] { opacity: 1; }
 .action[data-active] { color: var(--accent); }
 @media (hover: hover) {
-  *:hover > .action { opacity: 1; }
   .bar button:enabled:hover { background: var(--hover); }
 }
-@media (hover: none) { .action { opacity: 1; } }
 
 .bar {
   display: grid;

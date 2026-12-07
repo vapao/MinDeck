@@ -1,7 +1,6 @@
 import { useChatViewport } from '../session/useChatViewport'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
-import historyStyles from '../components/TurnRow.module.css'
 import { GitBranch, Plus, X, MessagesSquare, PanelRight, Square } from 'lucide-react'
 import { globalRoomId, skillToken, roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
 import { api } from '../api'
@@ -51,9 +50,9 @@ function RoomReplyRow({ historyAction, reply, roomId, topicId, draftKey, member,
       {reply.done ? <>
         {reply.createdAt && <span className={styles.replyTime}><span className={styles.separator} aria-hidden="true">·</span>{formatTime(reply.createdAt)}</span>}
         {reply.durationMs != null && reply.durationMs > 0 && <span className={styles.replyDuration}><span className={styles.separator} aria-hidden="true">·</span>{formatElapsed(Math.round(reply.durationMs / 1000))}</span>}
+        {reply.text && <CopyMessage text={reply.text} className={styles.replyAction} />}
+        {reply.text && reply.seq && <ReadAloudButton reference={{ source: 'room', roomId, topicId, entrySeq: reply.seq }} text={reply.text} className={styles.replyAction} />}
         {historyAction}
-        {reply.text && <CopyMessage text={reply.text} className={styles.replyCopy} />}
-        {reply.text && reply.seq && <ReadAloudButton reference={{ source: 'room', roomId, topicId, entrySeq: reply.seq }} text={reply.text} className={styles.replyCopy} />}
       </> : <>
         <span className={styles.separator} aria-hidden="true">·</span>
         <span className={styles.replyStatus} data-running={running || undefined}>
@@ -224,7 +223,7 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
     mutationFn: (seq: number) => api.forkTopic(roomId, topicId, { seq }),
     onSuccess: ({ id }) => { onCreated(id); refreshRooms() },
   })
-  const forkButton = (seq: number) => <button type="button" className={historyStyles.copy} title="Fork a new topic after this message" disabled={fork.isPending} onClick={() => fork.mutate(seq)}><GitBranch size={12} />Fork</button>
+  const forkButton = (seq: number) => <button type="button" className={styles.replyAction} aria-label="Fork" title="Fork a new topic after this message" disabled={fork.isPending} onClick={() => fork.mutate(seq)}><GitBranch size={12} /><span>Fork</span></button>
   const tabBar = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     tabBar.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })

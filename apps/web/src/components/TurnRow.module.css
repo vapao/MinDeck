@@ -1,5 +1,6 @@
 .row {
   display: flex;
+  width: 100%;
   align-items: center;
   gap: 6px;
   font-size: 12px;
@@ -49,6 +50,16 @@
 @media (hover: hover) {
   .copy:where(:hover) {
     color: var(--text);
+  }
+}
+@media (hover: hover) and (min-width: 1024px) {
+  .row:not(:hover, :focus-within) > .copy:not([data-active]) {
+    opacity: 0;
+  }
+}
+@media (hover: hover) and (min-width: 1024px) and (prefers-reduced-motion: no-preference) {
+  .row > .copy {
+    transition: opacity 120ms ease;
   }
 }
 .link {

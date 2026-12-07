@@ -55,17 +55,18 @@
 .replyStatus::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--running); }
 .shimmer { composes: shimmer from '../components/TurnRow.module.css'; }
 .replyStatus .shimmer, .status .shimmer { color: var(--text-2); }
-.replyCopy {
+.replyAction {
   display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 0; border: 0; background: none;
-  font: inherit; color: var(--text-3); cursor: pointer; flex-shrink: 0; opacity: 0; transition: opacity 120ms ease;
+  font: inherit; color: var(--text-3); cursor: pointer; flex-shrink: 0;
 }
-.replyCopy:focus-visible { opacity: 1; }
 @media (hover: hover) {
-  .reply:hover .replyCopy { opacity: 1; }
-  .replyCopy:where(:hover) { color: var(--text); }
+  .replyAction:where(:hover) { color: var(--text); }
 }
-@media (hover: none) {
-  .replyCopy { opacity: 1; }
+@media (hover: hover) and (min-width: 1024px) {
+  .reply:not(:hover, :focus-within) .replyMeta > .replyAction:not([data-active]) { opacity: 0; }
+}
+@media (hover: hover) and (min-width: 1024px) and (prefers-reduced-motion: no-preference) {
+  .replyAction { transition: opacity 120ms ease; }
 }
 .replyStop {
   display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 2px 6px; border: 0; border-radius: var(--radius-control);
@@ -141,9 +142,9 @@
   .topbar h1 button { max-width: 100%; margin-left: 0; padding-inline: 0; }
   .lead button, .activeTask { min-height: 44px; }
   .stream { gap: 16px; padding-block: 12px; }
-  .replyCopy { width: 28px; height: 28px; margin-left: 4px; justify-content: center; opacity: 1; }
-  .replyCopy + .replyCopy { margin-left: 0; }
-  .replyCopy > span { display: none; }
+  .replyAction { width: 28px; height: 28px; margin-left: 4px; justify-content: center; }
+  .replyAction + .replyAction { margin-left: 0; }
+  .replyAction > span { display: none; }
   .replyStop { min-height: 28px; padding: 2px 8px; }
   .task { padding-inline: 12px; }
   .cardHead { gap: 6px; }
