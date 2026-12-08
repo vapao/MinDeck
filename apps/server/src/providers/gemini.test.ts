@@ -69,6 +69,62 @@ test('Gemini Room profiles deny local mutations and only authorize role-specific
   }
 });
 
+test('Gemini Room checks the server and tool identity in wrapped MCP permission requests', { timeout: 8000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'mindeck-agy-mcp-'));
+  const { stdin, write } = mockAcpChild(t, root);
+  const sessionId = 'new';
+  const config = new Map<string, string>([['mode', 'default']]);
+  const events = new EventEmitter();
+  createInterface({ input: stdin }).on('line', (line) => {
+    const { id, method, params, result } = JSON.parse(line);
+    switch (method) {
+      case 'initialize':
+        return write({ id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+      case 'session/new':
+        return write({ id, result: { sessionId } });
+      case 'session/set_config_option':
+        config.set(params.configId, params.value);
+        return write({ id, result: { configOptions: [...config].map(([id, currentValue]) => ({ id, name: id, type: 'select', currentValue, options: [{ name: currentValue, value: currentValue }] })) } });
+      case undefined:
+        return events.emit(id, result);
+      default:
+        throw new Error('Unexpected ACP request: ' + method);
+    }
+  });
+  const startedTools: string[] = [];
+  const session = startGeminiSession({
+    cwd: root, roomId: 'w', roomKind: 'lead', permissionMode: 'approval',
+    mindeckMcp: { url: 'http://localhost/mcp', headers: {}, timeoutSec: 1, autoApprove: [] },
+    onPending: async () => assert.fail('Unexpected approval card'),
+    onExit: (error) => { if (error) events.emit('error', error); },
+    onEvent: (event) => {
+      if (event.type === 'session.started') events.emit('started');
+      if (event.type === 'tool.started') startedTools.push(event.payload.name);
+    },
+  });
+  try {
+    await once(events, 'started');
+    const options = [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }];
+    const cases = [
+      { name: 'mcp_mindeck_get_skill', rawInput: { name: 'test' }, expectedTool: 'mcp_mindeck_get_skill', decision: 'allow' },
+      { name: 'call_mcp_tool', rawInput: { ServerName: 'mindeck', ToolName: 'get_skill', Arguments: { name: 'test' } }, expectedTool: 'mcp_mindeck_get_skill', decision: 'allow' },
+      { name: 'call_mcp_tool', rawInput: { ServerName: 'mindeck', ToolName: 'room_dispatch', Arguments: {} }, expectedTool: 'mcp_mindeck_room_dispatch', decision: 'allow' },
+      { name: 'call_mcp_tool', rawInput: { ServerName: 'external', ToolName: 'get_skill' }, expectedTool: 'call_mcp_tool', decision: 'deny' },
+      { name: 'call_mcp_tool', rawInput: { ToolName: 'get_skill' }, expectedTool: 'call_mcp_tool', decision: 'deny' },
+      { name: 'call_mcp_tool', rawInput: { ServerName: 'mindeck', ToolName: 'create_session' }, expectedTool: 'mcp_mindeck_create_session', decision: 'deny' },
+    ];
+    for (const [index, { name, rawInput, expectedTool, decision }] of cases.entries()) {
+      const id = `permission-${index}`;
+      const toolCall = { sessionUpdate: 'tool_call', toolCallId: id, kind: 'execute', status: 'pending', name, title: 'MCP Tool get_skill', rawInput };
+      const response = once(events, id);
+      write({ method: 'session/update', params: { sessionId, update: toolCall } });
+      write({ id, method: 'session/request_permission', params: { sessionId, toolCall, options } });
+      assert.deepEqual(await response, [{ outcome: { outcome: 'selected', optionId: decision } }]);
+      assert.equal(startedTools[index], expectedTool);
+    }
+  } finally { session.close(); }
+});
+
 test('Gemini omits whitespace-only completed messages and preserves newlines in streamed text', { timeout: 8000 }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'mindeck-agy-reply-'));
   const { stdin, write } = mockAcpChild(t, root);

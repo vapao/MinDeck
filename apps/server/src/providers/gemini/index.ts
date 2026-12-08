@@ -51,6 +51,16 @@ export function geminiRoomPermission(kind: StartOptions['roomKind'], name?: stri
   return roomMcpTools(kind, roomId)?.some((t) => name === `mcp_mindeck_${t}`);
 }
 
+function geminiToolName(name: string | null | undefined, input: unknown) {
+  // agy 1.5.26 用通用 MCP 工具名，通过 rawInput 提供实际调用目标。
+  if (name === 'call_mcp_tool' && typeof input === 'object' && input !== null &&
+      'ServerName' in input && input.ServerName === 'mindeck' &&
+      'ToolName' in input && typeof input.ToolName === 'string') {
+    return `mcp_mindeck_${input.ToolName}`;
+  }
+  return name;
+}
+
 export function geminiEnv() {
   // 使用 agy 的本机登录，不让 Hub 环境里的 API Key / ADC 切换计费方式。
   const env = { ...process.env };
@@ -97,7 +107,7 @@ export function startGeminiSession({ cwd, roomKind, roomId, resume, sessionInstr
         break;
       case 'tool_call':
         finishMessage();
-        onEvent({ type: 'tool.started', payload: { toolUseId: update.toolCallId, name: update.name || update.kind || 'tool', summary: update.title.split('\n')[0]!.slice(0, 200) } });
+        onEvent({ type: 'tool.started', payload: { toolUseId: update.toolCallId, name: geminiToolName(update.name, update.rawInput) || update.kind || 'tool', summary: update.title.split('\n')[0]!.slice(0, 200) } });
         // ACP 允许首次通知就带最终状态。
         if (update.status !== 'completed' && update.status !== 'failed') break;
         onEvent({ type: 'tool.completed', payload: { toolUseId: update.toolCallId, isError: update.status === 'failed' } });
@@ -113,20 +123,21 @@ export function startGeminiSession({ cwd, roomKind, roomId, resume, sessionInstr
   app.onRequest('session/request_permission', async ({ params: { options, toolCall }, signal }) => {
     // allow_always 可能写进个人 CLI 配置；Hub 的单次授权只回传 allow_once。
     const once = options.find((o) => o.kind === 'allow_once');
-    const allowed = geminiRoomPermission(roomKind, toolCall.name, roomId);
+    const name = geminiToolName(toolCall.name, toolCall.rawInput);
+    const allowed = geminiRoomPermission(roomKind, name, roomId);
     if (signal.aborted || turn.signal.aborted) return { outcome: { outcome: 'cancelled' } };
     if (allowed === false) {
       const reject = options.find((o) => o.kind === 'reject_once');
       return { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } };
     }
-    const autoApprove = allowed === true || roomKind === 'scout' || mindeckMcp.autoApprove.some((name) => toolCall.name === `mcp_mindeck_${name}`);
+    const autoApprove = allowed === true || roomKind === 'scout' || mindeckMcp.autoApprove.some((tool) => name === `mcp_mindeck_${tool}`);
     if (once && autoApprove) {
       return { outcome: { outcome: 'selected', optionId: once.optionId } };
     }
     if (allowed && autoApprove) return { outcome: { outcome: 'cancelled' } };
     pendingPermissions++;
     const resolution = await onPending({
-      kind: 'approval', toolName: toolCall.name || toolCall.kind || 'tool', toolUseId: toolCall.toolCallId,
+      kind: 'approval', toolName: name || toolCall.kind || 'tool', toolUseId: toolCall.toolCallId,
       title: toolCall.title ?? undefined, input: toolCall.rawInput ?? {}, suggestions: [], sessionAllowPatterns: [],
     }, AbortSignal.any([signal, turn.signal])).finally(() => { pendingPermissions--; });
     const kind = resolution?.kind === 'approval' && resolution.decision === 'allow_once' ? 'allow_once' : 'reject_once';
