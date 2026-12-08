@@ -73,7 +73,7 @@ export function startGeminiSession({ cwd, roomKind, roomId, resume, sessionInstr
   let message: { messageId: string; text: string } | undefined;
 
   function finishMessage() {
-    if (message) onEvent({ type: 'message.completed', payload: message });
+    if (message?.text.trim()) onEvent({ type: 'message.completed', payload: message });
     message = undefined;
   }
 

@@ -7,8 +7,23 @@ import os, { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { geminiRoomPermission, prepareGeminiProfile, startGeminiSession } from './gemini';
+
+function mockAcpChild(t: TestContext, root: string) {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const child = Object.assign(new EventEmitter(), { stdin, stdout, kill: () => stdout.end() });
+  t.mock.method(childProcess, 'spawn', () => child);
+  t.mock.method(os, 'homedir', () => root);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { stdin, write: (message: object) => stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n') };
+}
 
 test('Gemini approval and bypass use separate policies and retain personal deny rules', () => {
   const root = mkdtempSync(join(tmpdir(), 'mindeck-agy-'));
@@ -54,6 +69,60 @@ test('Gemini Room profiles deny local mutations and only authorize role-specific
   }
 });
 
+test('Gemini omits whitespace-only completed messages and preserves newlines in streamed text', { timeout: 8000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'mindeck-agy-reply-'));
+  const { stdin, write } = mockAcpChild(t, root);
+  const sessionId = 'new';
+  const config = new Map<string, string>();
+  createInterface({ input: stdin }).on('line', (line) => {
+    const { id, method, params } = JSON.parse(line);
+    let result;
+    switch (method) {
+      case 'initialize': result = { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } }; break;
+      case 'session/new': result = { sessionId }; break;
+      case 'session/set_config_option':
+        config.set(params.configId, params.value);
+        result = { configOptions: [...config].map(([id, currentValue]) => ({ id, name: id, type: 'select', currentValue, options: [{ name: currentValue, value: currentValue }] })) };
+        break;
+      case 'session/prompt':
+        for (const text of params.prompt[0].text === 'blank' ? ['\n'] : ['\n', 'First line', '\n', 'Second line']) {
+          write({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
+        }
+        result = { stopReason: 'end_turn' };
+        break;
+      default: throw new Error('Unexpected ACP request: ' + method);
+    }
+    write({ id, result });
+  });
+
+  const turns = new EventEmitter();
+  const chunks: string[] = [];
+  const replies: string[] = [];
+  const session = startGeminiSession({
+    cwd: root, permissionMode: 'approval', mindeckMcp: { url: 'http://localhost/mcp', headers: {}, timeoutSec: 1, autoApprove: [] },
+    onPending: async () => null, onExit: (error) => { if (error) turns.emit('error', error); },
+    onEvent: (event) => {
+      if (event.type === 'message.delta') chunks.push(event.text);
+      if (event.type === 'message.completed') replies.push(event.payload.text);
+      if (event.type === 'turn.completed') turns.emit('completed');
+      if (event.type === 'turn.failed') turns.emit('error', new Error(event.payload.message));
+    },
+  });
+  try {
+    const blankDone = once(turns, 'completed');
+    session.send({ text: 'blank', images: [] });
+    await blankDone;
+    assert.deepEqual(replies, []);
+
+    chunks.length = 0;
+    const textDone = once(turns, 'completed');
+    session.send({ text: 'text', images: [] });
+    await textDone;
+    assert.deepEqual(chunks, ['\n', 'First line', '\n', 'Second line']);
+    assert.deepEqual(replies, ['\nFirst line\nSecond line']);
+  } finally { session.close(); }
+});
+
 for (const resume of [undefined, 'restored']) {
   test(`Gemini matches manual skills with the catalog published ${resume ? 'after resume' : 'before the new session response'}`, { timeout: 8000 }, async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'mindeck-agy-skills-'));
@@ -63,20 +132,8 @@ for (const resume of [undefined, 'restored']) {
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Test\ndisable-slash-command: ${name === 'disabled'}\n---\n`);
     }
-    const stdin = new PassThrough();
-    const stdout = new PassThrough();
-    const child = Object.assign(new EventEmitter(), { stdin, stdout, kill: () => stdout.end() });
-    t.mock.method(childProcess, 'spawn', () => child);
-    t.mock.method(os, 'homedir', () => root);
-    syncBuiltinESMExports();
-    t.after(() => {
-      t.mock.restoreAll();
-      syncBuiltinESMExports();
-      rmSync(root, { recursive: true, force: true });
-    });
-
+    const { stdin, write } = mockAcpChild(t, root);
     const sessionId = resume ?? 'new';
-    const write = (message: object) => stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
     const publish = () => write({ method: 'session/update', params: { sessionId, update: {
       sessionUpdate: 'available_commands_update',
       availableCommands: ['new-builtin', 'compact', 'catalog-only', 'disabled'].map((name) => ({ name, description: name })),

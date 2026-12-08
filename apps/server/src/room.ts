@@ -13,6 +13,7 @@ import type { AttachmentStore } from './store/attachments';
 type Hub = ReturnType<typeof createHub>;
 export type Rooms = ReturnType<typeof createRooms>;
 const busy = (s: Session) => s.status === 'running' || s.status === 'waiting_user';
+const isReply = (e: AgentEvent): e is Extract<AgentEvent, { type: 'message.completed' }> => e.type === 'message.completed' && !!e.payload.text.trim();
 const noRepeat = '以自己的身份独立发言。已有其他模型发言时，跳过共识，只补充遗漏、反例或替代方案。';
 const autoReviewProtocol = [
   '高风险 Room 改动自动审核：涉及数据库 schema、迁移或数据删除，权限或安全边界，Provider 协议或核心状态机，或横跨 shared、server、web 的中大型功能，均须审核。派 execute 时写明本阶段验证后先停下，待审核通过并收到后续 room_dispatch 指令后，再按用户授权提交或上线；完成后直接调用 room_dispatch({ mode: "review", ... })，无需询问要不要审。未命中上述红线的样式或文案微调、配置改动、单点小修、提交或清理，验证后直接按用户授权收尾或上线。',
@@ -38,7 +39,7 @@ function role(provider: RoomProvider, kind: 'lead' | 'advisor', roomId: string) 
 
 function context(entries: Iterable<RoomEntry>, maxCount?: number, ownSessionId?: string, includeProjectProtocol = false, blind = false, budget = 20_000) {
   const describe = (entry: RoomEntry) => {
-    if (entry.kind === 'assistant' && (blind || entry.sessionId === ownSessionId)) return;
+    if (entry.kind === 'assistant' && (blind || entry.sessionId === ownSessionId || !entry.payload.text.trim())) return;
     let text: string;
     if (entry.kind === 'user') {
       text = [entry.payload.text, ...entry.payload.attachments.map((a) => `[附件 ${a.name}]`)].join('\n');
@@ -163,7 +164,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
 
   function emptyTurnError(s: Session, events: AgentEvent[]) {
     if (!events.some((e) => e.type === 'turn.completed' && e.payload.reason === 'completed') ||
-        events.some((e) => e.type === 'message.completed')) return;
+        events.some(isReply)) return;
     if (s.roomKind === 'lead') {
       const last = store.getState<{ sessionId: string; turnSeq: number }>((`room.${topicId}.lastDispatch.${s.provider}`));
       if (last?.sessionId === s.id && last.turnSeq === events[0].seq) return;
@@ -317,13 +318,13 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
   }
 
   function publishReply(s: Session, message: EventPayloads['message.completed'], stats?: EventPayloads['turn.completed']) {
-    if (store.hasRoomReply(topicId, s.id, message.messageId)) return;
+    if (!message.text.trim() || store.hasRoomReply(topicId, s.id, message.messageId)) return;
     publish(store.appendRoomEntry(topicId, 'assistant', { ...message, durationMs: stats?.durationMs ?? null, costUsd: stats?.costUsd ?? null }, s, actualModel(s)));
   }
 
   function publishReplies(s: Session, events = lastTurn(s.id)) {
     // message.completed 已在 Hub 落库。Room 漏收实时事件时，从同一轮幂等补齐。
-    const replies = events.filter((e) => e.type === 'message.completed');
+    const replies = events.filter(isReply);
     const end = events.findLast((e) => e.type === 'turn.completed');
     for (const reply of replies) {
       publishReply(s, reply.payload, reply === replies.at(-1) ? end?.payload : undefined);
@@ -354,7 +355,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         if (member && batch?.pending.has(s.provider) && e.type === 'session.status' && !busy(hub.getSession(s.id))) {
           const events = lastTurn(s.id);
           const end = events.findLast(e => e.type === 'turn.completed' || e.type === 'turn.failed' || e.type === 'error');
-          const reply = end?.type === 'turn.completed' ? events.filter(e => e.type === 'message.completed').map(e => e.payload.text).join('\n').trim() : undefined;
+          const reply = end?.type === 'turn.completed' ? events.filter(isReply).map(e => e.payload.text).join('\n').trim() : undefined;
           settleReviewer(s.provider, reply, end?.type === 'turn.completed' && end.payload.reason === 'interrupted');
         }
         if (task && e.type === 'session.status') settleTask(hub.getSession(s.id), task);

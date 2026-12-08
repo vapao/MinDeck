@@ -277,6 +277,16 @@ test('an advisor ending after a failed tool call publishes a Room error and rota
   assert.notEqual(room.state().members.claude!.id, advisor.id);
 });
 
+test('a whitespace-only reply records a Room error without an assistant entry', async (t) => {
+  const { room, reply } = fixture(t);
+  room.configure({ lead: 'gemini', enabled: ['gemini'] });
+  await room.send({ text: 'Inspect the notes' });
+  reply(room.state().members.gemini!.id, '\n');
+  room.recover();
+  const entries = room.page().entries.filter((e) => e.kind !== 'user');
+  assert.deepEqual(entries.map((e) => [e.kind, e.payload]), [['error', { message: 'Stopped without replying.' }]]);
+});
+
 test('a silent lead reuses its thread after dispatch, but an earlier dispatch does not excuse the next empty turn', async (t) => {
   const { rooms, live, project } = fixture(t);
   const room = rooms.get('w');
