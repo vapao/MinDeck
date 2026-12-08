@@ -9,7 +9,7 @@ import { providerName } from '../format'
 import { readDraft, saveDraft, saveDraftAttachments } from '../session/drafts'
 import { shownTypes, weekPace } from './RateMeter'
 import { RoomWorkflows } from './RoomWorkflows'
-import { showAttachment } from './FilePreview'
+import { showAttachment, useRoomImageUpload } from './FilePreview'
 import modal from './Dialog.module.css'
 import review from './ReviewPanel.module.css'
 import composer from './Composer.module.css'
@@ -33,6 +33,7 @@ export function RoomComposer({ roomId, topicId, workspace, desktop, hasConversat
   const filesKey = `draft:${draftKey}:attachments`
   const [text, setText] = useState(() => readDraft(draftKey))
   const [files, setFiles] = useState(() => savedFiles(filesKey))
+  const filesRef = useRef(files)
   const [error, setError] = useState('')
   const [clarifying, setClarifying] = useState(false)
   const [sending, setSending] = useState(false)
@@ -120,22 +121,49 @@ export function RoomComposer({ roomId, topicId, workspace, desktop, hasConversat
     window.addEventListener('mindeck:fill-composer', fill)
     return () => window.removeEventListener('mindeck:fill-composer', fill)
   }, [draftKey])
-  const addFiles = (added: FileList) => {
-    if (locked.current) return
-    setError('')
-    let count = files.length
-    for (const file of Array.from(added)) {
-      if (count >= maxAttachmentsPerMessage) { setError('Attach up to 5 files per message.'); break }
-      if (file.size > maxAttachmentBytes) { setError(`50 MiB limit exceeded: ${file.name}`); continue }
-      count++
-      const key = crypto.randomUUID()
-      setFiles((current) => [...current, { key, name: file.name, mimeType: file.type }])
-      api.uploadRoomAttachment(file).then(
-        (attachment) => setFiles((current) => current.map((f) => f.key === key ? { ...f, attachment } : f)),
-        (err: Error) => setFiles((current) => current.map((f) => f.key === key ? { ...f, error: err.message } : f)),
-      )
-    }
+  const changeFiles = (change: (current: DraftFile[]) => DraftFile[]) => {
+    filesRef.current = change(filesRef.current)
+    setFiles(filesRef.current)
   }
+  const addFiles = async (added: Iterable<File>, fromPreview = false) => {
+    if (locked.current) {
+      if (fromPreview) throw new Error('Wait for the current Room message to send, then try again.')
+      return
+    }
+    setError('')
+    const uploads: Promise<void>[] = []
+    for (const file of added) {
+      if (filesRef.current.length >= maxAttachmentsPerMessage) {
+        const message = 'Attach up to 5 files per message.'
+        if (fromPreview) throw new Error(message)
+        setError(message)
+        break
+      }
+      if (file.size > maxAttachmentBytes) {
+        const message = `50 MiB limit exceeded: ${file.name}`
+        if (fromPreview) throw new Error(message)
+        setError(message)
+        continue
+      }
+      const key = crypto.randomUUID()
+      changeFiles((current) => [...current, { key, name: file.name, mimeType: file.type }])
+      uploads.push(api.uploadRoomAttachment(file).then(
+        (attachment) => {
+          if (fromPreview && !filesRef.current.some((f) => f.key === key)) throw new Error('The image was removed from the draft.')
+          changeFiles((current) => current.map((f) => f.key === key ? { ...f, attachment } : f))
+        },
+        (err: Error) => {
+          if (fromPreview) {
+            changeFiles((current) => current.filter((f) => f.key !== key))
+            throw err
+          }
+          changeFiles((current) => current.map((f) => f.key === key ? { ...f, error: err.message } : f))
+        },
+      ))
+    }
+    await Promise.all(uploads)
+  }
+  useRoomImageUpload((file) => addFiles([file], true))
   const mentions = text.match(roomMention) ?? []
   const speakers = roomSpeakers(mentions, enabled, available)
   const hasImage = files.some((f) => (f.attachment?.mimeType ?? f.mimeType).startsWith('image/'))
@@ -160,7 +188,7 @@ export function RoomComposer({ roomId, topicId, workspace, desktop, hasConversat
       if (readDraft(draftKey) === text) saveDraft(draftKey, '')
       if (localStorage.getItem(filesKey) === JSON.stringify(files.map((f) => f.attachment))) saveDraftAttachments(filesKey, [])
       setText(readDraft(draftKey))
-      setFiles(savedFiles(filesKey))
+      changeFiles(() => savedFiles(filesKey))
       setClarifying(false)
       onSent()
     } catch (err) { setError((err as Error).message) }
@@ -237,9 +265,9 @@ export function RoomComposer({ roomId, topicId, workspace, desktop, hasConversat
     {clarifying && <button type="button" className={composer.mode} disabled={sending} aria-label="Cancel Clarify mode"
       onClick={() => { setClarifying(false); input.current?.focus() }}>Mode: Clarify <X size={12} /></button>}
     {files.length > 0 && <div className={composer.chips}>{files.map((f) => <div key={f.key} className={composer.chip} data-status={f.error ? 'error' : undefined}>
-      <button className={composer.chipOpen} disabled={!f.attachment} onClick={() => f.attachment && showAttachment(f.attachment.id, f.name)}>
+      <button className={composer.chipOpen} disabled={!f.attachment} onClick={() => f.attachment && showAttachment(f.attachment.id, f.name, true)}>
         {f.attachment || f.error ? <File size={14} /> : <LoaderCircle size={14} className={composer.spinner} />}<code className={composer.chipName}>{f.name}</code>
-      </button><button className={composer.chipRemove} aria-label={`Remove ${f.name}`} disabled={sending} onClick={() => setFiles((current) => current.filter((x) => x.key !== f.key))}><X size={14} /></button>
+      </button><button className={composer.chipRemove} aria-label={`Remove ${f.name}`} disabled={sending} onClick={() => changeFiles((current) => current.filter((x) => x.key !== f.key))}><X size={14} /></button>
     </div>)}</div>}
     <div ref={boxWrap} className={composer.boxWrap}>
       {mention && <div ref={list} className={composer.mentions} role="listbox" id="room-mentions" aria-label={mention.kind === '$' ? 'Skills' : projectMention ? 'Room members and files' : 'Room members'}>

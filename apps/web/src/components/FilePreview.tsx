@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react'
-import { fileContentConflict } from '@mindeck/shared'
+import { baseMimeType, fileContentConflict } from '@mindeck/shared'
 import { flushSync } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, ChevronLeft, ChevronRight, Copy, Download } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Copy, Download, LoaderCircle, Paperclip } from 'lucide-react'
 import Markdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { api, fileTargetUrl, type FileTarget, type OutputFile } from '../api'
@@ -12,22 +12,28 @@ import { PreviewCode } from './PreviewCode'
 import { CodeDiff, CodeView } from './CodeView'
 import styles from './FilePreview.module.css'
 import modal from './Dialog.module.css'
+import loading from './Loading.module.css'
 
 // 从 Changes 打开时传入 discard；返回 true 表示已丢弃。
-type Selected = { target: FileTarget; path: string; line?: number; attachmentId?: string; image?: { url: string; name: string; downloadUrl?: string }; discard?: (path: string) => Promise<boolean> }
-let state: { selected: Selected | null } = { selected: null }
+type ImageSource = { url: string; name: string; downloadUrl?: string; uploadName?: string }
+type OutputSource = { target: FileTarget; path: string; line?: number }
+type PreviewFile = OutputSource & { attachmentId?: string; image?: ImageSource; draft?: boolean; discard?: (path: string) => Promise<boolean> }
+type Gallery = { images: readonly (ImageSource | OutputSource)[]; index: number }
+type RoomImageUpload = (url: string, name: string) => Promise<void>
+let state: { selected: PreviewFile | Gallery | null; roomImageUpload?: RoomImageUpload } = { selected: null }
 const listeners = new Set<() => void>()
 function update(next: Partial<typeof state>) {
   state = { ...state, ...next }
   listeners.forEach((l) => l())
 }
 const usePreviewState = () => useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l) } }, () => state)
-const previewKey = (s: Selected) => `${s.attachmentId ?? fileTargetUrl(s.target)}:${s.path}:${s.line}:${!!s.discard}`
+const previewKey = (s: PreviewFile) => `${s.attachmentId ?? fileTargetUrl(s.target)}:${s.path}:${s.line}:${!!s.discard}:${!!s.draft}`
+const imageFile = (image: ImageSource): PreviewFile => ({ target: { sessionId: '' }, path: image.url, image })
 // 当前预览有未保存的编辑时，切到别的文件前先确认放弃
 let confirmLeave: (() => Promise<boolean>) | null = null
-async function select(next: Selected) {
+async function select(next: PreviewFile | Gallery) {
   const current = state.selected
-  if (current && previewKey(current) === previewKey(next)) return
+  if (current && !('images' in current) && !('images' in next) && previewKey(current) === previewKey(next)) return
   if (confirmLeave && !(await confirmLeave())) return
   update({ selected: next })
 }
@@ -39,16 +45,20 @@ export function showDiff(target: FileTarget, path: string, discard: (path: strin
 }
 // 不属于会话输出目录的图片（聊天附件、待发送草稿）：直接给 URL，不走 output 接口
 export function showImage(url: string, name: string, downloadUrl?: string) {
-  void select({ target: { sessionId: '' }, path: url, image: { url, name, downloadUrl } })
+  void select(imageFile({ url, name, downloadUrl }))
 }
-export function showAttachment(id: string, name: string) {
-  void select({ target: { sessionId: '' }, path: name, attachmentId: id })
+export function showImages(images: Gallery['images'], index: number) {
+  void select({ images, index })
+}
+export function showAttachment(id: string, name: string, draft = false) {
+  void select({ target: { sessionId: '' }, path: name, attachmentId: id, draft })
 }
 /** 正在预览的路径，供文件树高亮 */
 export function usePreviewPath(target: FileTarget) {
   const { selected } = usePreviewState()
-  return selected && fileTargetUrl(selected.target) === fileTargetUrl(target) ? selected.path : undefined
+  return selected && !('images' in selected) && fileTargetUrl(selected.target) === fileTargetUrl(target) ? selected.path : undefined
 }
+export const isOutputImagePath = (path: string) => /\.(png|jpe?g|gif|webp|avif|svg)$/i.test(path)
 export function fileReference(href: string) {
   if (!href || href.startsWith('#') || href.startsWith('//')) return null
   if (/^[a-z][a-z\d+.-]*:/i.test(href) && !href.startsWith('file://') && !href.startsWith('sandbox:')) return null
@@ -62,10 +72,87 @@ export function fileReference(href: string) {
   try { return { path: decodeURIComponent(value), line: match ? Number(match[1] ?? match[2]) : undefined } } catch { return null }
 }
 export function FilePreviewHost() {
-  const { selected } = usePreviewState()
-  return selected && <Preview key={previewKey(selected)} {...selected} />
+  const { selected, roomImageUpload } = usePreviewState()
+  if (!selected) return null
+  if ('images' in selected) return <ImageGallery {...selected} roomImageUpload={roomImageUpload} />
+  return <Preview key={previewKey(selected)} {...selected} roomImageUpload={roomImageUpload} />
 }
+
+export function useRoomImageUpload(addFile: (file: File) => Promise<void>) {
+  const latest = useRef(addFile)
+  useLayoutEffect(() => { latest.current = addFile })
+  useLayoutEffect(() => {
+    const pending = new Map<string, Promise<void>>()
+    async function readAndAdd(url: string, name: string) {
+      const response = await fetch(url, { mode: 'same-origin' })
+      if (!response.ok) throw new Error(`Could not read the image (HTTP ${response.status}).`)
+      const blob = await response.blob()
+      const mime = baseMimeType(blob.type)
+      if (!mime.startsWith('image/')) throw new Error('The preview URL did not return an image.')
+      if (state.roomImageUpload !== upload) throw new Error('The Room topic changed. Open the image again to add it.')
+      await latest.current(new File([blob], name, { type: mime }))
+    }
+    const upload: RoomImageUpload = (url, name) => {
+      const active = pending.get(url)
+      if (active) return active
+      const task = readAndAdd(url, name).finally(() => pending.delete(url))
+      pending.set(url, task)
+      return task
+    }
+    update({ roomImageUpload: upload })
+    return () => { if (state.roomImageUpload === upload) update({ roomImageUpload: undefined }) }
+  }, [])
+}
+
+function isSameOriginContent(src: string) {
+  try {
+    const url = new URL(src, location.href)
+    return url.origin === location.origin && url.protocol === location.protocol
+  } catch {
+    return false
+  }
+}
+
+function AddToRoom({ upload, url, name }: { upload: RoomImageUpload; url: string; name: string }) {
+  const [status, setStatus] = useState<'idle' | 'adding' | 'added'>('idle')
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (status !== 'added') return
+    const timer = setTimeout(() => setStatus('idle'), 1800)
+    return () => clearTimeout(timer)
+  }, [status])
+  const add = async () => {
+    if (status !== 'idle') return
+    setStatus('adding')
+    setError('')
+    try {
+      await upload(url, name)
+      setStatus('added')
+    } catch (error) {
+      setStatus('idle')
+      setError(error instanceof Error ? error.message : 'Image upload failed.')
+    }
+  }
+  return <div className={styles.roomImageAction}>
+    <button type="button" className={`${modal.secondary} ${styles.viewButton} ${styles.addToRoom}`} aria-disabled={status !== 'idle'} aria-busy={status === 'adding'} onClick={() => void add()}>
+      {status === 'adding' ? <LoaderCircle size={14} className={loading.spinner} /> : status === 'added' ? <Check size={14} /> : <Paperclip size={14} />}
+      <span aria-live="polite">{status === 'adding' ? 'Adding…' : status === 'added' ? 'Added' : 'Add to Room'}</span>
+    </button>
+    {error && <p role="alert" className={styles.addImageError}>{error}</p>}
+  </div>
+}
+
 type ImageNavigation = { index: number; count: number; step: (offset: number) => void }
+type PreviewOptions = { onDismiss?: () => void; roomImageUpload?: RoomImageUpload }
+function ImageGallery({ images, index: initialIndex, onDismiss, roomImageUpload }: Gallery & PreviewOptions) {
+  const [index, setIndex] = useState(initialIndex)
+  const item = images[index]
+  return <Preview {...('url' in item ? imageFile(item) : item)} onDismiss={onDismiss} roomImageUpload={roomImageUpload}
+    navigation={{
+      index, count: images.length,
+      step: (offset) => setIndex((current) => Math.max(0, Math.min(images.length - 1, current + offset))),
+    }} />
+}
 function formatJson(text: string): string | null {
   try { JSON.parse(text) } catch (error) {
     if (error instanceof SyntaxError) return null
@@ -88,10 +175,10 @@ function formatJson(text: string): string | null {
     return token
   }).join('')
 }
-function Preview({ target, path, line, attachmentId, image, discard, onDismiss, navigation }: Selected & { onDismiss?: () => void; navigation?: ImageNavigation }) {
+function Preview({ target, path, line, attachmentId, image, draft: draftAttachment, discard, onDismiss, roomImageUpload, navigation }: PreviewFile & PreviewOptions & { navigation?: ImageNavigation }) {
   const [selectedMode, setMode] = useState<'diff' | 'file'>()
   const [source, setSource] = useState(!!line)
-  const [gallery, setGallery] = useState<{ images: NonNullable<Selected['image']>[]; index: number } | null>(null)
+  const [gallery, setGallery] = useState<Gallery | null>(null)
   // null = fit to the preview; otherwise a multiple of the image's natural size
   const [scale, setScale] = useState<number | null>(null)
   const [natural, setNatural] = useState(0)
@@ -102,6 +189,15 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
   const [dragging, setDragging] = useState(false)
   const drag = useRef<{ id: number; x: number; y: number; left: number; top: number } | null>(null)
   const dragged = useRef(false)
+  const imageIndex = navigation?.index
+  useLayoutEffect(() => {
+    setScale(null)
+    setNatural(0)
+    setImageError(false)
+    setDragging(false)
+    drag.current = null
+    dragged.current = false
+  }, [imageIndex])
   const endDrag = () => { drag.current = null; setDragging(false) }
   const pan = {
     onPointerDown(e: PointerEvent<HTMLDivElement>) {
@@ -259,7 +355,7 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
       surface.removeEventListener('touchend', touchEnd, true)
       surface.removeEventListener('touchcancel', touchEnd, true)
     }
-  }, [natural, mode, imageError])
+  }, [natural, mode, imageError, imageIndex])
   const dismiss = () => onDismiss ? onDismiss() : update({ selected: null })
   const content = q.data?.content?.replace(/\r\n/g, '\n')
   const dirty = draft !== null
@@ -282,6 +378,11 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
     void requestClose()
     return true
   })
+  useLayoutEffect(() => {
+    // 切图后聚焦的按钮可能被禁用或卸载，让后续方向键及 Esc 仍留在这个弹窗。
+    const surface = ref.current!
+    if (imageIndex !== undefined && !surface.contains(document.activeElement)) surface.focus({ preventScroll: true })
+  }, [imageIndex, ref])
   const save = async () => {
     if (draft === null || saving || writeDisabled) return
     setSaving(true)
@@ -320,6 +421,12 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
       const link = img.closest<HTMLAnchorElement>('a[href]')
       return link && isImageLink(link) ? link.href : img.currentSrc || img.src
     }
+    const imageName = (src: string, fallback: string) => {
+      if (!isSameOriginContent(src)) return fallback
+      const basename = new URL(src, doc.baseURI).pathname.split('/').pop()
+      if (!basename) return fallback
+      try { return decodeURIComponent(basename) } catch { return basename }
+    }
     // 接管图片链接的默认新窗口行为，报告本身和滚动位置留在下面。
     doc.addEventListener('click', (event) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.defaultPrevented) return
@@ -330,10 +437,17 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
       const url = link ? link.href : imageUrl(img!)
       const images = [...doc.images]
         .filter((item) => !item.closest('button, [role="button"]') && (!item.closest('a[href]') || isImageLink(item.closest<HTMLAnchorElement>('a[href]')!)))
-        .map((item) => ({ url: imageUrl(item), name: item.alt || 'Image' }))
+        .map((item) => {
+          const src = imageUrl(item)
+          const name = item.alt || 'Image'
+          return { url: src, name, uploadName: imageName(src, name) }
+        })
         .filter((item, index, items) => item.url && items.findIndex((other) => other.url === item.url) === index)
       let index = images.findIndex((item) => item.url === url)
-      if (index < 0) index = images.push({ url, name: link?.textContent?.trim() || 'Image' }) - 1
+      if (index < 0) {
+        const name = link?.textContent?.trim() || 'Image'
+        index = images.push({ url, name, uploadName: imageName(url, name) }) - 1
+      }
       event.preventDefault()
       event.stopPropagation()
       setGallery({ images, index })
@@ -356,6 +470,8 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
         <button className={`${modal.secondary} ${styles.viewButton} ${styles.zoomValue}`} onClick={() => zoomTo(null)} title="Fit image">{scale === null ? 'Fit' : `${Math.round(scale * 100)}%`}</button>
         <button className={`${modal.secondary} ${styles.viewButton}`} onClick={() => zoomTo(currentScale() * 1.25)} aria-label="Zoom in">+</button>
       </div>}
+      {roomImageUpload && !draftAttachment && mode === 'file' && file?.kind === 'image' && isSameOriginContent(url) &&
+        <AddToRoom key={`${imageIndex}:${url}`} upload={roomImageUpload} url={url} name={image?.uploadName ?? file.name} />}
       {file?.kind === 'image' && <a className={`${modal.close} ${styles.headerDownload}`} href={downloadUrl} download={file.name} aria-label="Download"><Download size={18} /></a>}
       <button className={modal.close} onClick={() => void requestClose()} aria-label="Close">×</button>
     </header>
@@ -369,7 +485,7 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
       {q.error && <p role="alert">{q.error.message}</p>}
       {!file && !q.error && <p>Loading…</p>}
       {file && <>
-        {file.kind === 'image' && <>{imageError ? <p>Image preview unavailable. Download the file to open it.</p> : <div className={styles.image} {...pan} data-dragging={dragging || undefined} onClickCapture={(e) => { if (dragged.current) { dragged.current = false; e.preventDefault(); e.stopPropagation() } }} onClick={(e) => { if (navigation && e.target === e.currentTarget) dismiss() }}><img ref={imageRef} draggable={false} style={scale === null ? undefined : { width: natural * scale, maxWidth: 'none', maxHeight: 'none' }} src={url} alt={file.name} onLoad={(e) => setNatural(e.currentTarget.naturalWidth)} onDoubleClick={(e) => zoomTo(scale === null ? 1 : null, e.clientX, e.clientY)} onError={() => setImageError(true)} /></div>}</>}
+        {file.kind === 'image' && <>{imageError ? <p>Image preview unavailable. Download the file to open it.</p> : <div key={imageIndex} className={styles.image} {...pan} data-dragging={dragging || undefined} onClickCapture={(e) => { if (dragged.current) { dragged.current = false; e.preventDefault(); e.stopPropagation() } }} onClick={(e) => { if (navigation && e.target === e.currentTarget) dismiss() }}><img ref={imageRef} draggable={false} style={scale === null ? undefined : { width: natural * scale, maxWidth: 'none', maxHeight: 'none' }} src={url} alt={file.name} onLoad={(e) => setNatural(e.currentTarget.naturalWidth)} onDoubleClick={(e) => zoomTo(scale === null ? 1 : null, e.clientX, e.clientY)} onError={() => setImageError(true)} /></div>}</>}
         {file.kind === 'pdf' && <><object className={styles.pdf} data={url} type="application/pdf"><p>PDF preview is unavailable on this device.</p></object></>}
         {file.kind === 'audio' && <audio controls src={url} />}
         {file.kind === 'video' && <video className={styles.video} controls src={url} />}
@@ -403,7 +519,7 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
       e.preventDefault()
       navigation.step(e.key === 'ArrowLeft' ? -1 : 1)
     }} aria-label={navigation ? 'Image preview' : 'File preview'}>{body}</dialog>
-  return <>{preview}{gallery && <Preview key={gallery.images[gallery.index].url} target={{ sessionId: '' }} path={gallery.images[gallery.index].url} image={gallery.images[gallery.index]} onDismiss={() => {
+  return <>{preview}{gallery && <ImageGallery {...gallery} roomImageUpload={roomImageUpload} onDismiss={() => {
     setGallery(null)
     // Android Chrome：图片弹窗 showModal 期间报告 iframe 为 inert，关闭后 iframe 的滚动命中区域不刷新，滑动落到外层页面（下拉触发整页刷新）。
     // 等图片弹窗从 DOM 移除后把 iframe 隐藏两帧再恢复，迫使重建；在 close 当下做或只隐藏一帧，真机验证均无效
@@ -413,9 +529,6 @@ function Preview({ target, path, line, attachmentId, image, discard, onDismiss, 
       frame.style.visibility = 'hidden'
       requestAnimationFrame(() => requestAnimationFrame(() => { frame.style.visibility = '' }))
     })
-  }} navigation={{
-    index: gallery.index, count: gallery.images.length,
-    step: (offset) => setGallery((current) => current && ({ ...current, index: Math.max(0, Math.min(current.images.length - 1, current.index + offset)) })),
   }} />}</>
 }
 

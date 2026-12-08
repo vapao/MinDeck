@@ -17,6 +17,14 @@
 .imageNavigation button { display: grid; place-items: center; padding: 0 6px; }
 .imageNavigation button:disabled { opacity: 0.4; cursor: default; }
 .imageNavigation span { min-width: 7ch; text-align: center; }
+.roomImageAction { position: relative; flex: none; }
+.preview .addToRoom { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 114px; white-space: nowrap; }
+.preview .addToRoom[aria-disabled='true'] { cursor: default; color: var(--ok); }
+.preview .addToRoom[aria-busy='true'] { color: var(--text-2); }
+.addImageError { position: absolute; z-index: 1; inset: calc(100% + 6px) 0 auto auto; width: max-content; max-width: min(320px, calc(100vw - 32px)); margin: 0; padding: 8px 12px; border: 1px solid var(--danger-border); border-radius: var(--radius-control); background: var(--surface); color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
+@media (max-width: 1023px) {
+  .preview .addToRoom { height: 44px; }
+}
 .pdf { width: 100%; height: 65dvh; border: 0; }
 .html { display: block; width: 100%; height: 65dvh; border: 0; background: white; color-scheme: normal; }
 .video { max-width: 100%; max-height: 65dvh; }
@@ -48,6 +56,9 @@
   /* 看图时下载移到顶部图标，底部不再放整行按钮 */
   .imagePreview .headerDownload { display: grid; }
   .imagePreview > header > a, .imagePreview > header > :last-child { width: 44px; height: 44px; color: var(--text-strong); }
+  .imagePreview > header:has(.roomImageAction) { flex-wrap: wrap; row-gap: 0; }
+  .imagePreview .roomImageAction { order: 1; flex-basis: 100%; display: flex; justify-content: flex-end; }
+  .imagePreview > header:has(.roomImageAction) .fileTitle { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .content.imageContent { padding: 0; }
   /* 对话框通用样式在手机上把按钮竖排占满宽，预览底部按钮少，横排平分 */
   .preview > footer { flex-direction: row; }

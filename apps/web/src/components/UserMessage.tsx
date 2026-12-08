@@ -1,12 +1,17 @@
 import { File } from 'lucide-react'
-import { formatAttachmentSize, isImageMime, roomMention, type Attachment, type InlineWorkflow, type MessageSource } from '@mindeck/shared'
+import { baseMimeType, formatAttachmentSize, roomMention, type Attachment, type InlineWorkflow, type MessageSource } from '@mindeck/shared'
 import { api } from '../api'
-import { showAttachment, showImage } from './FilePreview'
+import { isOutputImagePath, showAttachment, showImages } from './FilePreview'
 import { CopyMessage } from './AssistantMessage'
 import { coordinateGitLabels, coordinateStopLabels, formatTime, providerName } from '../format'
 import { splitRefs } from '../refs'
 import { navigate } from '../router'
 import styles from './UserMessage.module.css'
+
+function isImageAttachment(attachment: Attachment) {
+  const mime = baseMimeType(attachment.mimeType)
+  return mime.startsWith('image/') || (mime === 'application/octet-stream' && isOutputImagePath(attachment.name))
+}
 
 /** skill：开头 $name 已确认是 skill 时传入，渲染成标签 */
 export function UserMessage({ text, attachments, source, workflow, at, skill, room }: { text: string; attachments: Attachment[]; source?: MessageSource; workflow?: InlineWorkflow; at: string; skill?: string; room?: boolean }) {
@@ -15,6 +20,8 @@ export function UserMessage({ text, attachments, source, workflow, at, skill, ro
     ? ['Coordinate', coordinateStopLabels[config.stopAt], config.stopAt === 'execute' && coordinateGitLabels[config.gitPolicy ?? 'keep']].filter(Boolean).join(' · ')
     : workflow?.kind === 'clarify' ? 'Clarify' : 'Simplify project'
   const body = config?.constraints ? `${text}\n\nConstraints: ${config.constraints}` : text
+  const imageAttachments = attachments.filter(isImageAttachment)
+  const images = imageAttachments.map(({ id, name }) => ({ url: api.attachmentUrl(id), name, downloadUrl: api.attachmentUrl(id, true) }))
   return (
     <div className={styles.row}>
       <div className={styles.meta}>
@@ -42,8 +49,8 @@ export function UserMessage({ text, attachments, source, workflow, at, skill, ro
         {workflow && <span className={styles.workflow}>{label}</span>}
         {attachments.length > 0 && (
           <div className={styles.images}>
-            {attachments.map((a) => isImageMime(a.mimeType) ? (
-              <button key={a.id} type="button" className={styles.thumb} title={a.name} onClick={() => showImage(api.attachmentUrl(a.id), a.name, api.attachmentUrl(a.id, true))}>
+            {attachments.map((a) => isImageAttachment(a) ? (
+              <button key={a.id} type="button" className={styles.thumb} title={a.name} onClick={() => showImages(images, imageAttachments.indexOf(a))}>
                 <img src={api.attachmentUrl(a.id)} alt={a.name} loading="lazy" />
               </button>
             ) : (

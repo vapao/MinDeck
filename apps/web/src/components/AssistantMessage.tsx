@@ -1,9 +1,9 @@
-import { useRef, useState, type ComponentProps } from 'react'
+import { createContext, useContext, useRef, useState, type ComponentProps, type MouseEvent } from 'react'
 import { ArrowRight, Check, Copy } from 'lucide-react'
 import Markdown, { defaultUrlTransform } from 'react-markdown'
 import { api } from '../api'
 import { navigate } from '../router'
-import { fileReference, showFile } from './FilePreview'
+import { fileReference, isOutputImagePath, showFile, showImages } from './FilePreview'
 import remarkDirective from 'remark-directive'
 import remarkGfm from 'remark-gfm'
 import { fillComposer } from '../session/drafts'
@@ -118,12 +118,30 @@ export function CopyMessage({ text, className }: { text: string; className: stri
 }
 
 type Props = { text: string; streaming: boolean; sessionId: string; draftKey?: string }
+const InsideLink = createContext(false)
+
+function MessageImage({ src, alt, sessionId, open }: { src?: string; alt?: string; sessionId: string; open: (event: MouseEvent<HTMLAnchorElement>) => void }) {
+  const insideLink = useContext(InsideLink)
+  const file = fileReference(src ?? '')
+  if (!file) return <img src={src} alt={alt} loading="lazy" />
+  const url = api.outputUrl({ sessionId }, file.path)
+  const image = <img src={url} alt={alt} loading="lazy" style={{ maxHeight: 240 }} />
+  return insideLink ? image : <a href={url} data-image-path={file.path} onClick={open}>{image}</a>
+}
 
 // 不带发送者 / 时间头部：一轮的落款（TurnRow）已经记了时间，回复段落直接接在用户消息后
 export function AssistantMessage({ text, streaming, sessionId, draftKey = sessionId }: Props) {
+  const body = useRef<HTMLDivElement>(null)
+  const target = { sessionId }
+  const openImage = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault()
+    // 从已渲染的链接取顺序，Markdown 引用、表格和指令生成的链接也沿用同一顺序。
+    const links = Array.from(body.current!.querySelectorAll<HTMLAnchorElement>('a[data-image-path]'))
+    showImages(links.map((link) => ({ target, path: link.dataset.imagePath! })), links.indexOf(event.currentTarget))
+  }
   return (
     <div className={styles.row}>
-      <div className={styles.body} data-streaming={streaming || undefined}>
+      <div ref={body} className={styles.body} data-streaming={streaming || undefined}>
         <Markdown remarkPlugins={plugins} urlTransform={(url) => fileReference(url) || url.startsWith('session:') ? url : defaultUrlTransform(url)} components={{ ...components,
           button: ({ node, children, ...props }: ComponentProps<'button'> & { node?: unknown; 'data-followup'?: string }) => {
             void node
@@ -132,18 +150,19 @@ export function AssistantMessage({ text, streaming, sessionId, draftKey = sessio
             return <button type="button" className={styles.followup} title={prompt} onClick={() => fillComposer(draftKey, prompt)}>{children}<ArrowRight size={13} /></button>
           },
           a: ({ href, children }) => {
+            const label = <InsideLink value>{children}</InsideLink>
             // [标题](session:ID)：编排会话引用别的会话，点了进会话页
             const session = href?.match(/^session:([\w-]+)$/)?.[1]
-            if (session) return <a href={`/s/${session}`} onClick={(e) => { e.preventDefault(); navigate(`/s/${session}`) }}>{children}</a>
+            if (session) return <a href={`/s/${session}`} onClick={(e) => { e.preventDefault(); navigate(`/s/${session}`) }}>{label}</a>
             const file = fileReference(href ?? '')
-            if (!file) return <a href={href} target="_blank" rel="noreferrer">{children}</a>
-            return <a href={api.outputUrl({ sessionId }, file.path)} onClick={(e) => { e.preventDefault(); showFile({ sessionId }, file.path, file.line) }}>{children}{/\.(png|jpe?g|gif|webp|avif|svg)$/i.test(file.path) && <img src={api.outputUrl({ sessionId }, file.path)} alt="" loading="lazy" style={{ display: 'block', maxHeight: 240 }} />}</a>
+            if (!file) return <a href={href} target="_blank" rel="noreferrer">{label}</a>
+            const url = api.outputUrl(target, file.path)
+            if (isOutputImagePath(file.path)) return <a href={url} data-image-path={file.path} onClick={openImage}>
+              {label}<img src={url} alt="" loading="lazy" style={{ display: 'block', maxHeight: 240 }} />
+            </a>
+            return <a href={url} onClick={(e) => { e.preventDefault(); showFile(target, file.path, file.line) }}>{label}</a>
           },
-          img: ({ src, alt }) => {
-            const file = fileReference(src ?? '')
-            if (!file) return <img src={src} alt={alt} loading="lazy" />
-            return <a href={api.outputUrl({ sessionId }, file.path)} onClick={(e) => { e.preventDefault(); showFile({ sessionId }, file.path) }}><img src={api.outputUrl({ sessionId }, file.path)} alt={alt} loading="lazy" style={{ maxHeight: 240 }} /></a>
-          },
+          img: ({ src, alt }) => <MessageImage src={src} alt={alt} sessionId={sessionId} open={openImage} />,
         }}>{text}</Markdown>
       </div>
     </div>
