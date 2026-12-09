@@ -1361,6 +1361,77 @@ test('parallel topics isolate members, preserve callbacks and archive searchable
   assert.equal(store.activeTopics('w').length, 1);
 });
 
+test('recently closed topics use the close time, require a conversation, and return the newest 20 in the Room', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
+  const { rooms, store } = fixture(t);
+  const day = 24 * 3600_000;
+  const userTopic = (roomId: string, title: string) => {
+    const id = rooms.add(roomId).id;
+    store.appendRoomEntry(id, 'user', { text: title, attachments: [] });
+    return id;
+  };
+  const old = userTopic('w', 'old');
+  const boundary = userTopic('w', 'boundary');
+  rooms.remove('w', old, false);
+  t.mock.timers.tick(day);
+  rooms.remove('w', boundary, false);
+  const closedAt = new Date().toISOString();
+  t.mock.timers.tick(7 * day);
+  rooms.remove('w', rooms.add('w').id, false);
+  const errorOnly = rooms.add('w').id;
+  store.appendRoomEntry(errorOnly, 'error', { message: 'error only' });
+  rooms.remove('w', errorOnly, false);
+  rooms.remove('global', userTopic('global', 'other Room'), false);
+  const assistantOnly = rooms.add('w').id;
+  store.appendRoomEntry(assistantOnly, 'assistant', { text: 'reply', messageId: 'reply', durationMs: null, costUsd: null });
+  rooms.remove('w', assistantOnly, false);
+  assert.deepEqual(rooms.closedTopics('w').map(t => ({ ...t })), [
+    { id: assistantOnly, title: '', closedAt: new Date().toISOString() }, { id: boundary, title: 'boundary', closedAt },
+  ]);
+  assert.throws(() => rooms.closedTopics('missing'), { statusCode: 404 });
+  const ids = [];
+  for (let i = 0; i < 21; i++) {
+    t.mock.timers.tick(1);
+    const id = userTopic('w', 'recent ' + i);
+    rooms.remove('w', id, false);
+    ids.unshift(id);
+  }
+  assert.deepEqual(rooms.closedTopics('w').map(t => t.id), ids.slice(0, 20));
+});
+
+test('restoring a topic preserves history and read position without redelivering settled tasks', t => {
+  const { rooms, store, project } = fixture(t);
+  const id = rooms.get('w').topicId;
+  const user = store.appendRoomEntry(id, 'user', { text: 'Original title', attachments: [] });
+  const task = { mode: 'execute' as const, workspace: project, alias: 'Project' };
+  const start = store.appendRoomEntry(id, 'task.started', { ...task, title: 'Inspect', goal: 'Inspect' });
+  const result = store.appendRoomEntry(id, 'task.completed', { ...task, startedSeq: start.seq, outcome: 'completed', summary: 'Done' });
+  store.appendRoomEntry(id, 'assistant', { text: 'Conclusion', messageId: 'reply', durationMs: null, costUsd: null });
+  const history = [...store.roomAfter(id, 0)];
+  store.markTopicRead(id, user.seq);
+  const next = rooms.remove('w', id, false);
+  const events: RoomServerMessage[] = [];
+  rooms.get('w', next.id).subscribe(0, msg => { if (msg.type === 'room.topics') events.push(msg); });
+  assert.throws(() => rooms.restore('global', id), { statusCode: 404 });
+  assert.throws(() => rooms.restore('w', 'missing'), { statusCode: 404 });
+  assert.deepEqual(rooms.restore('w', id), { id });
+  assert.deepEqual(events, [{ type: 'room.topics', roomId: 'w', topicId: id }]);
+  assert.deepEqual(rooms.closedTopics('w'), []);
+  assert.equal(store.activeTopics('w').find(t => t.id === id)?.readSeq, user.seq);
+  assert.deepEqual([...store.roomAfter(id, 0)], history);
+  const receipt = `room.${id}.lastDeliveredResult`;
+  assert.equal(store.getState(receipt), result.seq);
+  rooms.recover();
+  rooms.settingsChanged(true);
+  assert.deepEqual(store.roomMembers(id), []);
+  events.length = 0;
+  // 活跃话题重试时不能推进正在使用的投递游标。
+  store.setState(receipt, user.seq);
+  assert.deepEqual(rooms.restore('w', id), { id });
+  assert.equal(store.getState(receipt), user.seq);
+  assert.deepEqual(events, []);
+});
+
 test('Room rotation uses elapsed idle time across local midnight', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 10, 20, 23, 30) });
   const { room, reply } = fixture(t);

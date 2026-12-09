@@ -662,6 +662,7 @@ export type RoomTaskRecord = { start: RoomEntry<'task.started'>; end?: RoomEntry
 export type ForkTopicBody = { seq: number };
 export type ForkTopicResponse = { id: string };
 export type RoomTopic = { id: string; title: string; busy: boolean; unread: number };
+export type ClosedRoomTopic = { id: string; title: string; closedAt: string };
 export type RoomSummary = ReturnType<typeof roomActivity> & {
   roomId: string; workspace: Workspace | null; lastEntryAt: string | null;
   topics: RoomTopic[]; unread: number;

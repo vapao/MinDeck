@@ -1,7 +1,7 @@
 import type { SessionHistoryPage, PatchSettingsBody, TtsRequest, TtsResponse, LocalSkillCandidate, SkillDetail, SkillImportResult, SkillInput } from '@mindeck/shared'
 import type { ProjectFilesResponse, CreateServiceBody, ListServicesResponse, Service, ServiceLogResponse, UpdateServiceBody, CreateSessionBody, CreateSessionResponse, CreateWorkspaceBody, DeleteSessionResponse, DiffResponse, EntriesResponse, ForkSessionBody, ForkSessionResponse, InterruptResponse, ListChangesResponse, ListDirsResponse, ListSessionsResponse, ListWorkspacesResponse, ResolvePendingBody, ResolvePendingResponse, SendMessageBody, SendMessageResponse, SettingsResponse, SkillsResponse, UpdateSessionBody, UpdateSessionResponse, UpdateSettingsBody, UpdateWorkspaceBody, UploadAttachmentResponse, UsageResponse, Workspace } from '@mindeck/shared'
 import type { CreateTodoBody, InboxResponse, ListTodosResponse, Todo, UpdateTodoBody, ListSchedulesResponse, ListWakeupsResponse, RunScheduleResponse, Schedule, ScheduleConfig, UpdateStatusResponse } from '@mindeck/shared'
-import type { ForkTopicBody, ForkTopicResponse, RoomReviewBody, RoomReviewStatus, RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomSummary } from '@mindeck/shared'
+import type { ClosedRoomTopic, ForkTopicBody, ForkTopicResponse, RoomReviewBody, RoomReviewStatus, RoomConfig, UpdateRoomConfigBody, RoomPage, RoomMessageBody, RoomMessageResponse, RoomProvider, RoomResponse, RoomSummary } from '@mindeck/shared'
 import type { RoomMemory } from '@mindeck/shared'
 import type { ListTerminalsResponse } from '@mindeck/shared'
 import type { StartReviewBody, StartReviewResponse } from '@mindeck/shared'
@@ -73,6 +73,8 @@ export const api = {
   addTopic: (id: string) => request<{ id: string }>(roomUrl(id) + '/topics', { method: 'POST' }),
   forkTopic: (id: string, topicId: string, body: ForkTopicBody) => request<ForkTopicResponse>(topicUrl(id, topicId) + '/fork', { method: 'POST', body: JSON.stringify(body) }),
   closeTopic: (id: string, topicId: string) => request<{ id: string }>(topicUrl(id, topicId), { method: 'DELETE' }),
+  getClosedTopics: (roomId: string, options?: ReadOptions) => request<ClosedRoomTopic[]>(roomUrl(roomId) + '/topics/closed', options),
+  restoreTopic: (roomId: string, topicId: string) => request<{ id: string }>(topicUrl(roomId, topicId) + '/restore', { method: 'POST' }),
   readTopic: (id: string, topicId: string, seq: number) => request(topicUrl(id, topicId) + '/read', { method: 'POST', body: JSON.stringify({ seq }) }),
   resetRoom: (id: string, topicId: string) => request<{ id: string }>(topicUrl(id, topicId) + '/reset', { method: 'POST' }),
   room: (id: string, topicId: string, options?: ReadOptions) => request<RoomResponse>(topicUrl(id, topicId), options),

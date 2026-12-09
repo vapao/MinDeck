@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { markdownPreview } from '../markdown-preview';
 import { baseMimeType, globalRoomId } from '@mindeck/shared';
+import type { ClosedRoomTopic } from '@mindeck/shared';
 import type { AgentEvent, Attachment, EventType, PendingRequest, PendingRequestBody, PermissionMode, ProviderEvent, Report, Resolution, RoomEntry, RoomPayloads, RoomProvider, Schedule, ScheduleConfig, Secret, ServiceConfig, Session, SessionStatus, Settings, TtsMode, TtsPreferences, TtsReference, RoomMemory, Todo, Wakeup, Workspace } from '@mindeck/shared';
 
 type StoredSettings = Omit<Settings, 'tts'> & { tts?: Omit<TtsPreferences, 'mode'> & { mode?: TtsMode } };
@@ -502,6 +503,20 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
   }
   return {
     transaction, newTopic, activeTopics,
+    closedTopics(roomId: string) {
+      const since = new Date(Date.now() - 7 * 24 * 3600_000).toISOString();
+      return db.prepare(`SELECT t.id, t.title, t.closed_at AS closedAt FROM room_topics t
+        WHERE t.room_id=? AND t.status='closed' AND t.closed_at>=?
+        AND EXISTS (SELECT 1 FROM room_entries e WHERE e.topic_id=t.id AND e.kind IN ('user','assistant'))
+        ORDER BY t.closed_at DESC, t.rowid DESC LIMIT 20`).all(roomId, since) as ClosedRoomTopic[];
+    },
+    topicStatus(roomId: string, id: string) {
+      return db.prepare('SELECT status FROM room_topics WHERE room_id=? AND id=?').get(roomId, id)?.status;
+    },
+    restoreTopic(roomId: string, id: string) {
+      db.prepare("UPDATE room_topics SET status='active', closed_at=NULL, updated_at=? WHERE room_id=? AND id=?")
+        .run(new Date().toISOString(), roomId, id);
+    },
     forkTopic(roomId: string, topicId: string, seq: number) {
       const source = db.prepare(`SELECT t.title FROM room_topics t JOIN room_entries e ON e.topic_id=t.id
         WHERE t.room_id=? AND t.id=? AND t.status='active' AND e.seq=? AND e.kind IN ('user','assistant')`).get(roomId, topicId, seq);

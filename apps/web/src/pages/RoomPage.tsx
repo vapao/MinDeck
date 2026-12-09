@@ -1,8 +1,8 @@
 import { useChatViewport } from '../session/useChatViewport'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
-import { GitBranch, Plus, X, MessagesSquare, PanelRight, Square } from 'lucide-react'
-import { globalRoomId, skillToken, roomProviders, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
+import { ChevronDown, GitBranch, History, Plus, X, MessagesSquare, PanelRight, Square } from 'lucide-react'
+import { globalRoomId, skillToken, roomProviders, type ClosedRoomTopic, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
 import { api } from '../api'
 import { navigate, roomPath, useRoomTopicParam } from '../router'
 import { formatModel, formatTime, providerName } from '../format'
@@ -119,7 +119,64 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
   return <TopicPage key={selected.id} roomId={roomId} rooms={rooms} topicId={selected.id} select={select} onCreated={setCreatedTopic} />
 }
 
-function TopicDrawer({ children, onClose, onCreate, pending }: { children: ReactNode; onClose: () => void; onCreate: () => void; pending: boolean }) {
+function RecentlyClosed({ roomId, desktop, onRestored }: { roomId: string; desktop: boolean; onRestored: (id: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const client = useQueryClient()
+  const queryKey = ['closedTopics', roomId]
+  const topics = useQuery({ queryKey, queryFn: ({ signal }) => api.getClosedTopics(roomId, { signal }), enabled: open })
+  const restore = useMutation({
+    mutationFn: (id: string) => api.restoreTopic(roomId, id),
+    onSuccess: ({ id }) => {
+      setOpen(false)
+      onRestored(id)
+      void client.invalidateQueries({ queryKey })
+      void client.invalidateQueries({ queryKey: ['rooms'] })
+    },
+  })
+  function toggle() {
+    restore.reset()
+    setOpen(!open)
+  }
+  function renderRow(topic: ClosedRoomTopic) {
+    const title = topic.title || 'Untitled topic'
+    return <button key={topic.id} type="button" className={styles.closedRow} disabled={restore.isPending} onClick={() => restore.mutate(topic.id)}>
+      <span title={desktop ? title : undefined}>{title}</span>
+      <time dateTime={topic.closedAt}>{formatTime(topic.closedAt, !desktop)}</time>
+    </button>
+  }
+  function renderRows(items: ClosedRoomTopic[]) {
+    if (!desktop) return items.map(renderRow)
+    const today = new Date().toDateString()
+    const groups: Record<'Today' | 'Earlier', ClosedRoomTopic[]> = { Today: [], Earlier: [] }
+    for (const topic of items) {
+      const group = new Date(topic.closedAt).toDateString() === today ? 'Today' : 'Earlier'
+      groups[group].push(topic)
+    }
+    return Object.entries(groups).map(([label, group]) => group.length > 0 && <section key={label}>
+      <h3 className={styles.closedGroupTitle}>{label}</h3>
+      {group.map(renderRow)}
+    </section>)
+  }
+  const list = open && <div className={styles.closedList}>
+    {topics.isPending && <Loading label="Loading topics…" />}
+    {topics.error && <div role="alert">{topics.error.message} <button type="button" className={styles.control} onClick={() => void topics.refetch()}>Retry</button></div>}
+    {topics.isSuccess && !topics.data.length && <p>No topics closed in the last 7 days.</p>}
+    {topics.data && renderRows(topics.data)}
+    {restore.error && <div role="alert">{restore.error.message}</div>}
+  </div>
+  if (desktop) return <>
+    <button type="button" className={icons.button} title="Recently closed" aria-label="Recently closed" aria-haspopup="dialog" onClick={toggle}><History size={16} /></button>
+    {open && <ContentDialog title="Recently closed" className={styles.closedDialog} onClose={toggle}>{list}</ContentDialog>}
+  </>
+  return <div className={styles.closedTopics}>
+    <button type="button" className={styles.closedToggle} aria-expanded={open} onClick={toggle}>
+      <History size={14} />Recently closed<ChevronDown size={12} />
+    </button>
+    {list}
+  </div>
+}
+
+function TopicDrawer({ children, recentlyClosed, onClose, onCreate, pending }: { children: ReactNode; recentlyClosed: ReactNode; onClose: () => void; onCreate: () => void; pending: boolean }) {
   const ref = useModal(onClose)
   const titleRef = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => { titleRef.current!.focus({ preventScroll: true }) }, [])
@@ -132,6 +189,7 @@ function TopicDrawer({ children, onClose, onCreate, pending }: { children: React
       </div>
       <div className={styles.topicList}>{children}</div>
       <div className={styles.topicFooter}>
+        {recentlyClosed}
         <button className={styles.createTopic} disabled={pending} onClick={onCreate}><Plus size={16} />New topic</button>
       </div>
     </div>
@@ -228,7 +286,6 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
   useLayoutEffect(() => {
     tabBar.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [topicId, desktop, topics.length])
-  const mobilePicker = !desktop && topics.length > 1
   const topicIndex = topics.findIndex(t => t.id === topicId)
   const topicNumber = Math.max(1, topicIndex + 1)
   const otherBusy = topics.some(t => t.id !== topicId && t.busy)
@@ -243,7 +300,7 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
         select(t.id)
       }}>
         <span className={styles.topicDot} data-busy={t.busy} data-unread={!!t.unread} role="img" aria-label={t.busy ? 'Running' : t.unread ? 'Unread' : 'Idle'} />
-        {mobilePicker && <span className={styles.topicNumber}>#{index + 1}</span>}
+        {!desktop && <span className={styles.topicNumber}>#{index + 1}</span>}
         <span className={styles.topicLabel}>{title}</span>
       </button>
       <button className={styles.archiveTopic} aria-label={(desktop ? 'Close ' : 'Archive ') + title} disabled={t.busy || changeTopic.isPending}
@@ -254,6 +311,10 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
     </div>
   })
   const add = <button className={icons.button} aria-label="Open parallel topic" title="Open parallel topic" disabled={changeTopic.isPending} onClick={() => changeTopic.mutate(undefined)}><Plus size={16} /></button>
+  const recentlyClosed = <RecentlyClosed roomId={roomId} desktop={desktop} onRestored={id => {
+    setPickerOpen(false)
+    onCreated(id)
+  }} />
   const reset = useMutation({
     mutationFn: () => api.resetRoom(roomId, topicId),
     onSuccess: async result => {
@@ -273,16 +334,16 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
             options={available.map((p) => ({ value: p, label: providerName[p] }))}
             disabled={!available.length || !connected || configure.isPending} onChange={(p) => changeLead(p as RoomProvider)} />
         </div>}
-        {mobilePicker ? <button className={icons.button} aria-haspopup="dialog" aria-expanded={pickerOpen} onClick={() => setPickerOpen(true)}
+        {!desktop ? <button className={icons.button} aria-haspopup="dialog" aria-expanded={pickerOpen} onClick={() => setPickerOpen(true)}
           aria-label={pickerLabel} title={pickerLabel}>
           <span className={styles.topicBadge}>#{topicNumber}
             {(otherBusy || otherUnread) && <span className={styles.topicDot} data-busy={otherBusy} data-unread={otherUnread} />}
           </span>
-        </button> : add}
+        </button> : <>{add}{recentlyClosed}</>}
         {desktop && room?.workspace && <button type="button" className={icons.button} data-active={showPanel || undefined} aria-label="Room panel" aria-expanded={showPanel} onClick={togglePanel} title="Show / hide Room panel"><PanelRight size={16} /></button>}
       </div>
     </header>
-    {mobilePicker && pickerOpen && <TopicDrawer onClose={() => setPickerOpen(false)} pending={changeTopic.isPending} onCreate={() => {
+    {!desktop && pickerOpen && <TopicDrawer recentlyClosed={recentlyClosed} onClose={() => setPickerOpen(false)} pending={changeTopic.isPending} onCreate={() => {
       setPickerOpen(false)
       changeTopic.mutate(undefined)
     }}>{topicRows()}</TopicDrawer>}

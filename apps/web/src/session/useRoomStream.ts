@@ -94,9 +94,11 @@ export function useRoomStream(roomId: string, topicId: string) {
   }, [needsSnapshot, roomId, topicId, client])
 
   useEffect(() => {
+    const refreshClosed = () => { void client.invalidateQueries({ queryKey: ['closedTopics', roomId] }) }
     if (missing) {
       dispatch({ type: 'missing' })
       void client.invalidateQueries({ queryKey: ['rooms'] })
+      refreshClosed()
       return
     }
     const data = snapshot.data
@@ -117,10 +119,13 @@ export function useRoomStream(roomId: string, topicId: string) {
           stream.stop()
           dispatch({ type: 'missing' })
           void client.invalidateQueries({ queryKey: ['rooms'] })
+          refreshClosed()
           return
         }
         if (msg.type === 'room.topics') {
+          if (msg.roomId !== roomId) return
           void client.invalidateQueries({ queryKey: ['rooms'] })
+          refreshClosed()
           return
         }
         if (msg.type === 'room.entry') {
@@ -140,6 +145,7 @@ export function useRoomStream(roomId: string, topicId: string) {
         dispatch(msg)
         if (msg.type === 'room.state') {
           // 初次快照和重连回放共用一次列表刷新，避免逐条重放触发请求。
+          if (subscribing) refreshClosed()
           subscribing = false
           void client.invalidateQueries({ queryKey: ['rooms'] })
         }

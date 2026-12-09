@@ -769,8 +769,11 @@ export function createRooms(store: Store, hub: Hub, attachments: AttachmentStore
       other.topicsChanged(topicId);
     }
   }
-  function get(roomId: string = globalRoomId, selected?: string) {
+  function requireRoom(roomId: string) {
     if (roomId !== globalRoomId && (typeof roomId !== 'string' || !store.getWorkspace(roomId))) throw new HubError(404, 'Room not found');
+  }
+  function get(roomId: string = globalRoomId, selected?: string) {
+    requireRoom(roomId);
     const cached = selected ? rooms.get(selected) : undefined;
     if (cached?.roomId === roomId) return cached;
     const topics = store.activeTopics(roomId);
@@ -795,8 +798,29 @@ export function createRooms(store: Store, hub: Hub, attachments: AttachmentStore
   };
   hub.setRoomNoticeResolver(noticeTarget);
   const roomIds = () => [globalRoomId, ...store.listWorkspaces().map((w) => w.id)];
+  function markPastResultsDelivered(topicId: string) {
+    const lastResult = store.lastRoomResultSeq(topicId);
+    if (lastResult) store.setState(`room.${topicId}.lastDeliveredResult`, lastResult);
+  }
   return {
     get,
+    closedTopics(roomId: string) {
+      requireRoom(roomId);
+      return store.closedTopics(roomId);
+    },
+    restore(roomId: string, topicId: string) {
+      requireRoom(roomId);
+      const restored = store.transaction(() => {
+        const status = store.topicStatus(roomId, topicId);
+        if (!status) throw new HubError(404, 'Topic not found');
+        if (status === 'active') return false;
+        store.restoreTopic(roomId, topicId);
+        markPastResultsDelivered(topicId);
+        return true;
+      });
+      if (restored) notify(roomId, topicId);
+      return { id: topicId };
+    },
     add(roomId: string) {
       get(roomId);
       const id = store.newTopic(roomId);
@@ -808,8 +832,7 @@ export function createRooms(store: Store, hub: Hub, attachments: AttachmentStore
       const id = store.transaction(() => {
         const fork = store.forkTopic(roomId, topicId, seq);
         if (!fork) throw new HubError(400, 'Choose a user message or completed reply in this topic');
-        const lastResult = store.lastRoomResultSeq(fork);
-        if (lastResult) store.setState(`room.${fork}.lastDeliveredResult`, lastResult);
+        markPastResultsDelivered(fork);
         return fork;
       });
       notify(roomId, id);

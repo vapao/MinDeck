@@ -229,6 +229,8 @@ sequenceDiagram
 | `POST /api/rooms/:roomId/interrupt` | 接受 `{ provider? }`，中断指定成员或本 Room 的全部发言成员，返回 `{ ok: true }`。 |
 | `POST /api/rooms/:roomId/topics` | 并行新建话题并返回 `{ id }`。 |
 | `DELETE /api/rooms/:roomId/topics/:topicId` | 归档并返回可选中的活跃话题 ID。 |
+| `GET /api/rooms/:roomId/topics/closed` | 按关闭时间倒序返回本 Room 最近 7 天内有用户消息或助手回复的已关闭话题，最多 20 个。 |
+| `POST /api/rooms/:roomId/topics/:topicId/restore` | 恢复原话题并返回 `{ id }`。保留原记录和已读位置，历史任务结果视为已投递。重复恢复返回同一 ID。 |
 | `POST /api/rooms/:roomId/topics/:topicId/reset` | 替换为空白话题并返回其 ID。 |
 | `POST /api/rooms/:roomId/topics/:topicId/read` | 接受 `{ seq }`，单调推进该话题的已读位置。 |
 | `POST /api/room/attachments` | 共用附件上传入口；发送消息时引用上传返回的附件 ID。 |
@@ -237,7 +239,7 @@ sequenceDiagram
 
 WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, topicId, afterSeq }`。省略 `roomId` 默认订阅 Global。成功订阅后先回放所选话题中 `seq > afterSeq` 的条目，再发送当前状态；`room.unsubscribe` 取消当前订阅。无效 Room 返回 `{ type: 'error', code: 'not_found', message }`。
 
-客户端分别通过 `room.entry` 的 `entry.roomId`、`room.state` 的 `state.roomId`、`room.delta` 顶层的 `roomId` 与对应的 `topicId` 校验归属。`room.topics` 通知客户端刷新活跃话题摘要。切换话题时重置显示和游标；每个话题 只用自己收到的条目推进游标。流式增量不落库。
+客户端分别通过 `room.entry` 的 `entry.roomId`、`room.state` 的 `state.roomId`、`room.delta` 顶层的 `roomId` 与对应的 `topicId` 校验归属。`room.topics` 通知客户端刷新活跃话题摘要和最近关闭列表。切换话题时重置显示和游标；每个话题 只用自己收到的条目推进游标。流式增量不落库。
 
 
 ---
@@ -261,7 +263,7 @@ WebSocket 在 `/ws` 接受 `{ type: 'room.subscribe', roomId, topicId, afterSeq 
    - 用户消息沿用靠右 `UserMessage` 气泡，`@claude` 等模型点名芯片使用高亮标签样式；
    - 助手回复采用无边框纯聊天流（不套卡片外框），与 `UserMessage` 对称在正文上方展示轻量单行署名栏（Provider 名 · 模型简称 · 时间 / 耗时 + `Copy`，流式回复中显示蓝点 `Replying…` 与无边框 `Stop`），正文复用 `AssistantMessage`；
    - 任务卡片 `RoomTaskCard`：`--surface` 底、`--border-2` 边（待审批 `--accent`、出错 `--danger-border`），展示 `Scout` / `Execute` / `Review`、项目别名、`ProviderChip`、状态点、目标与完成摘要，并提供 `Open session`。仅 Execute 时间线卡片在工作区改动数大于零时显示 `Changes (N)`。
-   - 顶栏的加号可并行新建话题。有多个活跃话题时，标题下方显示按创建顺序从左到右排列、可横向滚动的话题标签。
+   - 桌面顶栏的加号可并行新建话题。加号右侧的历史按钮打开 `Recently closed` 居中弹窗。多个活跃话题的标签在顶栏下方独占一行，按创建顺序从左到右排列，可横向滚动。选中弹窗中的话题会恢复并切换到原话题，同时关闭弹窗。手机从 Topics 抽屉底部的同名折叠列表恢复话题。
    - 同一轮多模型并发回复按顺序纵向排列（各自流式增长，已完成的先落款，不跳位）。
 4. **底部输入区**：
    - 待处理审批/提问区（仅在后台任务 `waiting_user` 时固定浮现，内嵌原 `ApprovalCard` / `QuestionCard`）；

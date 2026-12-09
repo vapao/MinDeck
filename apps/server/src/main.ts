@@ -486,6 +486,9 @@ for (const base of ['/api/rooms/:roomId', '/api/rooms/:roomId/topics/:topicId'])
   app.post<{ Params: { roomId: string; topicId?: string } }>(base + '/reset', req => rooms.remove(req.params.roomId, req.params.topicId, true));
 }
 type TopicParams = { roomId: string; topicId: string };
+app.get<{ Params: { roomId: string } }>('/api/rooms/:roomId/topics/closed', (req, reply) =>
+  reply.header('cache-control', 'no-store').send(rooms.closedTopics(req.params.roomId)));
+app.post<{ Params: TopicParams }>('/api/rooms/:roomId/topics/:topicId/restore', req => rooms.restore(req.params.roomId, req.params.topicId));
 app.post<{ Params: TopicParams }>('/api/rooms/:roomId/topics', req => rooms.add(req.params.roomId));
 app.post<{ Params: TopicParams; Body: ForkTopicBody }>('/api/rooms/:roomId/topics/:topicId/fork', req => {
   const seq = req.body?.seq;

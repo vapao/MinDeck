@@ -531,6 +531,26 @@ test('schedule POST and PATCH validate interval rules and persist only the activ
   } finally { db.close(); }
 });
 
+test('Room HTTP lists archived topics and restores only topics owned by the requested Room', async t => {
+  const { url, root, store } = await fixture(t);
+  store.createWorkspace({ id: 'w', path: root, alias: 'Project', createdAt: new Date().toISOString() });
+  const base = url + '/api/rooms/global/topics';
+  store.appendRoomEntry('global', 'user', { text: 'Archived discussion', attachments: [] });
+  assert.equal((await fetch(base + '/global', { method: 'DELETE' })).status, 200);
+  const [closed] = await (await fetch(base + '/closed')).json();
+  assert.equal(closed.id, 'global');
+  assert.equal(closed.title, 'Archived discussion');
+  assert.equal((await fetch(url + '/api/rooms/missing/topics/closed')).status, 404);
+  const restore = (roomId: string) => fetch(url + '/api/rooms/' + roomId + '/topics/global/restore', { method: 'POST' });
+  assert.equal((await restore('w')).status, 404);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await restore('global');
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { id: 'global' });
+  }
+  assert.deepEqual(await (await fetch(base + '/closed')).json(), []);
+});
+
 test('Topic fork copies an inclusive settled history with Room-owned attachments', async t => {
   const { url, root, store } = await fixture(t);
   const source = 'global';
