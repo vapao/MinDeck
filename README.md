@@ -2,54 +2,87 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A self-hosted console for Claude Code, Codex, DeepSeek, Gemini and Claude (AGY). It runs on your Mac and you use it in the browser: send messages, share screenshots, watch streaming output and handle approvals. Agents can also work on a schedule and send whatever needs your decision or attention to an Inbox.
+MinDeck is a local web console on macOS for **Claude Code, Codex, Gemini, Claude (AGY), and DeepSeek**.
 
-One Mac is all you need. With Tailscale you can also reach it from your phone or another computer, for example keeping agents on an always-on Mac mini and driving them from a laptop.
+Use it in your browser to run parallel agent sessions, review code changes, handle approvals, and open a project terminal. For larger tasks, bring multiple models into a project Room to discuss an approach, then let the lead model dispatch research, edits, and independent reviews. Pair it with Tailscale to keep working from your phone or another Mac.
 
-Single user, self-hosted. Not a SaaS, no accounts.
+Single-user and self-hosted. No accounts, local storage only, using your existing local logins.
 
 ![A project Room with parallel topics, model replies and a completed review](docs/images/room.png)
 
-![Session conversation and project files](docs/images/session.png)
+## Install (macOS)
+
+```sh
+curl -fsSL https://github.com/vapao/MinDeck/releases/latest/download/install.sh | sh
+```
+
+Then open `http://127.0.0.1:8004`.
+
+The installer bundles Node. Use whichever providers you already have: a local login for Claude Code, Codex, or AGY, or a DeepSeek API key. Having any one of them is enough to start. See the [latest release](https://github.com/vapao/MinDeck/releases/latest) and [installation guide (Chinese)](docs/installer.md) for details.
+
+## How It Works
+
+### Multi-Model Rooms and Dispatch
+
+When a task benefits from a second opinion, you don't need to copy and paste between tools.
+
+In Global chat or a project Room, you can ask multiple models in the same thread, run parallel topics, or fork from a completed reply. Once a plan is clear, the lead model dispatches read-only research, code changes, or an independent review, with approvals and results routed back to the original topic.
+
+### Sessions, Changes, and Terminal
+
+![Session conversation, project files and docked terminal](docs/images/session.png)
+
+- **Diffs and files**: View Git diffs, discard individual files, and preview or edit project files in the side panel.
+- **Uploads and terminal**: Attach images or files in chat, drag and drop files into the project Files panel, and use the built-in project terminal (commands keep running when the panel is hidden).
+- **Skills and mentions**: Maintain a shared skill library under `Settings → Skills`, and use `$skill`, `@file`, and `#session` completion across models.
+
+### Approvals, Mobile, and Background Tasks
 
 <p>
-  <img src="docs/images/approval.png" alt="Approval card" width="74%">
-  <img src="docs/images/mobile.png" alt="Approval card on a phone" width="21%">
+  <img src="docs/images/approval.png" alt="Desktop approval card" width="74%">
+  <img src="docs/images/mobile.png" alt="Mobile approval card" width="21%">
 </p>
 
-## Features
+- **Approval by default**: File edits and shell commands ask for approval by default, with an option to switch individual sessions to bypass mode.
+- **Mobile PWA**: Add MinDeck to your phone's home screen to check progress, send screenshots, and approve actions while away from your desk.
+- **Automations, Inbox, and TTS**: Schedule background tasks and collect questions or reports in the Inbox. Connect MiniMax if you want summary or full-text audio playback for long replies.
 
-- Run parallel sessions across five providers. You can switch providers in an empty session up until the first message.
-- Discuss ideas with multiple models in Global. In a project Room, the lead can dispatch research, implementation and independent read-only reviews. Approvals and results return to the originating topic. Open parallel topics or fork one from a completed reply.
-- Manage a shared skill library in Settings → Skills. Invoke a skill with `$name` in a session or Room, or include it in a worker assignment.
-- Connect MiniMax to listen to a summary or the full text of a completed reply.
-- Attach up to five files per chat message, up to 50 MiB each. Upload project files up to 256 MiB each in the desktop Files panel. A docked terminal keeps commands running when hidden.
-- Approval and question cards; sessions ask for approval by default and can be switched to bypass individually
-- Inbox: agents ask, report, schedule their own wake-ups and add todos through the MCP tools `ask_user`, `report_to_user`, `wake_later` and `add_todo`. Due todos appear in the Inbox
-- Scheduled tasks (Automations) and lightweight todos
-- Changes panel (Git diff, per-file discard), file preview and editing, `@` file / `#` session / `$` skill completion
-- PWA, can be added to a phone's home screen
+## Access From Other Devices (Optional)
 
-## macOS installer
+By default, the Hub listens only on `127.0.0.1:8004`. If you run MinDeck on an always-on Mac mini and use it from a laptop or iPhone, expose it over HTTPS inside your [Tailscale](https://tailscale.com/) network:
 
-Download `install.sh` from the latest release, run `sh install.sh`, then open `http://127.0.0.1:8004`. The installer includes Node. Sign in only to the providers you use. **Back up before upgrading.** The first v0.2.0 startup removes legacy Steward sessions, briefings and their attachments. [Download the release](https://github.com/vapao/MinDeck/releases/latest) · [Installation and upgrade details (Chinese)](docs/installer.md)
+```sh
+tailscale serve --bg --https=8450 8004
+```
 
-## Source requirements
+Then open `https://<machine>.<tailnet>.ts.net:8450` from any device on your tailnet.
+
+> Agents only run while the Mac is awake. For round-the-clock sessions and scheduled tasks, run MinDeck on an always-on Mac.
+
+## Security Model
+
+MinDeck has **no login or authentication**. Access control relies entirely on listening on `127.0.0.1` and exposing it only over a trusted private network such as Tailscale. Anyone who can open the page can start agents in projects under your home folder, run shell commands, read or write files, and read saved secrets.
+
+- **Do not** expose MinDeck to the public internet, put it behind a public reverse proxy, bind it to `0.0.0.0`, or use Tailscale Funnel.
+- MinDeck drives Claude Code and Codex using your own local logins for personal self-hosted use. Make sure your usage complies with each provider's terms.
+
+## Run From Source and Development
+
+<details>
+<summary>Expand for requirements, launchd service setup, and dev commands</summary>
+
+### Requirements
 
 | Item | Details |
 |---|---|
-| OS | **macOS**. The core server will probably run on Linux but is untested; the launchd service script requires macOS, and the Services feature needs `/bin/zsh` |
-| Node | ≥ 24 (uses the built-in `node:sqlite`) |
-| pnpm | 11 |
-| Claude (optional) | Sign in to Claude Code as the user running the Hub. The pinned SDK supplies the executable. `ANTHROPIC_API_KEY` is not used |
-| Codex (optional) | Sign in to Codex as the user running the Hub. MinDeck uses its pinned launcher and platform package |
+| OS | **macOS** (launchd scripts are macOS-only; Services requires `/bin/zsh`) |
+| Node / pnpm | Node ≥ 24 (built-in `node:sqlite`), pnpm 11 |
+| Claude (optional) | Local Claude Code login (uses pinned SDK; `ANTHROPIC_API_KEY` is not used) |
+| Codex (optional) | Local Codex login (uses pinned launcher and platform package) |
 | DeepSeek (optional) | API key entered in Settings |
-| Gemini / Claude (AGY) (optional) | Install Antigravity CLI and run `agy acp --login` with the macOS account that runs the Hub |
-| Remote access (optional) | [Tailscale](https://tailscale.com/), for HTTPS access from other devices |
+| Gemini / Claude (AGY) (optional) | Install Antigravity CLI and run `agy acp --login` |
 
-MinDeck drives Claude Code and Codex with your own local login. It is meant for personal self-hosting; make sure your use complies with Anthropic's and OpenAI's terms.
-
-## Run from source
+### Start
 
 ```sh
 git clone https://github.com/vapao/MinDeck.git mindeck && cd mindeck
@@ -58,73 +91,42 @@ pnpm build      # builds the web app; the Hub serves it directly
 pnpm start      # starts the Hub on http://127.0.0.1:8004
 ```
 
-Open http://127.0.0.1:8004. On first start the repository's own directory is added as a project; add more on the Projects page (**only directories inside your home folder can be added**).
+On first start, the repository directory is added as a project; add more directories under your home folder from the Projects page. Runtime data lives in `data/` (gitignored).
 
-### Environment variables
+### Environment Variables
 
-| Variable | Default | |
+| Variable | Default | Description |
 |---|---|---|
-| `MINDECK_PORT` | `8004` | Hub port, bound to 127.0.0.1 only |
-| `MINDECK_DB` | `data/mindeck.db` | SQLite database |
-| `MINDECK_UPLOADS` | `data/uploads` | Attachments |
-| `MINDECK_WEB_DIST` | `apps/web/dist` | Built web app; if missing, only the API is served |
+| `MINDECK_PORT` | `8004` | Hub port, bound to `127.0.0.1` only |
+| `MINDECK_DB` | `data/mindeck.db` | SQLite database path |
+| `MINDECK_UPLOADS` | `data/uploads` | Attachments directory |
+| `MINDECK_WEB_DIST` | `apps/web/dist` | Built web app directory |
 
-All data lives under `data/` (gitignored).
-
-### Run as a service (macOS)
+### Run as a macOS Service (launchd)
 
 ```sh
-scripts/launchd.sh install     # build and register with launchd: starts at login, restarts on crash
-scripts/launchd.sh update      # rebuild and restart after pulling new code
+scripts/launchd.sh install     # build and register with launchd (start at login, restart on crash)
+scripts/launchd.sh update      # rebuild and restart after pulling updates
 scripts/launchd.sh status | logs | restart | uninstall
 ```
 
-launchd does not read `~/.zshrc`. `install` copies the proxy variables (`http_proxy` and friends) from your current shell into the plist. If you need a proxy to reach Anthropic / OpenAI, set it in the shell before installing, and re-run `install` whenever it changes.
+`launchd` does not read `~/.zshrc`. `install` copies proxy variables from your current shell into the plist; re-run `install` whenever proxy settings change.
 
-Agents only run while the Mac is awake. On a laptop that sleeps with the lid closed, running sessions and scheduled tasks pause too; for round-the-clock use, run MinDeck on an always-on Mac such as a Mac mini.
-
-### Access from other devices (optional)
-
-Skip this if you only use MinDeck on the Mac it runs on. The Hub only listens on localhost. Use Tailscale Serve to expose it over HTTPS inside your tailnet (PWA features such as adding to the home screen require HTTPS):
+### Local Development
 
 ```sh
-tailscale serve --bg --https=8450 8004
-```
-
-Then open `https://<machine>.<tailnet>.ts.net:8450` from any device in the tailnet.
-
-## Security model (please read)
-
-MinDeck has **no login or authentication**. Access control relies entirely on listening on 127.0.0.1 and exposing it only on a trusted private network such as Tailscale. Anyone who can open the page can:
-
-- start agents in any project inside your home folder, including in bypass mode (commands run without approval)
-- run arbitrary shell commands through the Services feature
-- read and write files in your projects
-- read saved secrets and the DeepSeek API key
-
-Secrets and the DeepSeek API key are stored unencrypted in `data/mindeck.db`; anyone who can read that file can read them.
-
-**Do not** put it behind a public reverse proxy, bind it to `0.0.0.0`, or expose it with Tailscale Funnel.
-
-## Development
-
-```sh
-pnpm dev:server          # Hub (tsx watch), port 8004 by default
-pnpm dev:web             # Vite on 5180, proxies to MINDECK_PORT (default 8004)
-pnpm codex:schema        # generates Codex protocol types; required before typecheck (uses the pinned Codex launcher)
+pnpm dev:server          # Hub (tsx watch), default port 8004
+pnpm dev:web             # Vite on 5180, proxies to MINDECK_PORT
+pnpm codex:schema        # generates Codex protocol types (required before typecheck)
 pnpm typecheck
 pnpm --filter @mindeck/server test
 ```
 
-If a Hub is already running as a service, develop on another port and give both sides the same value: `MINDECK_PORT=8024 pnpm dev:server` and `MINDECK_PORT=8024 pnpm dev:web`.
+If a background Hub is already running, set `MINDECK_PORT=8024` for both `dev:server` and `dev:web`.
 
-Design and implementation docs in `docs/` are in Chinese: `features.md` covers each feature's behavior and limits, `remote_agent_hub_technical_plan.md` the architecture and protocol. Conventions for AI coding assistants are in `AGENTS.md`.
+Design and behavior docs (Chinese): [`docs/features.md`](docs/features.md), [`docs/remote_agent_hub_technical_plan.md`](docs/remote_agent_hub_technical_plan.md), and [`AGENTS.md`](AGENTS.md).
 
-### Project uploads and terminal
-
-In a desktop session or project Room, open **Files** to upload files or drop a folder onto its destination. Each file can be up to 256 MiB. Choose **Replace** or **Skip** when a name already exists.
-
-The terminal button in Projects, a session, or a project Room opens a login shell on the Hub Mac in that project's directory. Hide the panel to leave a command running. Reopen it to see recent output, or use **Close shell** to end the session. The shell runs with the Hub user's permissions.
+</details>
 
 ## License
 
