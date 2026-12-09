@@ -1,6 +1,6 @@
 # MinDeck
 
-Mac Mini 上自托管的 Claude / Codex / DeepSeek / Gemini 多端控制台：Agent 在 Mac Mini 上跑，MacBook / iPhone / 浏览器通过 Tailscale 发消息、传截图、看流式输出、处理审批。单用户，不做 SaaS。**MacBook 桌面浏览器是主控制端**，手机只是辅助，不追求全功能。
+Mac Mini 上自托管的 Claude / Codex / DeepSeek / Gemini / Claude (AGY) 多端控制台：Agent 在 Mac Mini 上跑，MacBook / iPhone / 浏览器通过 Tailscale 发消息、传截图、看流式输出、处理审批。单用户，不做 SaaS。**MacBook 桌面浏览器是主控制端**，手机只是辅助，不追求全功能。
 
 本文是 AI 编码助手和人的统一入口，`CLAUDE.md` 只引用本文。
 
@@ -12,7 +12,7 @@ Mac Mini 上自托管的 Claude / Codex / DeepSeek / Gemini 多端控制台：Ag
 | `docs/remote_agent_hub_technical_plan.md` | 技术方案：架构、事件协议（§7）、持久化（§12）、API（§14）、P0 验证记录（§16） |
 | `docs/ui-design-spec.md` | UI 规范，前端实现以它为准 |
 | `docs/file-preview.md` | 文件预览、文件树、高亮的限制与边界 |
-| `docs/room.md` | Room（全局多模型群聊与派活入口）设计方案（待实现） |
+| `docs/room.md` | Global 讨论、项目 Room 群聊与派工、话题和记忆的已实现行为与原始规划 |
 
 ## 待办
 

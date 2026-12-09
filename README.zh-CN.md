@@ -2,13 +2,15 @@
 
 [English](README.md) | 简体中文
 
-自托管的 Claude Code / Codex / DeepSeek / Gemini 控制台。装在你的 Mac 上，在浏览器里使用：发消息、传截图、看流式输出、处理审批；Agent 可以按定时任务自己干活，有需要你决定或想汇报的事情会进 Inbox。
+自托管的 Claude Code / Codex / DeepSeek / Gemini / Claude (AGY) 控制台。装在你的 Mac 上，在浏览器里使用：发消息、传截图、看流式输出、处理审批；Agent 可以按定时任务自己干活，有需要你决定或想汇报的事情会进 Inbox。
 
 一台 Mac 就够用。配上 Tailscale 还可以从手机或另一台电脑访问，比如让 Agent 跑在常开的 Mac mini 上，在笔记本上操作。
 
 单用户自用，不是 SaaS，也没有账号体系。
 
-![会话页：工具步骤与 Changes 面板](docs/images/session.zh-CN.png)
+![项目 Room 中的多模型讨论、并行话题与派工回执](docs/images/room.zh-CN.png)
+
+![会话记录与项目文件](docs/images/session.zh-CN.png)
 
 <p>
   <img src="docs/images/approval.zh-CN.png" alt="审批卡" width="74%">
@@ -17,29 +19,37 @@
 
 ## 功能
 
-- 多会话并行，Claude / Codex / DeepSeek / Gemini 统一界面，会话中途可切换 Provider
+- 五个 Provider 共用会话界面。空会话可切换 Provider，发送第一条消息后固定。
+- 在 Global 汇集不同模型的意见，在项目 Room 由 Lead 派工探查、执行或独立只读审核。审批与结果回到原话题。可并行讨论多个话题，也可从已完成的回复处分叉。
+- 在 Settings → Skills 维护跨模型技能库，用 `$name` 在会话或 Room 中调用，也可随任务交给执行者。
+- 配置 MiniMax 后，可按摘要或全文朗读已完成的回复。
+- 每条聊天消息最多附 5 个文件，每个上限 50 MiB。桌面 Files 支持上传项目文件，每个上限 256 MiB。停靠终端在项目目录运行，收起后命令继续执行。
 - 审批卡、提问卡；权限模式默认逐项审批，可按会话改为 bypass
 - Inbox：Agent 通过 MCP 工具 `ask_user` / `report_to_user` / `wake_later` / `add_todo` 提问、汇报、预约唤醒、记待办。到期未完成待办进入 Inbox
 - 定时任务（Automations）、轻量待办
 - 改动侧栏（Git diff、单文件回退）、文件预览与编辑、`@` 文件 / `#` 会话 / `$` skill 补全
 - PWA，手机可添加到主屏幕
 
-## 运行要求
+## macOS 安装版
+
+下载最新 Release 的 `install.sh`，在终端运行 `sh install.sh`，再打开 `http://127.0.0.1:8004`。安装版自带 Node，按需登录所用 Provider。**旧版用户请先备份数据。** v0.2.0 首次启动会清理旧 Steward 会话、简报及附件。[下载发布版](https://github.com/vapao/MinDeck/releases/latest) · [安装与升级说明](docs/installer.md)
+
+## 源码运行要求
 
 | 项 | 说明 |
 |---|---|
 | 系统 | **macOS**。核心服务在 Linux 上大概率能跑，但未验证；常驻脚本（launchd）只支持 macOS，Services 功能依赖 `/bin/zsh` |
 | Node | ≥ 24（使用内置 `node:sqlite`） |
 | pnpm | 11 |
-| Claude | 本机已登录 Claude Code（`claude` 登录一次即可，SDK 自带可执行文件）。不使用 `ANTHROPIC_API_KEY` |
-| Codex（可选） | `codex` CLI 在 PATH 中并已登录 |
+| Claude（可选） | 使用 Hub 用户的 Claude Code 登录。可执行文件由锁定的 SDK 提供。不使用 `ANTHROPIC_API_KEY` |
+| Codex（可选） | 使用 Hub 用户的 Codex 登录。项目锁定启动器与平台包版本 |
 | DeepSeek（可选） | 在设置页填 API Key |
-| Gemini（可选） | 安装 Antigravity CLI，在运行 Hub 的用户下执行 `agy acp --login` 登录 Google 账号 |
+| Gemini / Claude (AGY)（可选） | 安装 Antigravity CLI，在运行 Hub 的用户下执行 `agy acp --login` 登录 Google 账号 |
 | 远程访问（可选） | [Tailscale](https://tailscale.com/)，用于从其他设备通过 HTTPS 访问 |
 
 MinDeck 使用你本机自己的登录来驱动 Claude Code 和 Codex，仅面向个人自托管；请自行确认你的用法符合 Anthropic 与 OpenAI 的服务条款。
 
-## 快速开始
+## 从源码启动
 
 ```sh
 git clone https://github.com/vapao/MinDeck.git mindeck && cd mindeck
@@ -101,7 +111,7 @@ MinDeck **没有登录和鉴权**，访问控制完全依赖"只监听 127.0.0.1
 ```sh
 pnpm dev:server          # Hub（tsx watch），默认 8004
 pnpm dev:web             # Vite 5180，代理到 MINDECK_PORT（默认 8004）
-pnpm codex:schema        # 生成 Codex 协议类型，typecheck 前需要（依赖本机 codex）
+pnpm codex:schema        # 生成 Codex 协议类型，typecheck 前需要（使用项目锁定的 Codex）
 pnpm typecheck
 pnpm --filter @mindeck/server test
 ```

@@ -1,6 +1,8 @@
 # Remote Agent Hub
 
-> Mac Mini 本地执行的 Claude / Codex 多端控制台
+> v0.2.0 运行入口：Claude 与 DeepSeek 共用 `apps/server/src/providers/claude/`，Codex 由 `apps/server/src/providers/codex/rpc.ts` 使用 Hub 的 Node 执行锁定依赖中的 `bin/codex.js`，启动器解析对应平台的 app-server。Gemini 与 Claude (AGY) 共用 `apps/server/src/providers/gemini/`，通过 ACP SDK 在 stdio 上连接已登录的 Antigravity CLI（`agy acp`）。Claude 与 Codex 的启动程序均来自项目锁定依赖。
+>
+> 以下是最初针对 Claude 与 Codex 的 P0 技术方案。现版另有独立的 node-pty 项目终端。
 
 > **方案结论**
 >
@@ -84,8 +86,8 @@ Remote Hub ──stdio/JSONL──> codex app-server
 官方还允许从当前安装的 Codex 版本直接生成匹配的 TypeScript 类型和 JSON Schema，这非常适合在升级 Codex 后做协议兼容测试。 [OAI-1]
 
 ```
-codex app-server generate-ts --out apps/server/src/providers/codex/schema
-codex app-server generate-json-schema --out apps/server/src/providers/codex/schema-json
+pnpm codex:schema
+node apps/server/node_modules/@openai/codex/bin/codex.js app-server generate-json-schema --out apps/server/src/providers/codex/schema-json
 ```
 
 

@@ -1,17 +1,19 @@
 # macOS 安装版
 
-安装版面向已经登录 Claude Code 的单机用户。无需预装 Node、git、pnpm 或 Xcode，无需构建；安装器同时准备 Claude 与 Codex，Codex 登录可选。使用 Release 中 `install.sh` 的下载链接执行 `curl -fsSL "$installer_url" | sh`，重复执行同一条 latest Release 链接就是升级。脚本完成后打开 `http://127.0.0.1:8004`，首次在 Projects 添加自己的目录。
+安装版面向单机用户，自带 Node，无需预装 git、pnpm 或 Xcode。安装时会准备 Claude 与 Codex，二者登录均可选。使用 Release 中 `install.sh` 的下载链接执行 `curl -fsSL "$installer_url" | sh`，重复执行同一条 latest Release 链接就是升级。脚本完成后打开 `http://127.0.0.1:8004`，首次在 Projects 添加自己的目录。
 
 发布仓库为 `vapao/MinDeck`，默认值在 `scripts/release-config.json` 的 `repository`。GitHub Actions 使用 `github.repository` 注入实际地址；生成的安装脚本固定引用所属 tag 的包与校验文件，避免 latest 在下载过程中变化。
 
 ## 目录与生命周期
 
 - `~/.mindeck/app/`：Node、服务端单文件 bundle、前端 dist、从 npm 安装的 Claude / Codex 平台可执行文件、脚本及项目终端运行库，升级整体替换。
-- `~/.mindeck/data/`：SQLite、uploads、logs、room；升级及卸载均保留。
+- `~/.mindeck/data/`：SQLite 数据库、附件 `uploads/`、日志 `logs/`、Room 工作目录 `room/`、托管技能 `skills/` 和朗读音频缓存 `tts/`。安装器升级或卸载时保留该目录。
 - `~/.mindeck/install.json`：安装版本、端口和 launchd label；升级沿用端口及 label。
 - `~/Library/LaunchAgents/com.mindeck.hub.plist`：当前用户登录后启动、异常退出重启。安装时复制当前 shell 的代理变量；改代理后重跑安装命令。
 
 源码运行默认仍用仓库 `data/`、端口 8004，并添加仓库为默认项目。安装版设置现有 `MINDECK_DB` / `MINDECK_UPLOADS` / `MINDECK_WEB_DIST`，另设 `MINDECK_SEED_WORKSPACE=0` 跳过默认项目。服务日志跟随数据库目录的 `logs/services`，默认源码路径保持不变。
+
+**从旧版升级至 v0.2.0 前，请先停止旧 Hub，并完整备份数据目录**（安装版为 `~/.mindeck/data/`，源码默认为仓库的 `data/`）。首次打开含旧 Steward 字段的数据库时，Hub 会自动删除 Steward 会话、简报和对应附件，并解除其他会话对它们的父会话和分叉引用。数据库事务提交后才清理附件，若被中断，下次启动会继续清理。如果旧 Room 时间线尚未按话题存储，此次升级还会重建时间线、全文索引及成员映射，保留项目记忆。恢复已清理的记录需要升级前的备份。[迁移实现](../apps/server/src/store/db.ts)
 
 升级先校验 SHA-256 和架构、检查服务空闲与端口冲突、复制新程序，随后停止旧 Hub、替换程序并启动。running / waiting_user 或后台任务存在时拒绝升级或卸载，提示结束任务后重跑；空闲检查不锁新请求，和源码更新一样不保证严格无中断升级。不会自动回滚数据库；新 Hub 启动失败会报出日志位置并保留上一版程序。只有连接被拒（`ECONNREFUSED`，例如 Hub 崩溃循环）视为空闲，允许修复升级或卸载；HTTP 错误、超时等仍直接退出。
 
@@ -23,13 +25,13 @@
 sh ~/.mindeck/app/scripts/uninstall.sh
 ```
 
-Claude 的原生会话仍由 Claude 自己管理；正常安装复用当前用户的 Claude Code 登录和配置。安装器分别检查 Claude 的 `auth status` 和 Codex 的 `login status`，未登录时输出包内程序的完整登录命令（包括 Codex 启动器需要的包内 Node 路径）。两者未登录均提示而不阻断安装；不要求用户有全局 CLI，也不替用户登录。
+Claude 的原生会话仍由 Claude 自己管理；正常安装复用当前用户的 Claude Code 登录和配置。安装器分别检查 Claude 的 `auth status` 和 Codex 的 `login status`，未登录时输出包内程序的完整登录命令（包括 Codex 启动器需要的包内 Node 路径）。两者未登录均提示而不阻断安装；不要求用户有全局 CLI，也不替用户登录。使用 Gemini 或 Claude (AGY) 时，另行安装 Antigravity CLI，以运行 Hub 的 macOS 用户执行 `agy acp --login`。两个 Provider 复用同一 Google 登录。DeepSeek 可在 Settings 输入 API Key。
 
 ## 打包与发布
 
 采用独立 Node 二进制 + 一个服务端 JS，保留 SQLite、动态包解析与 SDK 子进程的常规运行方式，无需 SEA 注入。Claude SDK 与 Codex 主包在 `apps/server/package.json` 使用精确版本，平台包版本与 integrity 由 `pnpm-lock.yaml` 锁定。源码与安装版都使用依赖版本：Claude 由 SDK resolver 查找平台包；Codex 由 Hub 的 Node 执行依赖里的 `bin/codex.js`，再由官方启动器解析平台二进制，不查找 PATH 中的 CLI。
 
-Codex npm 主包只有 JS 启动器，平台包通过 npm alias 分发，例如 `@openai/codex-darwin-arm64` 指向 `@openai/codex@0.160.1-darwin-arm64`（[该版本 npm 元数据](https://registry.npmjs.org/@openai/codex/0.160.1)）。构建时将 launcher 放进包，另外从 lockfile 提取 Claude 与 Codex 当前架构平台包的精确版本和 SHA-512 写入 `release.json`。
+Codex npm 主包只有 JS 启动器，平台包通过 npm alias 分发。构建时将 launcher 放进包，另外从 lockfile 提取 Claude 与 Codex 当前架构平台包的精确版本和 SHA-512 写入 `release.json`。
 
 Release tar 不包含 Claude / Codex 平台二进制。安装器直接从 `registry.npmjs.org` 下载到暂存目录，校验 SHA-512 后才解压到 `app/node_modules/<平台包名>`；下载或校验失败不会停止、替换旧 Hub。升级时若旧版记录中的包名、版本、integrity 都一致且包仍存在，则复制复用。首次安装需要能访问 npm；使用本地 MinDeck tar 也仍需下载平台包。
 
@@ -37,7 +39,7 @@ Release tar 不包含 Claude / Codex 平台二进制。安装器直接从 `regis
 pnpm install --frozen-lockfile
 pnpm codex:schema  # 使用依赖内 Codex；开发者/CI typecheck 需要
 pnpm typecheck
-pnpm build:release v0.1.0
+pnpm build:release v0.2.0
 ```
 
 在对应芯片的 Mac 上打包；Node 版本固定于 `scripts/release-config.json`，下载 [Node 官方发行包](https://nodejs.org/download/release/v24.20.0/)并验证其 SHA-256。node-pty 的 JS 与当前架构的 pty.node、spawn-helper 随包复制，spawn-helper 权限设为 0755。输出在 gitignore 的 `dist/`：
@@ -46,7 +48,7 @@ pnpm build:release v0.1.0
 - 相应 `.sha256`
 - 已填入仓库和 tag 的 `install.sh`
 
-`.github/workflows/release.yml` 在推送 `v*` tag 时，分别用 `macos-15` 与 `macos-15-intel` 构建（架构标签见 [GitHub 官方 runner 文档](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job)），再把两套包及安装脚本上传到 Release。不需要预先创建 Release。Node 与 SDK JS 的许可说明随包提供，平台程序由用户安装时直接从官方 npm 包下载。
+`.github/workflows/release.yml` 在推送 `v*` tag 时，分别用 `macos-15` 与 `macos-15-intel` 构建（架构标签见 [GitHub 官方 runner 文档](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job)），再把两套包及安装脚本上传到 Release。不需要预先创建 Release。归档根目录的 `LICENSE` 为 MinDeck 的 MIT 许可。`licenses/Node.txt` 随 Node 发行版复制。其余按 npm 包名和版本保存，包括服务端 bundle 的传递依赖、前端和 shared 的直接依赖以及 node-pty。Claude SDK 附原包 LICENSE.md 与 README，Codex JS 启动器附对应上游版本（`openai/codex` 的 `rust-v<版本>` 标签）的 Apache-2.0 正文与 NOTICE，ACP SDK、yaml、Markdown 解析器、xterm 及插件各附自身声明。Claude / Codex 平台程序由安装器从官方 npm 包获取。
 
 构建机与运行系统的支持范围受所选 Node、SDK 与 PTY 原生模块限制；双架构发布需要分别验收，不能仅以 workflow 配置代替真机验证。
 

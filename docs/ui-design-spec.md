@@ -184,12 +184,12 @@ Room 输入框底栏在 Skill 与 Workflows 之间放置 Members 图标。Member
 
 ## 6. DeepSeek 设置与会话选择（2026-09-21）
 
-- Claude、Codex、DeepSeek 是同级选项；设置页以轻量分组展示，内容最大宽度 800px；不使用外层卡片描边，仅在分组标题下使用分隔线，字段行上下内边距 6px、分组间距 20px。分组标题 16px / 600 / `--text-strong`，字段标题 13px / 500 / `--text`；桌面端左侧标题、右侧控件，600px 以下改为上下排列。DeepSeek 包含 API 地址、API Key、Flash / Pro 模型列表与默认权限。
+- Claude、Codex、DeepSeek、Gemini、Claude (AGY) 是同级选项；设置页以轻量分组展示，内容最大宽度 800px；不使用外层卡片描边，仅在分组标题下使用分隔线，字段行上下内边距 6px、分组间距 20px。分组标题 16px / 600 / `--text-strong`，字段标题 13px / 500 / `--text`；桌面端左侧标题、右侧控件，600px 以下改为上下排列。DeepSeek 包含 API 地址、API Key、Flash / Pro 模型列表与默认权限。
 - 项目页与设置页同样不套外层卡片，内容最大宽度 960px：标题行右侧放 Add project；列表为平铺分隔线行，桌面每个项目单行（别名固定 200px 列 + 等宽路径截尾 + 行操作图标），600px 以下路径换到别名下方。
 - DeepSeek 的「验证连接」放在分组标题右侧，「清除密钥」作为密钥说明行的轻量文字按钮；验证结果放在分组底部，不在连接配置与模型设置之间插入独立操作行。
 - API Key 默认密码形式；已保存时显示黑点占位，眼睛按钮可读取并显示原文，再点隐藏。普通设置查询不传密钥；隐藏已保存原文时从组件状态移除。支持行内保存替换与确认后立即清除，保存后恢复隐藏态。
 - 验证连接使用已保存配置；保存进行中、API Key 有未保存输入或端点校验失败时禁用，尚未配置密钥时隐藏按钮。底部不显示验证费用及新会话默认值的常驻提示。
-- 空会话的 Agent 切换改为三选一下拉，输入框底部菜单向上展开；已有图片草稿时先移除图片再切换。DeepSeek Pro 的图片按钮禁用并说明原因。
+- 空会话的 Agent 切换改为可用 Provider 下拉，输入框底部菜单向上展开；已有图片草稿时先移除图片再切换。DeepSeek Pro 的图片按钮禁用并说明原因。
 - 选择 Agent、模型或思考等级后，底部设置弹层保持打开，方便连续调整；保存期间仅禁用选择控件。点击弹层外、再次点击入口或按 Escape 关闭。
 
 ## 会话文件预览（2026-09-21）
@@ -234,6 +234,6 @@ Room 输入框底栏在 Skill 与 Workflows 之间放置 Members 图标。Member
 
 ## 设置页改版：分类页签与自动保存
 
-- 设置页固定顶栏下方增加 4 个横向分类页签：`Providers`（Claude / Codex / DeepSeek / Gemini）、`Features`（Session Instructions / Room Instructions / Read aloud / Reviewer / Room）、`Skills`、`Secrets`；沿用 Inbox / Todos 同款芯片样式，手机端单行横向滚动。
+- 设置页固定顶栏下方增加 4 个横向分类页签：`Providers`（Claude / Codex / DeepSeek / Gemini / Claude (AGY)）、`Features`（Session Instructions / Room Instructions / Read aloud / Reviewer / Room）、`Skills`、`Secrets`；沿用 Inbox / Todos 同款芯片样式，手机端单行横向滚动。
 - 移除页底全局 `Save changes` 按钮：下拉项选中即保存；`Permissions` 切至 `Bypass approval` 时立即弹危险确认框，确认后保存、取消则保持原值；文本输入在失焦、回车或停止输入防抖后校验保存；`DeepSeek API Key` 保留行内 `Save` 与确认后立即生效的 `Clear`。
 - 顶栏右侧显示轻量保存状态（`Saving…` / 带绿勾的 `Saved`，2 秒后淡出）；各分组校验或请求错误直接在对应字段 / 分组原地显示，互不阻塞其它分组保存。

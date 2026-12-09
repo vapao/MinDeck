@@ -665,7 +665,7 @@ test('Room history indexes new entries atomically, with literal trigram and shor
   let store = openStore(path);
   const needle = store.appendRoomEntry('global', 'user', { text: '轮换方案 contains "a+b" 50%_ and ' + String.fromCharCode(92), attachments: [{ name: '会议照片.png' } as RoomPayloads['user']['attachments'][number]] });
   const reply = store.appendRoomEntry('global', 'assistant', { text: 'Timeline evidence', messageId: 'msg', durationMs: null, costUsd: null });
-  const task = { workspace: '/code/fizee', alias: '测试工程', mode: 'scout' } as const;
+  const task = { workspace: '/code/demo', alias: '测试工程', mode: 'scout' } as const;
   const start = store.appendRoomEntry('global', 'task.started', { ...task, title: 'unindexed', goal: 'unindexed' });
   const end = store.appendRoomEntry('global', 'task.completed', { ...task, startedSeq: start.seq, outcome: 'completed', summary: 'Recovered details' });
   store.appendRoomEntry('global', 'error', { message: 'unindexed' });
@@ -681,7 +681,7 @@ test('Room history indexes new entries atomically, with literal trigram and shor
       assert.deepEqual(hits.map((h) => h.seq), [needle.seq], term);
       assert.ok(String(hits[0].snippet).includes(term));
     }
-    for (const term of ['测试工程', 'fizee', 'Recovered']) assert.deepEqual(store.searchRoomHistory('global', term, 2).map((h) => h.seq), [end.seq]);
+    for (const term of ['测试工程', 'demo', 'Recovered']) assert.deepEqual(store.searchRoomHistory('global', term, 2).map((h) => h.seq), [end.seq]);
     assert.deepEqual(store.searchRoomHistory('global', 'TIMEline', 2).map((h) => h.seq), [reply.seq]);
     for (const term of ['unindexed', 'rolled back', 'OR *', '_%', '%x']) assert.deepEqual(store.searchRoomHistory('global', term, 2), []);
   } finally { store.close(); }

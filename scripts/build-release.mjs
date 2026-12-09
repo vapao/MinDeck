@@ -2,7 +2,7 @@ import { build } from 'esbuild';
 import { parse } from 'yaml';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
@@ -19,7 +19,8 @@ rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
 run('pnpm', ['build']);
 // Keep the source layout for import.meta-relative resources (including secret.mjs).
-await build({
+const { metafile } = await build({
+  absWorkingDir: root, metafile: true,
   entryPoints: [resolve(root, 'apps/server/src/main.ts')],
   outfile: resolve(stage, 'apps/server/src/main.mjs'),
   external: ['node-pty'], bundle: true, platform: 'node', target: 'node24', format: 'esm',
@@ -69,7 +70,38 @@ mkdirSync(resolve(stage, 'bin'), { recursive: true });
 cpSync(resolve(cache, `node-v${config.nodeVersion}-darwin-${process.arch}/bin/node`), resolve(stage, 'bin/node'));
 mkdirSync(resolve(stage, 'licenses'), { recursive: true });
 cpSync(resolve(cache, `node-v${config.nodeVersion}-darwin-${process.arch}/LICENSE`), resolve(stage, 'licenses/Node.txt'));
-cpSync(resolve(dirname(require.resolve('@anthropic-ai/claude-agent-sdk')), 'README.md'), resolve(stage, 'licenses/Claude-Agent-SDK.md'));
+// Preserve notices from every npm package in the server bundle, including transitive
+// dependencies, plus the direct runtime dependencies used by the web and shared packages.
+const packageDirs = new Set();
+for (const input of Object.keys(metafile.inputs)) {
+  const match = resolve(root, input).match(/^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//);
+  if (match) packageDirs.add(realpathSync(match[1]));
+}
+for (const workspace of ['apps/server', 'apps/web', 'packages/shared']) {
+  const base = resolve(root, workspace);
+  const { dependencies } = JSON.parse(readFileSync(resolve(base, 'package.json')));
+  for (const [name, spec] of Object.entries(dependencies)) {
+    if (!spec.startsWith('workspace:')) packageDirs.add(realpathSync(resolve(base, 'node_modules', name)));
+  }
+}
+for (const dir of packageDirs) {
+  const { name, version } = JSON.parse(readFileSync(resolve(dir, 'package.json')));
+  const dest = resolve(stage, 'licenses', name + '@' + version);
+  mkdirSync(dest, { recursive: true });
+  // These npm tarballs omit the license text. Keep the upstream notices with the build script.
+  if (name === '@openai/codex') {
+    for (const file of ['LICENSE', 'NOTICE']) cpSync(resolve(root, 'scripts/licenses/Codex-' + file), resolve(dest, file));
+  } else if (name === 'abstract-logging') {
+    cpSync(resolve(root, 'scripts/licenses/abstract-logging-LICENSE'), resolve(dest, 'LICENSE'));
+    cpSync(resolve(dir, 'Readme.md'), resolve(dest, 'Readme.md'));
+  } else {
+    const notices = readdirSync(dir).filter(file => /^(licen[cs]e|notice|copying)([.-]|$)/i.test(file));
+    if (!notices.length) throw new Error(`Missing license for ${name}@${version}`);
+    for (const file of notices) cpSync(resolve(dir, file), resolve(dest, file));
+    if (name === '@anthropic-ai/claude-agent-sdk') cpSync(resolve(dir, 'README.md'), resolve(dest, 'README.md'));
+  }
+}
+cpSync(resolve(root, 'LICENSE'), resolve(stage, 'LICENSE'));
 writeFileSync(resolve(stage, 'release.json'), JSON.stringify({ version, repository, nodeVersion: config.nodeVersion, arch: process.arch, agentPackages }) + '\n');
 const archive = `${stage}.tar.gz`;
 run('tar', ['-czf', archive, '-C', stage, '.'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });

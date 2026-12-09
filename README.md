@@ -2,13 +2,15 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A self-hosted console for Claude Code, Codex, DeepSeek and Gemini. It runs on your Mac and you use it in the browser: send messages, share screenshots, watch streaming output and handle approvals. Agents can also work on a schedule and send whatever needs your decision or attention to an Inbox.
+A self-hosted console for Claude Code, Codex, DeepSeek, Gemini and Claude (AGY). It runs on your Mac and you use it in the browser: send messages, share screenshots, watch streaming output and handle approvals. Agents can also work on a schedule and send whatever needs your decision or attention to an Inbox.
 
 One Mac is all you need. With Tailscale you can also reach it from your phone or another computer, for example keeping agents on an always-on Mac mini and driving them from a laptop.
 
 Single user, self-hosted. Not a SaaS, no accounts.
 
-![Session view with tool steps and the Changes panel](docs/images/session.png)
+![A project Room with parallel topics, model replies and a completed review](docs/images/room.png)
+
+![Session conversation and project files](docs/images/session.png)
 
 <p>
   <img src="docs/images/approval.png" alt="Approval card" width="74%">
@@ -17,29 +19,37 @@ Single user, self-hosted. Not a SaaS, no accounts.
 
 ## Features
 
-- Parallel sessions with Claude, Codex, DeepSeek and Gemini in one UI; switch providers mid-session
+- Run parallel sessions across five providers. You can switch providers in an empty session up until the first message.
+- Discuss ideas with multiple models in Global. In a project Room, the lead can dispatch research, implementation and independent read-only reviews. Approvals and results return to the originating topic. Open parallel topics or fork one from a completed reply.
+- Manage a shared skill library in Settings → Skills. Invoke a skill with `$name` in a session or Room, or include it in a worker assignment.
+- Connect MiniMax to listen to a summary or the full text of a completed reply.
+- Attach up to five files per chat message, up to 50 MiB each. Upload project files up to 256 MiB each in the desktop Files panel. A docked terminal keeps commands running when hidden.
 - Approval and question cards; sessions ask for approval by default and can be switched to bypass individually
 - Inbox: agents ask, report, schedule their own wake-ups and add todos through the MCP tools `ask_user`, `report_to_user`, `wake_later` and `add_todo`. Due todos appear in the Inbox
 - Scheduled tasks (Automations) and lightweight todos
 - Changes panel (Git diff, per-file discard), file preview and editing, `@` file / `#` session / `$` skill completion
 - PWA, can be added to a phone's home screen
 
-## Requirements
+## macOS installer
+
+Download `install.sh` from the latest release, run `sh install.sh`, then open `http://127.0.0.1:8004`. The installer includes Node. Sign in only to the providers you use. **Back up before upgrading.** The first v0.2.0 startup removes legacy Steward sessions, briefings and their attachments. [Download the release](https://github.com/vapao/MinDeck/releases/latest) · [Installation and upgrade details (Chinese)](docs/installer.md)
+
+## Source requirements
 
 | Item | Details |
 |---|---|
 | OS | **macOS**. The core server will probably run on Linux but is untested; the launchd service script requires macOS, and the Services feature needs `/bin/zsh` |
 | Node | ≥ 24 (uses the built-in `node:sqlite`) |
 | pnpm | 11 |
-| Claude | Logged in to Claude Code on this machine (log in with `claude` once; the SDK ships its own executable). `ANTHROPIC_API_KEY` is not used |
-| Codex (optional) | `codex` CLI on `PATH` and logged in |
+| Claude (optional) | Sign in to Claude Code as the user running the Hub. The pinned SDK supplies the executable. `ANTHROPIC_API_KEY` is not used |
+| Codex (optional) | Sign in to Codex as the user running the Hub. MinDeck uses its pinned launcher and platform package |
 | DeepSeek (optional) | API key entered in Settings |
-| Gemini (optional) | Install Antigravity CLI and run `agy acp --login` with the macOS account that runs the Hub |
+| Gemini / Claude (AGY) (optional) | Install Antigravity CLI and run `agy acp --login` with the macOS account that runs the Hub |
 | Remote access (optional) | [Tailscale](https://tailscale.com/), for HTTPS access from other devices |
 
 MinDeck drives Claude Code and Codex with your own local login. It is meant for personal self-hosting; make sure your use complies with Anthropic's and OpenAI's terms.
 
-## Quick start
+## Run from source
 
 ```sh
 git clone https://github.com/vapao/MinDeck.git mindeck && cd mindeck
@@ -101,7 +111,7 @@ Secrets and the DeepSeek API key are stored unencrypted in `data/mindeck.db`; an
 ```sh
 pnpm dev:server          # Hub (tsx watch), port 8004 by default
 pnpm dev:web             # Vite on 5180, proxies to MINDECK_PORT (default 8004)
-pnpm codex:schema        # generates Codex protocol types; required before typecheck (needs codex installed)
+pnpm codex:schema        # generates Codex protocol types; required before typecheck (uses the pinned Codex launcher)
 pnpm typecheck
 pnpm --filter @mindeck/server test
 ```
