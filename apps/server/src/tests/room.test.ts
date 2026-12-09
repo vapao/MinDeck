@@ -19,7 +19,7 @@ import { claudeRoomPermission, claudeToolOptions } from '../providers/claude';
 import { codexPolicy, codexToolConfig, restrictedCodexRequest, verifyCodexPolicy } from '../providers/codex';
 import type { OutgoingMessage, StartOptions } from '../providers/types';
 import { createPush } from '../push';
-import { createRoom, createRooms } from '../room';
+import { coldRoomHistory, createRoom, createRooms } from '../room';
 import { createScheduler } from '../schedules';
 import { createServices } from '../services';
 import { createAttachmentStore } from '../store/attachments';
@@ -596,7 +596,7 @@ test('pending worker decisions survive Room recovery and settle only their origi
   const filed = hub.fileQuestion(worker.sessionId, { question: 'which check?', options: [], multiSelect: false });
   reply(worker.sessionId, '');
   assert.ok(!room.page().entries.some((e) => e.kind === 'task.completed'));
-  live.get(lead.id)!.options.onEvent({ type: 'context.updated', payload: { tokens: 80_000 } });
+  live.get(lead.id)!.options.onEvent({ type: 'context.updated', payload: { tokens: 120_000 } });
   reply(lead.id, 'waiting for the worker');
   await room.send({ text: 'continue discussion' });
   const current = room.state().members.codex!;
@@ -624,7 +624,7 @@ test('a busy member rotates before consuming another input that exceeds the cont
   const notices = watchNotices(push);
   await room.send({ text: 'first' });
   const old = room.state().members.codex!;
-  live.get(old.id)!.options.onEvent({ type: 'context.updated', payload: { tokens: 80_000 } });
+  live.get(old.id)!.options.onEvent({ type: 'context.updated', payload: { tokens: 120_000 } });
   const next = await room.send({ text: '@codex @gemini second' });
   assert.equal(live.get(old.id)!.sent.length, 1);
   assert.ok(store.roomMembers().find((m) => m.provider === 'codex')!.lastSyncedSeq < next.seq);
@@ -645,11 +645,12 @@ test('a hot member excludes its own long reply from catch-up while a replacement
   const { room, live, reply } = fixture(t);
   await room.send({ text: 'first' });
   const old = room.state().members.codex!;
+  live.get(old.id)!.options.onEvent({ type: 'context.updated', payload: { tokens: 119_999 } });
   reply(old.id, 'long answer '.repeat(2_000));
   await room.send({ text: 'second' });
   assert.equal(room.state().members.codex!.id, old.id);
   assert.doesNotMatch(live.get(old.id)!.sent.at(-1)!.text, /long answer/);
-  live.get(old.id)!.options.onEvent({ type: 'context.updated', payload: { tokens: 80_000 } });
+  live.get(old.id)!.options.onEvent({ type: 'context.updated', payload: { tokens: 120_000 } });
   reply(old.id, 'recent answer');
   await room.send({ text: 'third' });
   const replacement = room.state().members.codex!;
@@ -1835,13 +1836,71 @@ test('Room leads and advisors receive current instructions independently of memo
   }
 });
 
+test('cold Room history folds only older task results above 50,000 and keeps the union of both recent windows', t => {
+  const { store, room, hub, project } = fixture(t);
+  const topic = room.topicId;
+  const lead = hub.createSession('codex', project, { roomKind: 'lead' });
+  const advisor = hub.createSession('gemini', project, { roomKind: 'advisor' });
+  const worker = hub.createSession('claude', project);
+  const user = (text: string) => store.appendRoomEntry(topic, 'user', { text, attachments: [] });
+  const answer = (text: string, session = lead) => store.appendRoomEntry(topic, 'assistant', {
+    text, messageId: randomUUID(), costUsd: null, durationMs: null,
+  }, session);
+  const task = (n: number) => store.appendRoomEntry(topic, 'task.completed', {
+    startedSeq: n, mode: 'scout', workspace: project, alias: 'Project', outcome: 'completed',
+    summary: `task ${n}\n` + 'x'.repeat(1000) + ` tail ${n}`,
+  }, worker);
+  const history = (seq: number) => coldRoomHistory(store, topic, seq);
+  const full = (entry: ReturnType<typeof task>) =>
+    `[#${entry.seq} task.completed claude] ` + JSON.stringify({ sessionId: worker.id, ...entry.payload });
+
+  const first = user('original goal');
+  const old = task(1);
+  const discussion = user('discuss results');
+  const results = [task(2), task(3), task(4)];
+  const opinion = answer('independent opinion', advisor);
+  const latest = user('latest question');
+  const replyHeader = `[#${latest.seq + 1} assistant codex] `;
+  const initial = [
+    `[#${first.seq} user] original goal`, full(old), `[#${discussion.seq} user] discuss results`,
+    ...results.map(full), `[#${opinion.seq} assistant gemini] independent opinion`, `[#${latest.seq} user] latest question`,
+  ].join('\n');
+  const leadText = 'L'.repeat(50_000 - initial.length - 1 - replyHeader.length);
+  const limit = answer(leadText);
+  assert.equal(history(limit.seq), initial + '\n' + replyHeader + leadText);
+
+  const next = answer('continue');
+  const compact = history(next.seq);
+  const marker = `[#${old.seq} task.completed claude] [已折叠] scout completed task 1 ` + 'x'.repeat(113) + '…';
+  assert.ok(compact.endsWith((initial + '\n' + replyHeader + leadText).replace(full(old), marker) +
+    `\n[#${next.seq} assistant codex] continue`));
+  assert.match(compact, /search_room_history.*query.*aroundSeq/);
+
+  const followup = user('one more question');
+  const minimum = history(followup.seq);
+  assert.ok(!minimum.includes(full(results[0])));
+  assert.ok(minimum.includes(full(results[1])) && minimum.includes(full(results[2])));
+
+  // 原文已超过硬上限；折叠结果恰好 150,000 时仍须保留中段。
+  const padHeader = `\n[#${followup.seq + 1} assistant codex] `;
+  const padding = 'P'.repeat(150_000 - minimum.length - padHeader.length);
+  const exact = answer(padding);
+  assert.equal(history(exact.seq), minimum + padHeader + padding);
+  const over = answer('last word');
+  const capped = history(over.seq);
+  assert.equal(capped.length, 150_000);
+  assert.ok(capped.includes(`[#${first.seq} user] original goal\n[…]\n`));
+  assert.ok(!capped.includes(marker));
+  assert.ok(capped.endsWith(`[#${over.seq} assistant codex] last word`));
+});
+
 for (const blind of [false, true]) {
   test(`Room review preserves the original goal and recent facts under the history budget (blind=${blind})`, async t => {
     const { room, store, live, connect, reply, hub, rooms } = fixture(t);
     const add = (text: string) => store.appendRoomEntry(room.topicId, 'user', { text, attachments: [] });
     add('Original goal' + 'A'.repeat(4000) + 'HEAD END');
     add('Middle detail');
-    add('B'.repeat(21_000) + 'Latest fact');
+    add('B'.repeat(151_000) + 'Latest fact');
     await room.send({ text: 'Initial discussion' });
     const lead = room.state().members.codex!;
     reply(lead.id, 'Prior model opinion');
@@ -1852,6 +1911,7 @@ for (const blind of [false, true]) {
     assert.throws(() => hub.sendMessage(reviewer.id, 'Interleave', [], { sessionId: lead.id }), /review batch/);
     const prompt = live.get(reviewer.id)!.sent[0].text;
     assert.match(prompt, /Original goal[\s\S]*\[…\][\s\S]*Latest fact/);
+    assert.ok(prompt.includes('B'.repeat(147_000)));
     assert.doesNotMatch(prompt, /HEAD END|Middle detail|派 scout|派工/);
     assert.equal(prompt.includes('Prior model opinion'), !blind);
     if (blind) {

@@ -37,20 +37,64 @@ function role(provider: RoomProvider, kind: 'lead' | 'advisor', roomId: string) 
     : '仅根据群聊、已传入的附件内容与探路摘要讨论。回溯群聊只用 search_room_history' + (roomId === globalRoomId ? '。' : '；需要查看项目代码时，建议主力派 scout。'));
 }
 
-function context(entries: Iterable<RoomEntry>, maxCount?: number, ownSessionId?: string, includeProjectProtocol = false, blind = false, budget = 20_000) {
-  const describe = (entry: RoomEntry) => {
-    if (entry.kind === 'assistant' && (blind || entry.sessionId === ownSessionId || !entry.payload.text.trim())) return;
-    let text: string;
-    if (entry.kind === 'user') {
-      text = [entry.payload.text, ...entry.payload.attachments.map((a) => `[附件 ${a.name}]`)].join('\n');
-      if (includeProjectProtocol && entry.payload.newProject) text += '\n' + projectInstructions(entry.payload.newProject);
-    } else if (entry.kind === 'assistant') text = entry.payload.text;
-    else if (entry.kind === 'task.completed') text = JSON.stringify({ sessionId: entry.sessionId, ...entry.payload });
-    else return;
-    const header = `[#${entry.seq} ${entry.kind}${entry.provider ? ' ' + entry.provider : ''}]`;
-    return { seq: entry.seq, header, text };
-  };
-  return boundedContext(entries, describe, maxCount, budget);
+function describeRoomEntry(entry: RoomEntry, { ownSessionId, projectProtocol, blind, foldTask }: {
+  ownSessionId?: string; projectProtocol?: boolean; blind?: boolean; foldTask?: boolean;
+}) {
+  if (entry.kind === 'assistant' && (blind || entry.sessionId === ownSessionId || !entry.payload.text.trim())) return;
+  let text: string;
+  if (entry.kind === 'user') {
+    text = [entry.payload.text, ...entry.payload.attachments.map((a) => `[附件 ${a.name}]`)].join('\n');
+    if (projectProtocol && entry.payload.newProject) text += '\n' + projectInstructions(entry.payload.newProject);
+  } else if (entry.kind === 'assistant') text = entry.payload.text;
+  else if (entry.kind === 'task.completed') {
+    if (foldTask) {
+      const { mode, outcome, summary } = entry.payload;
+      const preview = summary.replace(/\s+/gu, ' ').trim();
+      text = `[已折叠] ${mode} ${outcome} ${preview.slice(0, 120)}${preview.length > 120 ? '…' : ''}`.trimEnd();
+    } else text = JSON.stringify({ sessionId: entry.sessionId, ...entry.payload });
+  } else return;
+  const header = `[#${entry.seq} ${entry.kind}${entry.provider ? ' ' + entry.provider : ''}]`;
+  return { seq: entry.seq, header, text };
+}
+
+export function coldRoomHistory(store: Pick<Store, 'roomContext' | 'firstRoomUser'>, topicId: string, through: number, projectProtocol = false, blind = false) {
+  const entries = (after = 0) => store.roomContext(topicId, after, through);
+  const describe = (entry: RoomEntry) => describeRoomEntry(entry, { projectProtocol, blind });
+  const raw = boundedContext(entries(), describe, Infinity, 50_000);
+  if (raw.cursor === undefined) return raw.text;
+
+  const first = store.firstRoomUser(topicId, through);
+  const hardLimit = 150_000;
+  let folded = false;
+  function compact(after: number, budget: number) {
+    let users = 0;
+    let tasks = 0;
+    return boundedContext(entries(after), entry => {
+      if (entry.kind === 'user') users++;
+      if (entry.kind === 'task.completed') {
+        tasks++;
+        // 倒序越过最近两次用户发言（不足两次时越过首条）和最后两个任务，才开始折叠。
+        if (tasks > 2 && (users >= 2 || !first || entry.seq < first.seq)) {
+          folded = true;
+          return describeRoomEntry(entry, { foldTask: true });
+        }
+      }
+      return describe(entry);
+    }, Infinity, budget);
+  }
+  const recent = compact(0, hardLimit);
+  const hint = folded && !blind
+    ? '折叠记录可用 search_room_history 的 query 在本 Room 跨话题查匹配片段和序号，或用 aroundSeq 查看该序号附近的原始条目。\n'
+    : '';
+  const budget = hardLimit - hint.length;
+  if (recent.cursor === undefined && recent.text.length <= budget) return hint + recent.text;
+  if (!first) return hint + (hint ? compact(0, budget).text : recent.text);
+
+  const original = boundedContext([first], describe, Infinity, Infinity).text;
+  const head = original.length > 2500 ? original.slice(0, 2496) + ' […]' : original;
+  const gap = '\n[…]\n';
+  const tail = compact(first.seq, budget - head.length - gap.length).text;
+  return hint + head + (tail ? gap + tail : '');
 }
 
 export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore, dir: string, roomId: string = globalRoomId, topicId = store.activeTopics(roomId).at(-1)!.id, notify = (_roomId: string, _topicId: string, _config?: boolean) => { }) {
@@ -67,17 +111,6 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     clearTimeout(reviewDeadline);
     batch = undefined;
     store.deleteState(batchKey(topicId));
-  }
-  function fullHistory(through: number, projectProtocol = false, blind = false) {
-    const recent = context(store.roomContext(topicId, 0, through), undefined, undefined, projectProtocol, blind);
-    if (recent.cursor === undefined) return recent.text;
-    const first = store.firstRoomUser(topicId, through);
-    if (!first) return recent.text;
-    const original = context([first], undefined, undefined, projectProtocol, blind, Infinity).text;
-    const head = original.length > 2500 ? original.slice(0, 2496) + ' […]' : original;
-    const gap = '\n[…]\n';
-    const tail = context(store.roomContext(topicId, first.seq, through), undefined, undefined, projectProtocol, blind, 20_000 - head.length - gap.length);
-    return tail.text ? head + gap + tail.text : head;
   }
   const membersBusy = () => store.roomMembers(topicId).some((m) => busy(hub.getSession(m.sessionId)) || hub.pendingRequests(m.sessionId).length);
   let released = false;
@@ -185,7 +218,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const defaults = hub.resolveSessionConfig(s.provider, memberOverrides(s.provider, kind));
     return s.roomKind !== kind || !s.providerSessionId || s.status === 'error' || overflow || s.model !== defaults.model || s.effort !== defaults.effort ||
       Date.now() - Date.parse(s.updatedAt) > 6 * 3600_000 || lastSyncedSeq < 0 ||
-      (store.latestEvent(s.id, 'context.updated')?.payload.tokens ?? 0) >= 80_000 ||
+      (store.latestEvent(s.id, 'context.updated')?.payload.tokens ?? 0) >= (kind === 'lead' ? 120_000 : 80_000) ||
       store.latestEvent(s.id, 'turn.completed')?.payload.reason === 'interrupted' ||
       (!busy(s) && !!emptyTurnError(s, lastTurn(s.id)));
   }
@@ -215,7 +248,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const previous = member?.lastSyncedSeq ?? 0;
     const cutoff = user ? through - 1 : through;
     const from = !user && previous >= through ? through - 1 : previous;
-    const delta = context(store.roomContext(topicId, from, cutoff), 30, session?.id);
+    const delta = boundedContext(store.roomContext(topicId, from, cutoff), e => describeRoomEntry(e, { ownSessionId: session?.id }), 30);
     const overflow = delta.cursor !== undefined || (!!user && (delta.count >= 30 || delta.text.length + user.payload.text.length > 20_000));
     const kind = config(settings).lead === provider ? 'lead' : 'advisor';
     const cold = !session || shouldRotate(session, overflow, kind, previous);
@@ -227,7 +260,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     }
     if (!session || cold) session = newMember(provider, kind, session);
     const target = session;
-    const history = cold ? fullHistory(cutoff, kind === 'lead') : delta.text;
+    const history = cold ? coldRoomHistory(store, topicId, cutoff, kind === 'lead') : delta.text;
     const alreadyReviewed = synthesis && !cold && previous >= through;
     const request = alreadyReviewed ? synthesisPrompt : user ? `[用户 #${through}] ${user.payload.text}` : `请核对第 ${through} 条任务结果，按当前约定继续处理。`;
     const memory = roomId === globalRoomId ? '' : '当前项目记忆\n' + (listMemories().map((m) => `- [${m.id}] ${m.text}`).join('\n') || '(empty)');
@@ -625,7 +658,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
           changed();
         }, 10 * 60_000).unref();
         publish(user);
-        const history = blind ? fullHistory(user.seq - 1, false, true) : '';
+        const history = blind ? coldRoomHistory(store, topicId, user.seq - 1, false, true) : '';
         for (const provider of body.reviewers) {
           try {
             if (!blind) {
