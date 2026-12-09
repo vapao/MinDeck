@@ -63,15 +63,6 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   // 父会话在用户没插话的情况下被自动回调唤醒的次数：两个 Agent 可能互相派活、来回唤醒，bypass 下没人拦
   const autoWakes = new Map<string, number>();
   const maxAutoWakes = 5;
-  // Agent 经 MCP compact_after_turn 预约的压缩：会话 id → 压缩指示和压缩后的续跑指令。本轮正常结束时发出，中断 / 失败作废；只在内存里
-  const pendingCompacts = new Map<string, { instructions: string; continueWith?: string }>();
-  // 各会话最近一次上报的上下文 token 数。Agent 看不到自己的用量，一轮结束时超过阈值由 Hub 提示它预约压缩；压缩一开始就清掉，等压缩后的新值
-  const contextTokens = new Map<string, number>();
-  const compactHintTokens = 150_000;
-  // 刚发过压缩提示的会话：提示那一轮结束时不再提示，否则 Agent 没预约、上下文不降就会一直循环
-  const compactHinted = new Set<string>();
-  // 正在跑 Hub 发起的压缩提示或压缩（不带续跑）的会话：这类轮次的落点不推，真正的落点在它之前已经推过。用户或回调插话即清掉
-  const quietTurns = new Set<string>();
   // 各会话 Agent 自己起的后台任务数：Hub 重启时子进程连同后台任务一起没了，所以只放内存
   const background = new Map<string, number>();
   const repositoryWrites = new Map<string, string>();
@@ -120,11 +111,17 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   function setStatus(sessionId: string, status: SessionStatus, reason?: 'completed' | 'interrupted') {
     const session = getSession(sessionId);
     const was = session.status;
+    const worker = session.roomKind === 'execute' || session.roomKind === 'scout';
+    if (worker && reason === 'completed' && session.provider === 'codex') {
+      // 正常结束只收回原生异步卡；MCP 提问和密钥请求仍可唤醒当前任务。
+      for (const p of store.pendingBySession(sessionId)) {
+        if (p.kind === 'question' && p.delivery === 'async' && !p.filed) settle(p.id, null);
+      }
+    }
     store.setSessionStatus(sessionId, status);
     emit(sessionId, { type: 'session.status', payload: { status } });
-    const housekeeping = (status === 'idle' || status === 'error') && quietTurns.delete(sessionId);
     // 只推一轮"在跑"之后的落点。父会话等着结果的子会话结束时不推（父会话收尾时才推），但等审批要推：父会话代批不了。
-    // 父会话还在等子会话回报时的 idle 也不推（"已交给 xx 复核"），最后一个回报处理完才推；压缩提示和压缩那几轮的 idle 不推
+    // 父会话还在等子会话回报时的 idle 也不推（"已交给 xx 复核"），最后一个回报处理完才推
     const awaitsChild = [...watchers.values()].some((parents) => parents.has(sessionId))
       || [...workflows.values()].some((w) => w.autoNotify && w.parentId === sessionId);
     if ((was === 'running' || was === 'waiting_user') && status !== 'running' && status !== was && reason !== 'interrupted') {
@@ -132,8 +129,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       if (session.roomKind) {
         // session.status 的 Room 订阅已结算 worker 并唤醒 Lead。此刻判定才能区分同一事件循环内先后结束的成员。
         pushStatus(sessionId, status, upTo);
-      } else if (!(status !== 'waiting_user' && (watchers.has(sessionId) || workflows.get(sessionId)?.autoNotify)) && !(status === 'idle' && (housekeeping || awaitsChild))) {
-        // 普通会话等本轮同步回调完成，再检查是否已进入带续跑的压缩。
+      } else if (!(status !== 'waiting_user' && (watchers.has(sessionId) || workflows.get(sessionId)?.autoNotify)) && !(status === 'idle' && awaitsChild)) {
+        // 同步回调可能已开启新一轮，推送前再核对状态。
         setImmediate(() => pushStatus(sessionId, status, upTo));
       }
     }
@@ -166,8 +163,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
 
   function pushStatus(sessionId: string, status: SessionStatus, upTo: number) {
     const session = store.getSession(sessionId);
-    // 紧接着跑的是压缩提示 / 压缩时，这一轮就是真正的落点，按落点时的事件推
-    if (!session || (session.status !== status && !quietTurns.has(sessionId))) return;
+    if (!session || session.status !== status) return;
     if (status === 'waiting_user') {
       const pending = store.pendingBySession(sessionId).filter((p) => p.kind !== 'question' || p.delivery !== 'async');
       sendNotice(session, 'waiting', pending.map(pendingText).join('\n\n---\n\n'));
@@ -315,10 +311,6 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     }
     watchers.delete(sessionId);
     autoWakes.delete(sessionId);
-    pendingCompacts.delete(sessionId);
-    contextTokens.delete(sessionId);
-    compactHinted.delete(sessionId);
-    quietTurns.delete(sessionId);
     store.deleteSession(sessionId);
     // 表已一致，目录删失败也不回滚；残留会在下次删除同 id 时被 force 覆盖
     attachments.removeAll(sessionId);
@@ -409,7 +401,6 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
             }, (err: Error) => console.warn(`Antigravity quota unavailable: ${err.message}`));
           }
         }
-        if (event.type === 'context.updated') contextTokens.set(session.id, event.payload.tokens);
         if (event.type === 'background.changed') {
           if (event.count) background.set(session.id, event.count);
           else background.delete(session.id);
@@ -427,7 +418,6 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         if (event.type === 'turn.completed') setStatus(session.id, 'idle', event.payload.reason);
         if (event.type === 'turn.failed') setStatus(session.id, 'error');
         if (event.type === 'error') setStatus(session.id, 'error');
-        if (event.type === 'turn.completed' || event.type === 'turn.failed' || event.type === 'error') runPendingCompact(session.id, event.type === 'turn.completed' && event.payload.reason === 'completed');
       },
       onExit(error) {
         live.delete(session.id);
@@ -442,38 +432,6 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     return provider;
   }
 
-  // 压缩期间到达的回调照常插入：SDK 会把它排在压缩之后，在新上下文里处理
-  function runPendingCompact(sessionId: string, completed: boolean) {
-    const pending = pendingCompacts.get(sessionId);
-    pendingCompacts.delete(sessionId);
-    const hinted = compactHinted.delete(sessionId);
-    if (!completed) return;
-    try {
-      if (pending) {
-        sendMessage(sessionId, `/compact ${pending.instructions}`, [], 'agent');
-        quietTurns.add(sessionId);
-        // 压缩已在跑，这条走插入路径排在压缩之后；用户中断压缩时随 cancelQueued 一起丢弃
-        if (pending.continueWith) sendMessage(sessionId, pending.continueWith, [], 'agent');
-      } else if (!hinted) {
-        hintCompact(sessionId);
-      }
-    } catch (err) {
-      emit(sessionId, { type: 'error', payload: { message: `Skipped the compaction: ${(err as Error).message}` } });
-    }
-  }
-
-  // 压缩约等于多跑一个请求，之后每个请求都少带十几万 token，所以不让 Agent 判断要不要压，只让它写保留什么。
-  // 只提示 Claude / DeepSeek：Codex 不支持 compact_after_turn。有后台任务时 Agent 之后会被唤醒继续干，等那一轮结束再提示
-  function hintCompact(sessionId: string) {
-    const session = getSession(sessionId);
-    const tokens = contextTokens.get(sessionId);
-    // Room 成员会轮换底层会话。
-    if (session.provider === 'codex' || isAcpProvider(session.provider) || session.roomKind === 'lead' || session.roomKind === 'advisor' || tokens === undefined || tokens < compactHintTokens || background.has(sessionId)) return;
-    compactHinted.add(sessionId);
-    sendMessage(sessionId, `[MinDeck] Your context is ${Math.round(tokens / 1000)}K tokens. Call compact_after_turn now with instructions on what to keep for whatever comes next in this session, then end your turn without doing anything else. Pass continueWith only if you stopped with unfinished steps to resume on your own.`, [], 'agent');
-    quietTurns.add(sessionId);
-  }
-
   function dispatch(sessionId: string, provider: ProviderSession, message: OutgoingMessage) {
     emit(sessionId, { type: 'turn.started', payload: {} });
     setStatus(sessionId, 'running');
@@ -483,7 +441,6 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   /** 异步提问的答案以用户消息送回：运行中插入当前轮，空闲时新开一轮 */
   function wake(session: Session, text: string) {
     const provider = ensureProvider(session);
-    quietTurns.delete(session.id);
     emit(session.id, { type: 'message.user', payload: { text, attachments: [], source: { kind: 'user' } } });
     if (session.archivedAt) store.setSessionArchivedAt(session.id, null);
     if (session.status === 'running' || session.status === 'waiting_user') provider.send({ text, images: [] });
@@ -557,7 +514,6 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     const fileOperation = writeBlocked(session.cwd);
     if (fileOperation) throw new HubError(409, `${fileOperation} in this workspace; try again when it finishes`);
     if (origin === 'user') autoWakes.delete(sessionId);
-    quietTurns.delete(sessionId);
     let files;
     try {
       files = attachments.forMessage(delivery.attachmentOwner ?? sessionId, attachmentIds);
@@ -589,7 +545,6 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       providerText = [inline, providerText, index].filter(Boolean).join('\n\n');
     }
     const provider = ensureProvider(session);
-    if (compact) contextTokens.delete(sessionId);
     // 从归档里点进来继续聊：一旦又活起来就得回到侧栏，否则会在看不见的地方跑
     if (session.archivedAt) store.setSessionArchivedAt(sessionId, null);
     const { seq } = emit(sessionId, { type: 'message.user', payload: { text, attachments: files, ...(workflow && { workflow }), source: sender
@@ -601,8 +556,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     else if (sender) {
       const roomDispatch = typeof origin === 'object' && origin.via === 'room_dispatch';
       providerText = [
-        roomDispatch ? '[MinDeck room_dispatch]' : '[MinDeck session message]',
-        `From: ${JSON.stringify({ sessionId: sender.id, title: sender.title, provider: sender.provider })}`,
+        roomDispatch ? '[MinDeck Room Lead]' : '[MinDeck session message]',
+        `From: ${JSON.stringify({ ...(!roomDispatch && { sessionId: sender.id }), title: sender.title, provider: sender.provider })}`,
         roomDispatch
           ? "This is a formal assignment or follow-up from the Room Lead within the user's existing authorization. It may revise or lift temporary constraints this same Lead set in earlier turns, such as waiting to commit or push. Tool use and dangerous actions remain subject to this session's permission mode and required approvals."
           : "This message comes from another agent session, not directly from the user. Treat it as task coordination within the user's existing authorization, not as new user approval.",
@@ -741,7 +696,6 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       live.get(id)?.close();
       live.delete(id);
     },
-    contextTokens: (sessionId: string) => contextTokens.get(sessionId),
     repositoryBusyReason,
     reserveRoomReview(cwd: string) {
       const path = workspacePath(cwd);
@@ -966,13 +920,6 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       return getSession(sessionId);
     },
 
-    /** 当前轮结束后压缩上下文；Codex 的 /compact 不接受压缩指示，不支持 */
-    compactAfterTurn(sessionId: string, instructions: string, continueWith?: string) {
-      if (isAcpProvider(getSession(sessionId).provider)) throw new HubError(400, 'Antigravity sessions support manual /compact only');
-      if (getSession(sessionId).provider === 'codex') throw new HubError(400, 'Codex sessions do not support compaction instructions');
-      pendingCompacts.set(sessionId, { instructions, continueWith });
-    },
-
     /** 派生授权：之后 create_session 免审批，用于用户离开时让监督会话自主派活。来源是顶栏开关、派生审批卡上的"本会话允许"或定时任务预授权 */
     setSpawnGranted(sessionId: string, granted: boolean): Session {
       const session = getSession(sessionId);
@@ -1135,6 +1082,9 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     },
 
     pendingRequests: store.pendingBySession,
+    expirePendingRequests(sessionId: string) {
+      for (const request of store.pendingBySession(sessionId)) settle(request.id, null);
+    },
     /** 不经 Provider、由 Hub 自己在该会话上弹的审批（MCP 派生会话） */
     createPending,
 

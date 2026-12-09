@@ -9,7 +9,7 @@ import { setImmediate } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { providerIds, roomMention, type ApprovalDecision, type UsageInfo, type RoomPayloads, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
+import { providerIds, roomMention, type ApprovalDecision, type PendingRequestBody, type UsageInfo, type RoomPayloads, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
 import { geminiRoomPermission } from '../providers/gemini';
 import { quotaWindows } from '../providers/gemini/quota';
 import { createSkillLibrary } from '../skills';
@@ -371,6 +371,16 @@ test('Room sessions are hidden from ordinary MCP but retained for idle updates a
   assert.ok(!(await client.listTools()).tools.some((tool) => tool.name === 'search_room_history'));
   const result = await client.callTool({ name: 'list_sessions', arguments: {} });
   assert.deepEqual(JSON.parse((result.content as { text: string }[])[0].text).map((s: { id: string }) => s.id), [ordinary.id]);
+  const workerClient = await connect(worker.sessionId);
+  assert.deepEqual((await workerClient.listTools()).tools.map(t => t.name).sort(), [
+    'add_todo', 'ask_user', 'create_schedule', 'delete_schedule', 'get_service_log', 'get_session', 'get_skill', 'interrupt',
+    'list_schedules', 'list_secrets', 'list_services', 'list_sessions', 'list_workspaces', 'move_session', 'request_secret', 'update_schedule',
+  ]);
+  const ordinaryTools = (await client.listTools()).tools.map(t => t.name);
+  for (const name of ['send_message', 'create_session', 'wake_later', 'report_to_user']) {
+    assert.ok(ordinaryTools.includes(name));
+    assert.equal((await workerClient.callTool({ name, arguments: {} })).isError, true);
+  }
   const leadClient = await connect(lead.id);
   const { autoApprove } = live.get(lead.id)!.options.mindeckMcp;
   assert.ok(autoApprove.includes('send_message'));
@@ -439,6 +449,132 @@ test('advisor disables SDK tools and inherited MCP, scout refuses writable sandb
   assert.deepEqual(restrictedCodexRequest('item/fileChange/requestApproval'), { decision: 'decline' });
   assert.deepEqual(restrictedCodexRequest('item/commandExecution/requestApproval'), { decision: 'decline' });
   assert.deepEqual(restrictedCodexRequest('item/permissions/requestApproval'), { permissions: {}, scope: 'turn' });
+});
+
+for (const end of ['turn.completed', 'turn.failed', 'error'] as const) {
+  test(`Room worker expires native async questions and delivers its result once on ${end}`, async (t) => {
+    const { rooms, live, store, hub, reply } = fixture(t);
+    const room = rooms.get('w');
+    await room.send({ text: 'delegate' });
+    const lead = room.state().members.codex!;
+    const { sessionId, startedSeq } = await room.dispatch(lead.id, { mode: 'execute', provider: 'codex', goal: 'verify' });
+    reply(lead.id, 'waiting for the result');
+    const worker = live.get(sessionId)!;
+    const pending = worker.options.onPending({ kind: 'question', delivery: 'async', toolUseId: 'choice', questions: [] }, new AbortController().signal);
+    const [card] = room.state().pendingRequests;
+    const frames: RoomServerMessage[] = [];
+    room.subscribe(0, frame => frames.push(frame));
+    assert.equal(hub.getSession(sessionId).status, 'running');
+    const completed = end === 'turn.completed';
+    const summary = completed ? 'First delivery' : 'Worker failed';
+    if (end === 'turn.completed') reply(sessionId, summary);
+    else worker.options.onEvent({ type: end, payload: { message: summary } });
+
+    assert.equal(store.getPending(card.id)?.status, 'expired');
+    assert.equal(await pending, null);
+    assert.ok(store.eventsAfter(sessionId, 0).some(e => e.type === 'user_input.resolved' && e.payload.requestId === card.id && e.payload.answers === null));
+    assert.ok(frames.some(f => f.type === 'room.state' && f.state.pendingRequests.length === 0));
+    assert.throws(() => hub.resolvePending(card.id, { kind: 'question', answers: {}, response: 'late' }), { statusCode: 409 });
+    assert.equal(hub.getSession(sessionId).status, completed ? 'idle' : 'error');
+    assert.equal(worker.sent.length, 1);
+    const results = room.page().entries.filter(e => e.kind === 'task.completed');
+    assert.deepEqual(results.map(e => [e.payload.startedSeq, e.payload.outcome, e.payload.summary]), [[startedSeq, completed ? 'completed' : 'failed', summary]]);
+    assert.equal(live.get(lead.id)!.sent.length, 2);
+    assert.ok(live.get(lead.id)!.sent[1].text.includes(summary));
+  });
+}
+
+for (const end of ['error', 'turn.failed'] as const) {
+  test(`Room worker failure expires filed decisions and secrets on ${end}, even after idle`, async t => {
+    const { rooms, hub, store, live, reply } = fixture(t);
+    const room = rooms.get('w');
+    await room.send({ text: 'delegate' });
+    const lead = room.currentLead()!.sessionId;
+    const { sessionId } = await room.dispatch(lead, { mode: 'execute', provider: 'claude', goal: 'verify' });
+    const decision = hub.fileQuestion(sessionId, { question: 'Choose', options: [], multiSelect: false });
+    const secret = hub.fileSecretRequest(sessionId, { name: 'TEST_KEY', description: 'test', shared: true, withUsername: false });
+    reply(sessionId, 'Waiting for input');
+    assert.equal(hub.getSession(sessionId).status, 'idle');
+    assert.equal(room.state().tasks.length, 1);
+    live.get(sessionId)!.options.onEvent({ type: end, payload: { message: 'Provider failed' } });
+    for (const card of [decision, secret]) {
+      assert.equal(store.getPending(card.id)?.status, 'expired');
+      assert.throws(() => hub.resolvePending(card.id, { kind: 'question', answers: {}, response: 'late' }), { statusCode: 409 });
+    }
+    assert.equal(store.listSecrets().length, 0);
+    assert.deepEqual(room.state().pendingRequests, []);
+    assert.deepEqual(room.state().tasks, []);
+    assert.deepEqual(room.page().entries.filter(e => e.kind === 'task.completed').map(e => [e.payload.outcome, e.payload.summary]),
+      [['failed', 'Provider failed']]);
+    assert.equal(live.get(sessionId)!.sent.length, 1);
+    assert.equal(live.get(lead)!.sent.length, 2);
+  });
+}
+
+test('interrupting a Room worker expires a filed decision from its previous turn', async t => {
+  const { rooms, hub, store, live, reply } = fixture(t);
+  const room = rooms.get('w');
+  await room.send({ text: 'delegate' });
+  const { sessionId } = await room.dispatch(room.currentLead()!.sessionId, { mode: 'execute', goal: 'verify' });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const card = hub.fileQuestion(sessionId, { question: 'Choose', options: [], multiSelect: false });
+  reply(sessionId, 'Waiting for input');
+  t.mock.timers.tick(1000);
+  hub.sendUserMessage(sessionId, { text: 'Check the logs in the meantime' });
+  await hub.interrupt(sessionId);
+
+  assert.deepEqual(room.page().entries.filter(e => e.kind === 'task.completed').map(e => e.payload.outcome), ['interrupted']);
+  assert.equal(store.getPending(card.id)?.status, 'expired');
+  assert.throws(() => hub.resolvePending(card.id, { kind: 'question', answers: {}, response: 'late' }), { statusCode: 409 });
+  assert.equal(live.get(sessionId)!.sent.length, 2);
+});
+
+test('Room recovery expires a pending worker decision before publishing its failed result', async t => {
+  const { rooms, hub, store, attachments, root, live } = fixture(t);
+  const room = rooms.get('w');
+  await room.send({ text: 'delegate' });
+  const { sessionId } = await room.dispatch(room.currentLead()!.sessionId, { mode: 'execute', goal: 'verify' });
+  const card = hub.fileQuestion(sessionId, { question: 'Choose', options: [], multiSelect: false });
+  room.close();
+  live.get(sessionId)!.options.onEvent({ type: 'turn.failed', payload: { message: 'Stopped' } });
+  const recovered = createRoom(store, hub, attachments, join(root, 'room'), 'w');
+  try {
+    recovered.recover();
+    assert.equal(store.getPending(card.id)?.status, 'expired');
+    assert.deepEqual(recovered.page().entries.filter(e => e.kind === 'task.completed').map(e => e.payload.outcome), ['failed']);
+    assert.throws(() => hub.resolvePending(card.id, { kind: 'question', answers: {}, response: 'late' }), { statusCode: 409 });
+  } finally { recovered.close(); }
+});
+
+test('Room settles once when its last blocking approval or question is resolved after idle', async (t) => {
+  const { rooms, hub, live, reply } = fixture(t);
+  const room = rooms.get('w');
+  await room.send({ text: 'delegate' });
+  const lead = room.state().members.codex!;
+  const cards = [
+    { kind: 'approval', toolUseId: 'edit', toolName: 'edit', input: {}, suggestions: [], sessionAllowPatterns: [] },
+    { kind: 'question', toolUseId: 'input', questions: [] },
+  ] satisfies PendingRequestBody[];
+  for (const order of [cards, cards.toReversed()]) {
+    const { sessionId } = await room.dispatch(lead.id, { mode: 'execute', goal: 'verify' });
+    const { onPending } = live.get(sessionId)!.options;
+    void onPending({ kind: 'question', delivery: 'async', toolUseId: 'choice', questions: [] }, new AbortController().signal);
+    for (const card of order) void onPending(card, new AbortController().signal);
+    assert.equal(hub.getSession(sessionId).status, 'waiting_user');
+    reply(sessionId, 'First delivery');
+    assert.equal(hub.getSession(sessionId).status, 'idle');
+    assert.deepEqual(hub.pendingRequests(sessionId).map(p => p.toolUseId).sort(), ['edit', 'input']);
+    for (const body of order) {
+      assert.ok(room.state().tasks.some(s => s.id === sessionId));
+      const card = hub.pendingRequests(sessionId).find(p => p.toolUseId === body.toolUseId)!;
+      hub.resolvePending(card.id, body.kind === 'approval' ? { kind: 'approval', decision: 'allow_once' } : { kind: 'question', answers: {} });
+    }
+    assert.deepEqual(room.state().tasks, []);
+    const results = room.page().entries.filter(e => e.kind === 'task.completed').filter(e => e.sessionId === sessionId);
+    assert.deepEqual(results.map(e => [e.payload.outcome, e.payload.summary]), [['completed', 'First delivery']]);
+    assert.equal(live.get(sessionId)!.sent.length, 1);
+  }
+  assert.equal(live.get(lead.id)!.sent.length, 3);
 });
 
 test('pending worker decisions survive Room recovery and settle only their original task after lead rotation', async (t) => {
@@ -1582,7 +1718,11 @@ test('Room skill bodies, auto discovery and dispatch honor role and history boun
     assert.ok(!result.isError, JSON.stringify(result.content));
     const { sessionId } = JSON.parse((result.content as { text: string }[])[0].text);
     const prompt = live.get(sessionId)!.sent[0].text;
-    assert.match(prompt, /^\[MinDeck room_dispatch\]/);
+    assert.match(prompt, /^\[MinDeck Room Lead\]/);
+    assert.doesNotMatch(prompt, /room_dispatch|sessionId/);
+    assert.ok(!prompt.includes(lead!.id));
+    assert.deepEqual(store.latestEvent(sessionId, 'message.user')!.payload.source,
+      { kind: 'session', sessionId: lead!.id, title: lead!.title, provider: lead!.provider });
     assert.match(prompt, /Explicit instruction/);
     assert.ok(prompt.includes(skills.get('audit').dirPath!));
     assert.match(prompt, /format: Format a report/);
@@ -1712,7 +1852,7 @@ for (const blind of [false, true]) {
     assert.throws(() => hub.sendMessage(reviewer.id, 'Interleave', [], { sessionId: lead.id }), /review batch/);
     const prompt = live.get(reviewer.id)!.sent[0].text;
     assert.match(prompt, /Original goal[\s\S]*\[…\][\s\S]*Latest fact/);
-    assert.doesNotMatch(prompt, /HEAD END|Middle detail/);
+    assert.doesNotMatch(prompt, /HEAD END|Middle detail|派 scout|派工/);
     assert.equal(prompt.includes('Prior model opinion'), !blind);
     if (blind) {
       assert.match(prompt, /严禁调用 read_file/);
@@ -2012,7 +2152,9 @@ test('Room reuses an idle worker at the 30-minute boundary and pairs each result
   assert.equal(active.taskStartedAt, start.createdAt);
   assert.notEqual(active.taskStartedAt, active.createdAt);
   const prompt = live.get(next.sessionId)!.sent.at(-1)!.text;
-  assert.match(prompt, /^\[MinDeck room_dispatch\]/);
+  assert.match(prompt, /^\[MinDeck Room Lead\]/);
+  assert.ok(!prompt.includes(caller));
+  assert.doesNotMatch(prompt, /room_dispatch|sessionId/);
   assert.match(prompt, /lift temporary constraints this same Lead set/);
   assert.match(prompt, /subject to this session's permission mode and required approvals/);
   assert.match(prompt, /commit/);

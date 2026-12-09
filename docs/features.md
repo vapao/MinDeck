@@ -106,14 +106,11 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 
 - **读取范围**：`get_session` 的记录只含用户消息、助手回复、错误和中断，不含工具调用；筛选后取最近 40 条，超过时标记 `truncated`。`role: user` 的消息同时返回已保存的 `source`，区分用户、其他会话与系统；旧消息缺少来源时不推断为用户输入。另外返回当前状态和待处理的审批 / 问题；`nextSeq` 用于后续增量读取。
 - **只给 Hub 拉起的会话用**：按会话注入（Claude `mcpServers`、Codex thread `config.mcp_servers`），请求头 `x-mindeck-session` 标识调用方，缺失或未知 403。请求头不是安全边界（REST 无鉴权）。
-- **消息署名**：MCP `send_message`、`create_session` 首条任务及内置审核任务保存发送方会话 ID、发送时标题和 Provider；详情显示 `From Codex / Claude / DeepSeek · #标题 · 时间`，标题可点击进入来源会话，无标题时用短 ID。发给 Agent 的正文前也由 Hub 注入这些来源信息，明确这是其他会话的任务协调消息，不代表用户新增授权；新开轮次和运行中插入均适用，界面正文仍保留原文。原生 `/compact` 控制命令保持原样执行，不附加署名或回报提示，来源仍可从事件与历史查询读取。手动输入与提问卡答案显示 `You`，自动回调、压缩提示和预约唤醒显示 `MinDeck`。来源快照随事件保存，改名、删除来源会话和分叉不改写历史署名；旧消息未保存来源，显示 `Message`，不推断补填。
+- **消息署名**：MCP `send_message`、`create_session` 首条任务及内置审核任务保存发送方会话 ID、发送时标题和 Provider；详情显示 `From Codex / Claude / DeepSeek · #标题 · 时间`，标题可点击进入来源会话，无标题时用短 ID。发给 Agent 的正文前也由 Hub 注入这些来源信息，明确这是其他会话的任务协调消息，不代表用户新增授权；新开轮次和运行中插入均适用，界面正文仍保留原文。原生 `/compact` 控制命令保持原样执行，不附加署名或回报提示，来源仍可从事件与历史查询读取。手动输入与提问卡答案显示 `You`，自动回调和预约唤醒显示 `MinDeck`。来源快照随事件保存，改名、删除来源会话和分叉不改写历史署名；旧消息未保存来源，显示 `Message`，不推断补填。
 - **派生必须审批**：`create_session` 由 Hub 在调用方会话弹审批卡（与权限模式无关），批准后按设置默认值建会话并发首条消息。派生授权（该会话之后派生免审批，供用户离开时让监督会话自主派活）可由定时任务预先授予当次主会话（见「定时任务」），也可在会话顶栏打开（需二次确认，可随时关掉），在审批卡上选择"本会话允许"，或在 Coordinate 面板点 Start & allow。授权落库、只给该会话、子会话和分叉不继承，Hub 重启后仍有效，关掉开关或删除会话即失效；子会话仍按设置默认权限模式跑，无人值守需先把默认改成 bypass。`move_session` 按调用方权限模式走 Provider 审批（Codex 为 elicitation，见方案 §16.3）。对于已注册相应工具的角色，只读工具、`create_session`、`send_message` 和 `interrupt` 在 Provider 侧免审。不能对自己的会话 send / interrupt / 等待。
 - **定位**：把对话里已定的需求整理成交接单派给新会话，用户之后接管；prompt 取材于对话，不为写 prompt 查仓库、不转述项目规则、不加活。
 - **结果回调**：`notify` 默认 false，仅发送方需要结果才能继续时开启；不等待 / 轮询。接收方本轮处理完（idle / error）时 Hub 回传会话 ID、标题、Provider 和最后回复；成功文案为 `ended its turn`，明确本轮结束不等于任务完成或验收通过。回调只在内存，Hub 重启即丢。没有派生授权的会话，在用户未发消息时最多自动回调 5 次；有派生授权时不设次数上限，授权确认文案说明这一点。计数仍累计，关闭授权后按普通上限检查；用户发消息后清零。
 - **派发与汇报约定**：工具提示要求派发时写清已约定的范围、交付内容和交付条件，不擅自增加验收要求。`create_session` / `send_message` 设置 `notify: true` 时，在实际发给 Agent 的任务正文后附加回报说明：最终回复会自动转交发送方，按任务需要说明结论、实际依据或检查、未完成 / 未验证 / 阻塞项，不再主动发送重复的完成汇报；`send_message` 用于需提前告知的阻塞、协调或影响其他工作的发现。接收回调后根据交付条件判断下一步，只有任务要求时才安排独立审核或验证。约定适用于编码、调查、写作等任务，由提示词引导，不做内容去重或程序化验收。
-- **预约压缩**：`compact_after_turn(instructions)` 只作用于调用方自己的会话（Claude / DeepSeek；Codex 400），Provider 侧免审。Hub 在内存记下，本轮正常结束（idle）时以 `agent` 身份发 `/compact <instructions>`；本轮中断 / 失败则作废，发送失败（如工作区有文件操作）记一条 error 不重试，Hub 重启即丢。压缩期间到达的 `notify` 回调照常插入，SDK 排在压缩之后、在新上下文里处理，整段只报一次 `turn.completed`（已用 SDK 0.3.284 验证）。用户中断压缩那一轮时排队中的回调随 `cancelQueued` 丢弃，父会话可用 `get_session` 补读。
-- **自适应压缩提示**：Agent 看不到自己的上下文用量，由 Hub 判断阈值。Hub 在内存记各会话最近一次 `context.updated`；Claude / DeepSeek 会话一轮正常结束（idle）时若 ≥ 150K、本轮没预约压缩、没有后台任务，Hub 以 `agent` 身份单独发一条提示，要求它调 `compact_after_turn` 写明要保留什么后结束本轮，不让它判断要不要压（压缩约等于多跑一个请求，之后的请求都少带大量上下文）。提示那一轮结束时不再提示，Agent 没预约就等下一轮。代价：会话多跑提示和压缩两轮（这两轮的落点不通知，Finished 通知在提示前就按真正那轮的回复发出）；提示与回复在聊天界面可见。发出 `/compact`（预约或手动）时清掉记录，等压缩后的新值。Hub 重启后要等下一次上下文上报。
-- **压缩后续跑**：`compact_after_turn` 可选 `continueWith`。Hub 发出 `/compact` 后紧接着以 `agent` 身份插入这条消息，与压缩期间到达的回调同一路径，排在压缩之后处理；用户中断压缩时一并丢弃。等子会话回调或用户回话时不需要传。
 - **隶属关系**：`create_session` 建的会话记 `sessions.parent_id`（调用方会话），用户手动新建为 null，fork 沿用源会话的；之后只能经 `move_session` 改（省略 `parent` 即移到顶层），用于把一条工作线拆成平级会话：先建新会话、移到顶层，再把相关子会话挂过去。不能挂到自己或自己的后代下（400，防成环）。汇报对象跟着父级走：原父会话登记、还没触发的 `notify` 回调转给新父会话，移到顶层则丢弃；其他会话登记的回调不动。新父会话要靠交接单知道自己接手了哪些子会话。侧栏里子会话挂在父会话下缩进一级（孙会话挂直接父会话、缩进不再加深），整棵树按其中最近活动排；折叠分组时子会话需要关注，父会话一并露出。父会话不在同一页签或同一项目（跨项目派生、只有一方归档）时照常排，行内注 `↳ 父标题`；父会话已删除则不显示任何关系。会话页顶栏有回到父会话的按钮。加列前的派生会话无法回填。
 - **不暴露**：resolve 审批、设置与 Key、删除、项目增删。
 
@@ -161,7 +158,7 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 - Hub 通过 ACP 接收流式回复、工具步骤和审批，请求里带图片时传入图片内容。原生会话 ID 随 MinDeck 会话保存，Hub 重启后用它续聊。普通追加指令走 ACP steer；等待审批时到达的指令在原请求完成后发送，整轮只记一次结束。中断会作废未处理的审批与追加指令。MinDeck MCP 复用现有会话身份和派生审批。
 - Antigravity 的会话和策略分别保存在 `~/.gemini/mindeck-approval/` 和 `~/.gemini/mindeck-bypass/`。Hub 管理这两个目录的工具权限设置，沿用个人 CLI 的 deny 规则；approval 模式还沿用 ask 规则，对命令和文件写入请求审批。审批卡只授予单次许可。
 - Gemini 可用于普通会话、工作流、定时任务和 Room。支持手动发送裸 `/compact` 和用 `$` 选择技能。原生历史分叉暂未接入。
-- 独立成员 `@agy-claude` 显示为 Claude (AGY)，通过相同 ACP 适配器使用 Opus 5.5 或 Sonnet 5.5，默认 Opus 5.5 / Medium。可与 `@gemini` 并发。两者新建及恢复时均显式应用模型和思考等级，核对两项回包后才发送提示；均支持裸 `/compact`、技能和会话恢复，不支持预约压缩、原生分叉。
+- 独立成员 `@agy-claude` 显示为 Claude (AGY)，通过相同 ACP 适配器使用 Opus 5.5 或 Sonnet 5.5，默认 Opus 5.5 / Medium。可与 `@gemini` 并发。两者新建及恢复时均显式应用模型和思考等级，核对两项回包后才发送提示；均支持裸 `/compact`、技能和会话恢复，不支持原生分叉。
 - 两个 ACP Provider 任一启用时，两者任一轮末都会在后台刷新同一份账号快照。`gemini-*` 属于 Gemini，`3p-5h` 和 `3p-weekly` 属于 Claude (AGY)，两套周窗口均显示周进度；原生 Claude 订阅独立。额度条只显示已启用成员，读取失败保留上次缓存。
 
 ## 消息朗读
@@ -214,7 +211,7 @@ Files 支持在项目根目录或指定子目录新建空文件 / 文件夹，�
 - 消息开头是 `/compact` 时触发，是唯一放行的内置命令（不改会话身份、模型、权限）。事件流照常存用户原文，显示为一轮普通的"运行 → 完成"，不新增事件类型。
 - Hub 前置校验：运行中 / 等待中 409（压缩独占一轮，不插入）；空会话 409；不能带附件；Gemini 和 Codex 不接受附带指示（`/compact 其余文本` 400），Claude / DeepSeek 原样透传给 SDK 作为压缩指示。
 - Claude / DeepSeek：原文推入 Streaming Input，SDK 依次发 `status: compacting` → `compact_boundary` → `result: success` → `idle`；`compact_boundary.compact_metadata.post_tokens` 映射为 `context.updated`（自动压缩同样生效）。
-- Gemini：ACP 收到裸 `/compact` 后在原会话生成压缩摘要，返回一次 `end_turn`。沿用原来的会话 ID 和上下文用量事件；不触发预约压缩或自动续跑。
+- Gemini：ACP 收到裸 `/compact` 后在原会话生成压缩摘要，返回一次 `end_turn`。沿用原来的会话 ID 和上下文用量事件。
 - Codex：改调 `thread/compact/start`（回包为空），随后 `turn/started` → `contextCompaction` item → `turn/completed`；turnId 从 `turn/started` 取，压缩中可中断。压缩那轮 `tokenUsage.last.inputTokens` 为 0，忽略，上下文数字等下一轮更新。
 
 ## 定时任务
@@ -294,11 +291,13 @@ Settings → Features → Room 可分别设置 Lead 和 Worker（Scout & Execute
 
 Room 实际 Lead 与设置中的默认 Lead 相同时使用 Lead 覆写。切换到其他 Lead 或作为参谋发言时使用对应 Provider 的默认值。下次发言时若有效模型或思考等级变化，该成员会换用新线程。
 
-`room_dispatch` 的 scout / execute 默认使用 Worker，review 与项目 Room 的 **Review changes** 默认使用 Reviewer。显式指定其他 Provider 时使用该 Provider 的默认模型和思考等级。review 创建独立只读子会话，首条消息包含审核目标，完成后将结果送回原 Room。派审和手动审核均须等待同工作区的 execute 等任务结束。超过 6000 字符的任务结果会保留开头和结尾，并附截断提示及供查阅全文的会话 ID。无终端的 Reviewer 同时收到 Git 变更文件清单以及有界的暂存、未暂存 diff；工作区干净时收到明确提示。Gemini / Claude (AGY) 可读文件、列目录、按内容或文件名检索；Claude / DeepSeek 可用 Read、Glob、Grep。以上工具均在只读任务中免审批，写文件、终端与联网被禁用。Codex 沿用 scout 的只读沙箱。
+`room_dispatch` 的 scout / execute 默认使用 Worker，review 与项目 Room 的 **Review changes** 默认使用 Reviewer。显式指定其他 Provider 时使用该 Provider 的默认模型和思考等级。review 审核当前工作区相对 HEAD 的未提交改动，创建独立只读子会话，首条消息包含审核目标，完成后将结果送回原 Room。派审和手动审核均须等待同工作区的 execute 等任务结束。超过 6000 字符的任务结果会保留开头和结尾，并附截断提示及供查阅全文的会话 ID。无终端的 Reviewer 同时收到 Git 变更文件清单以及有界的暂存、未暂存 diff；工作区干净时收到明确提示。Gemini / Claude (AGY) 可读文件、列目录、按内容或文件名检索；Claude / DeepSeek 可用 Read、Glob、Grep。以上工具均在只读任务中免审批，写文件、终端与联网被禁用。Codex 沿用 scout 的只读沙箱。
+
+派工正文带 Lead 的标题、Provider 和授权范围，发送方会话 ID 保存在事件元数据中。execute 通过 Room 返回最终结果，可读取技能、提问和请求密钥。worker 失败时，Hub 作废该会话的待处理卡。正常结束时，有阻塞卡的任务等最后一张卡解决后结算。MCP 提问和密钥卡收到答案后仍由原任务继续处理。
 
 Settings → Features → Reviews 的 **Auto-review high-risk Room changes** 默认开启，旧设置自动沿用开启状态。它是项目 Room 的 Lead 派工指令：涉及数据库 schema、迁移或数据删除、权限或安全边界、Provider 协议或核心状态机，以及横跨 shared、server、web 的中大型功能，Lead 要求执行者先验证并保留未提交改动，再自动派独立只读 review。未命中红线的样式、文案、配置、单点小修和提交清理，验证后直接收尾。
 
-Lead 的派审 goal 仅包含用户核心原话与背景、约定与边界、变更基准、红线类别，以及执行者待核实的声明、妥协或未测项。手动 Review changes 与自动派审共用审核规则。审核员先独立通读改动、追踪调用链和测试边界，再核对执行者声明，以文件行号、触发条件和最小建议区分阻断缺陷、重要风险及确有依据的简化项。Lead 只对已证实的阻断缺陷自动派修，必要时复审。业务或设计取舍及大范围简化交用户决定，其余无阻断时按授权上线或收尾并一次性汇报。切换开关后，活跃 Lead 在下次发言时同步；重启沿用投递记录。关闭后仍可手动发起审核。参谋和盲评会话不接收该协议。
+Lead 的派审 goal 仅包含用户核心原话与背景、约定与边界、审核范围、红线类别，以及执行者待核实的声明、妥协或未测项。手动 Review changes 与自动派审共用审核规则。审核员先独立通读改动、追踪调用链和测试边界，再核对执行者声明，以文件行号、触发条件和最小建议区分阻断缺陷、重要风险及确有依据的简化项。Lead 只对已证实的阻断缺陷自动派修，必要时复审。业务或设计取舍及大范围简化交用户决定，其余无阻断时按授权上线或收尾并一次性汇报。切换开关后，活跃 Lead 在下次发言时同步；重启沿用投递记录。关闭后仍可手动发起审核。参谋和盲评会话不接收该协议。
 
 项目 Room 和 Global Room 都在消息滚动区之后、输入区正上方显示未结算任务。每行显示状态、scout / execute / review、标题与耗时，点击进入子会话。任务结算时该行立即移除，结果保留在时间线卡片中。桌面项目右栏只显示 Changes、Files、Services，Global Room 和手机使用单列聊天。
 
@@ -313,7 +312,6 @@ Projects 页每个项目行的 **Project memory** 支持查看、新增、编辑
 - **通道**：Hub 向 Shared 密钥 `SPUG_PUSH_URL` 的地址 POST `{"channel":"app","type":"markdown","title","content"}`，标题截到 32 字。没配这个密钥就不推；删掉即关闭。失败（响应体 `code` 不是 200 或网络错误）只打日志，不重试。
 - **什么时候推**（`push.ts`，在 `hub.ts` 调）：
   - 会话一轮"在跑"之后落到 Finished / 等待处理 / Failed，以 Hub 状态变化为准（不漏短轮次）；用户中断的不推。桌面系统通知也按这里的时机和内容。标题 `✅ / ⏳ / ❌ 会话标题 · 项目`，正文分别是这轮最后一段回复全文、待处理的审批（命令一行摘要）或提问（问题和选项）、错误信息。
-  - Hub 发的压缩提示和压缩那几轮不算落点（2026-11-10 改）：一轮结束紧接着发出提示或压缩时，按这一轮的回复立刻推，提示轮和压缩轮的 idle 不推（失败照推）；压缩带 `continueWith` 时等续跑那轮结束再推。期间用户插话、子会话回报或异步提问的答案进来，这一轮就照常推。
   - 父会话经 `notify` 等着结果的子会话结束时不推，由父会话收尾时推；子会话等审批照推。父会话还有 `notify` 回报没到时落到 idle 也不推（如"已交给 xx 复核"），最后一个回报处理完的落点才推；回报因自动唤醒超限被跳过时推一条 `❌`，免得停住没人知道。登记只在内存，Hub 重启后父会话不再被唤醒也不会补推。
   - 异步提问（MCP `ask_user` / `request_secret`、Codex 非阻塞提问）提交时推 `❓`，`report_to_user` 推 `📋 标题`，正文为摘要和全文。
   - Room 成员和 worker 的审批、提问、密钥请求直接打开所属 Room。worker 的完成或失败由 Room 时间线记录。Lead 或 advisor 失败时立即提醒，正常结束时等当前话题的任务结算、同 Room 成员和排队的发言全部处理完，由最后结束的成员推一次收尾回复。

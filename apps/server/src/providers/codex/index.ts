@@ -127,7 +127,7 @@ export function startCodexSession({ cwd, roomKind, roomId, resume, sessionInstru
   let interruptedBeforeStart = false;
   // 每轮一个 controller：interrupt 时触发，让 Hub 作废本轮还在等的审批
   let abort = new AbortController();
-  // 异步问题可以在一轮结束后回答，只在中断 / 关闭会话时作废。
+  // 中断和关闭时作废异步问题；Room worker 完成或失败时由 Hub 在结算前作废。
   let asyncQuestions = new AbortController();
 
   const handler: ThreadHandler = {

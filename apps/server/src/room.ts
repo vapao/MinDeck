@@ -17,7 +17,7 @@ const isReply = (e: AgentEvent): e is Extract<AgentEvent, { type: 'message.compl
 const noRepeat = '以自己的身份独立发言。已有其他模型发言时，跳过共识，只补充遗漏、反例或替代方案。';
 const autoReviewProtocol = [
   '高风险 Room 改动自动审核：涉及数据库 schema、迁移或数据删除，权限或安全边界，Provider 协议或核心状态机，或横跨 shared、server、web 的中大型功能，均须审核。派 execute 时写明本阶段验证后先停下，待审核通过并收到后续 room_dispatch 指令后，再按用户授权提交或上线；完成后直接调用 room_dispatch({ mode: "review", ... })，无需询问要不要审。未命中上述红线的样式或文案微调、配置改动、单点小修、提交或清理，验证后直接按用户授权收尾或上线。',
-  '派审 goal 只传精简任务上下文：摘录用户核心诉求原话及必要背景，写明已确认的约定、取舍、不做项、兼容与安全边界、变更基准（如 HEAD 或指定 commit）和命中的红线类别。如有执行者待核实信息，仅摘录可证伪的验证或兼容声明，以及执行中的妥协、异常或未测项。不要背书自证结论、转发长篇总结、猜测 bug、编写逐文件清单或重复通用审核规则。',
+  '派审 goal 只传精简任务上下文：摘录用户核心诉求原话及必要背景，写明已确认的约定、取舍、不做项、兼容与安全边界、审核范围（当前工作区相对 HEAD 的未提交改动）和命中的红线类别。如有执行者待核实信息，仅摘录可证伪的验证或兼容声明，以及执行中的妥协、异常或未测项。不要背书自证结论、转发长篇总结、猜测 bug、编写逐文件清单或重复通用审核规则。',
   '仅对已证实的阻断缺陷直接派修，必要时复审。推测性风险或纯简化建议不自动派修；业务或设计取舍、大范围简化重构交用户决定。无阻断且无需用户决定时，按用户授权上线或收尾并一次性汇报。',
 ].join('\n');
 const providerName = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', 'agy-claude': 'Claude (AGY)', deepseek: 'DeepSeek' };
@@ -33,7 +33,7 @@ function role(provider: RoomProvider, kind: 'lead' | 'advisor', roomId: string) 
     ? '严禁使用 Provider 原生本地文件、终端或联网工具。可用 read_doc 阅读当前项目的 .md 文档。仅在用户明确要求落盘或修改文档时才可调用 write_doc 或 edit_doc。用户可批准单次操作，也可授权当前 Lead 在本话题内使用这两个工具。纯讨论阶段严禁写入。'
     : boundary;
   return `你是 MinDeck Room 的 ${name} ${identity}。${toolBoundary}` + (kind === 'lead'
-    ? 'room_dispatch 仅用于派发已注册项目的代码调查、修改或审核，不要用它代替其他成员在群聊中发言。scout 和 execute 默认使用 Settings 的 Worker。只读调查先派 scout；需要联网核查线上数据、接口、数据库或日志时选 codex。独立审核工作区改动派 review，默认使用 Reviewer，任务只读、无需用户审批。仅当 scout 报告明确的沙箱阻塞（如 Unix socket、SSH agent 或工具必须写临时文件）时，直接改派 execute 继续原核查，在 goal 写明仅可做无副作用的 GET、SELECT 或读日志，严禁修改项目和线上数据，无需再次询问是否联网。同话题的 worker 完成后 30 分钟内且空闲时，可用 room_dispatch 的 sessionId 续派同模式任务，例如按授权提交、推送或执行 update-when-idle，回答 worker 的反问后让它继续，或让原执行者处理同需求返工、审核打回的小修。续派提交、推送或上线收尾时，在 goal 中告诉原执行者：若其本会话刚通过验证，且验证后工作区没有新改动，可复用该结果，无需重复运行测试或构建；若有新改动、处理过冲突或尚未验证，须先验证再收尾。独立 review、跨模式、空闲超过 30 分钟、新需求或上下文过长时，省略 sessionId 并提供完整上下文。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
+    ? 'room_dispatch 仅用于派发已注册项目的代码调查、修改或审核，不要用它代替其他成员在群聊中发言。scout 和 execute 默认使用 Settings 的 Worker。只读调查先派 scout；需要联网核查线上数据、接口、数据库或日志时选 codex。独立审核当前工作区相对 HEAD 的未提交改动时派 review，默认使用 Reviewer，任务只读、无需用户审批。仅当 scout 报告明确的沙箱阻塞（如 Unix socket、SSH agent 或工具必须写临时文件）时，改派 execute 继续原核查，显式传入原 scout 的 provider，在 goal 写明仅可做无副作用的 GET、SELECT 或读日志，严禁修改项目和线上数据，无需再次询问是否联网。同话题的 worker 完成后 30 分钟内且空闲时，可用 room_dispatch 的 sessionId 续派同模式任务，例如按授权提交、推送或执行 update-when-idle，回答 worker 的反问后让它继续，或让原执行者处理同需求返工、审核打回的小修。续派提交、推送或上线收尾时，在 goal 中告诉原执行者：若其本会话刚通过验证，且验证后工作区没有新改动，可复用该结果，无需重复运行测试或构建；若有新改动、处理过冲突或尚未验证，须先验证再收尾。原 worker 处于 error 或其他不可续派状态、独立 review、跨模式、空闲超过 30 分钟、新需求或上下文过长时，省略 sessionId 并提供完整上下文。派工成功后立即结束本轮，无需写长篇预告，也不要等待或用 get_session、search_room_history 轮询进度。任务结果会自动回到 Room；收到回调后，核对用户要求与实际证据，向群聊给出精炼结论和关键依据。'
     : '仅根据群聊、已传入的附件内容与探路摘要讨论。回溯群聊只用 search_room_history' + (roomId === globalRoomId ? '。' : '；需要查看项目代码时，建议主力派 scout。'));
 }
 
@@ -185,7 +185,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const defaults = hub.resolveSessionConfig(s.provider, memberOverrides(s.provider, kind));
     return s.roomKind !== kind || !s.providerSessionId || s.status === 'error' || overflow || s.model !== defaults.model || s.effort !== defaults.effort ||
       Date.now() - Date.parse(s.updatedAt) > 6 * 3600_000 || lastSyncedSeq < 0 ||
-      (hub.contextTokens(s.id) ?? store.latestEvent(s.id, 'context.updated')?.payload.tokens ?? 0) >= 80_000 ||
+      (store.latestEvent(s.id, 'context.updated')?.payload.tokens ?? 0) >= 80_000 ||
       store.latestEvent(s.id, 'turn.completed')?.payload.reason === 'interrupted' ||
       (!busy(s) && !!emptyTurnError(s, lastTurn(s.id)));
   }
@@ -249,7 +249,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       '以下按序号区分用户发言、模型建议与后台任务结果。', history,
       ...[...tasks.values()].filter((t) => t.seq <= through).map((t) => `[任务 #${t.seq} 进行中] ${t.payload.alias} · ${t.payload.title}`),
       speakers.length > 1 && `本轮同时发言的成员有 ${speakers.join('、')}。每位成员都会收到这条用户消息并独立回复。`,
-      user?.payload.workflow === 'clarify' && '本轮先在群聊中直接提出最关键的澄清问题和待确认边界，等待用户回答。' + (projectRoom ? '不要立即派工（room_dispatch）或修改代码。' : ''),
+      user?.payload.workflow === 'clarify' && '本轮先在群聊中直接提出最关键的澄清问题和待确认边界，等待用户回答。' + (projectRoom && kind === 'lead' ? '不要立即派工（room_dispatch）或修改代码。' : ''),
       request, synthesis && !alreadyReviewed && synthesisPrompt,
       ...[...(synthesis?.replies ?? [])].filter(([p]) => !alreadyReviewed || p !== provider).map(([p, text]) => providerName[p] + '\n' + text),
       fileText,
@@ -294,9 +294,11 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       const notice = `\n\n[结果已截断，全文见 sessionId=${session.id}]\n\n`;
       summary = summary.slice(0, 6000 - notice.length - 1000) + notice + summary.slice(-1000);
     }
+    // 先解除订阅，避免作废卡片的事件重入结算。恢复任务时也先作废，再写完成记录。
+    unwatch(session.id);
+    if (outcome !== 'completed') hub.expirePendingRequests(session.id);
     const end = store.appendRoomEntry(topicId, 'task.completed', { mode, workspace, alias, startedSeq: start.seq, outcome, summary }, session, actualModel(session));
     tasks.delete(session.id);
-    unwatch(session.id);
     publish(end);
     changed();
     // 回调按 Room 当前成员游标投递，派工时的 Lead 可能已经换过线程。
@@ -359,8 +361,15 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
           settleReviewer(s.provider, reply, end?.type === 'turn.completed' && end.payload.reason === 'interrupted');
         }
         if (task && e.type === 'session.status') settleTask(hub.getSession(s.id), task);
-        if (task && e.type === 'user_input.resolved' && e.payload.answers === null && hub.getSession(s.id).status === 'idle' && !hub.pendingRequests(s.id).length) {
-          finish(task, s, 'interrupted', 'Question dismissed');
+        if (task && (e.type === 'approval.resolved' || e.type === 'user_input.resolved')) {
+          const session = hub.getSession(s.id);
+          if (session.status === 'idle') {
+            const request = store.getPending(e.payload.requestId)!;
+            if (request.kind !== 'question' || request.delivery !== 'async') settleTask(session, task);
+            else if (e.type === 'user_input.resolved' && e.payload.answers === null && !hub.pendingRequests(s.id).length) {
+              finish(task, session, 'interrupted', 'Question dismissed');
+            }
+          }
         }
         changed();
         const provider = s.provider as RoomProvider;
@@ -424,8 +433,9 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     try {
       hub.sendMessage(session.id, goal, [], caller ? { sessionId: caller, via: 'room_dispatch' } : 'user', [goal, evidence,
         mode === 'scout' && '只读调查。用不超过 1500 字总结发现，保留文件路径、行号与依据。',
-        mode === 'review' && '独立只读审核。在最后一条回复中汇总完整评审，待决定项交回 Room，无需向用户提问。',
+        mode === 'review' && '独立只读审核当前工作区相对 HEAD 的未提交改动。在最后一条回复中汇总完整评审，待决定项交回 Room，无需向用户提问。',
         mode === 'review' && reviewInstructions.code,
+        mode === 'execute' && '在已有授权内，若执行范围或方案需要确认，不要发非阻塞异步问答卡。请在最终回复中写明问题和建议，结束本轮，等待答复。',
         mode === 'scout' && provider === 'codex' && '可读取本地文件，也可联网核查任务涉及的接口、数据库和日志。仅执行无副作用的 GET、SELECT 或日志读取，严禁任何写入或状态变更。受沙箱阻塞时，报告具体操作与错误。',
         readonly && provider !== 'codex' && '你没有终端命令执行权限。严禁调用 run_command、Bash 等命令执行工具、写文件或联网。',
         readonly && isAcpProvider(provider) && '可用 read_file / view_file 读文件，list_dir / list_directory 列目录，grep_search 搜索内容、find_by_name 搜索文件名，在整个项目中只读检索。',
@@ -619,7 +629,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         for (const provider of body.reviewers) {
           try {
             if (!blind) {
-              speak(provider, user.seq, user, reviewPrompt);
+              speak(provider, user.seq, user, reviewPrompt(roomId));
               continue;
             }
             const member = store.roomMembers(topicId).find(m => m.provider === provider);
@@ -628,7 +638,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
             store.setState(batchKey(topicId), { blindSessions });
             store.syncRoomMember(topicId, provider, session.id, -1);
             try {
-              hub.sendMessage(session.id, text, [], 'user', [`你是 MinDeck Room 的 ${providerName[provider]} 盲评参谋。${boundary}`, reviewPrompt, history, text].filter(Boolean).join('\n\n'), undefined, { attachmentOwner: 'room' });
+              hub.sendMessage(session.id, text, [], 'user', [`你是 MinDeck Room 的 ${providerName[provider]} 盲评参谋。${boundary}`, reviewPrompt(roomId), history, text].filter(Boolean).join('\n\n'), undefined, { attachmentOwner: 'room' });
             } catch (error) {
               hub.failRoomStart(session.id, error);
               throw error;

@@ -14,7 +14,7 @@ import { scheduleConfig, type Store } from './store/db';
 import type { Services } from './services';
 import type { createScheduler } from './schedules';
 import type { MindeckMcp } from './providers/types';
-import { roomMcpTools, serviceManagementTools } from './providers/room-tools';
+import { executeMcpTools, roomMcpTools, serviceManagementTools } from './providers/room-tools';
 import type { Rooms } from './room';
 
 // 会话编排 MCP：只给 Hub 自己拉起的 Provider 会话用，调用方靠按会话注入的请求头识别（外部客户端不支持，没有会话可挂派生审批卡）。
@@ -38,7 +38,7 @@ const secretScript = resolve(import.meta.dirname, '../../../scripts/secret.mjs')
 const secretCommand = `node ${secretScript} get`;
 
 /** 名单只控制 Provider 审批。工具按角色注册，派生与定时任务写操作由 Hub 独立审批。 */
-const autoApprove = ['get_skill', 'search_room_history', 'room_dispatch', 'read_doc', 'write_doc', 'edit_doc', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'send_message', 'interrupt', 'list_services', 'get_service_log', 'compact_after_turn', 'ask_user', 'submit_review_result', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
+const autoApprove = ['get_skill', 'search_room_history', 'room_dispatch', 'read_doc', 'write_doc', 'edit_doc', 'remember', 'forget', 'list_workspaces', 'list_sessions', 'get_session', 'create_session', 'send_message', 'interrupt', 'list_services', 'get_service_log', 'ask_user', 'submit_review_result', 'report_to_user', 'wake_later', 'add_todo', 'request_secret', 'list_secrets', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule'];
 
 export function mindeckMcpFor(url: string, sessionId: string): MindeckMcp {
   return { url, headers: { [callerHeader]: sessionId }, timeoutSec: toolTimeoutSec, autoApprove };
@@ -78,7 +78,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   const caller = store.getSession(callerId);
   const leadRoomId = caller?.roomKind === 'lead' ? caller.roomId ?? globalRoomId : undefined;
   const currentLead = () => leadRoomId !== undefined && rooms?.get(leadRoomId, caller?.topicId ?? undefined).currentLead()?.sessionId === callerId;
-  const roomTools = roomMcpTools(caller?.roomKind, caller?.roomId);
+  const roomTools = caller?.roomKind === 'execute' ? executeMcpTools : roomMcpTools(caller?.roomKind, caller?.roomId);
   const tool = ((name: string, ...rest: unknown[]) => {
     if (roomTools && !roomTools.includes(name)) return;
     if (caller?.roomKind && serviceManagementTools.includes(name) && !currentLead()) return;
@@ -126,8 +126,8 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   });
 
   if (caller?.roomKind === 'lead' && rooms) tool('room_dispatch', {
-    description: 'Delegate a Room task to a registered workspace path. A project Room defaults to its own workspace. Scout and execute default to the configured Worker. Use scout first for read-only investigation. Select Codex for online checks of APIs, databases and logs. Only if scout reports a specific sandbox blocker (e.g. a Unix socket, SSH agent or required temporary file), dispatch execute for the same check without asking again about network access. State the read-only limits in its goal: side-effect-free GET, SELECT or log reads only, with no changes to the project or service. Use review for an independent read-only assessment of workspace changes. It defaults to the configured Reviewer and works without user approvals. After dispatch succeeds, end your current turn immediately. The result returns to this Room and wakes its lead if the topic is still current. Do not wait or poll with get_session or search_room_history.',
-    inputSchema: { mode: z.enum(['scout', 'execute', 'review']), sessionId: z.string().optional().describe('Continue an idle worker from this topic within 30 minutes of task completion. Requires the same mode; unavailable for review.'), skills: z.array(z.string().regex(new RegExp(skillNamePattern))).optional().describe('MinDeck skills to include in the first worker message'), workspace: z.string().optional(), goal: z.string().trim().min(1), title: z.string().optional(), provider: z.enum(providerIds).optional() },
+    description: 'Delegate a Room task to a registered workspace path. A project Room defaults to its own workspace. Scout and execute default to the configured Worker. Use scout first for read-only investigation. Select Codex for online checks of APIs, databases and logs. Only if scout reports a specific sandbox blocker (e.g. a Unix socket, SSH agent or required temporary file), dispatch execute with the original provider explicitly selected for the same check without asking again about network access. State the read-only limits in its goal: side-effect-free GET, SELECT or log reads only, with no changes to the project or service. Use review for an independent read-only assessment of uncommitted workspace changes relative to HEAD. It defaults to the configured Reviewer and works without user approvals. After dispatch succeeds, end your current turn immediately. The result returns to this Room and wakes its lead if the topic is still current. Do not wait or poll with get_session or search_room_history.',
+    inputSchema: { mode: z.enum(['scout', 'execute', 'review']), sessionId: z.string().optional().describe('Continue an idle worker from this topic within 30 minutes of task completion. Requires the same mode. For review or an ineligible worker (including error), omit sessionId and provide full context.'), skills: z.array(z.string().regex(new RegExp(skillNamePattern))).optional().describe('MinDeck skills to include in the first worker message'), workspace: z.string().optional(), goal: z.string().trim().min(1), title: z.string().optional(), provider: z.enum(providerIds).optional() },
   }, async (args) => json(await rooms.get(caller.roomId ?? globalRoomId, caller.topicId ?? undefined).dispatch(callerId, args)));
 
   tool('list_workspaces', {
@@ -236,17 +236,6 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
   }, ({ id, parent }) => {
     const session = hub.moveSession(id, parent ?? null);
     return json({ id: session.id, parentId: session.parentId });
-  });
-
-  tool('compact_after_turn', {
-    description: 'Compact your own conversation context once your current turn ends, to drop exploration that is no longer needed. End your turn right after calling this. Results of sessions you are notified about that arrive during compaction are delivered after it. Claude and DeepSeek sessions only.',
-    inputSchema: {
-      instructions: z.string().min(1).describe('What the summary must keep verbatim (e.g. session IDs you will message later, the original request, decisions, changed files, pending steps) and what it may drop'),
-      continueWith: z.string().min(1).optional().describe('Message sent to you right after compaction so you resume on your own, e.g. the next step to take. Omit it when a notified sub-session or the user will wake you'),
-    },
-  }, ({ instructions, continueWith }) => {
-    hub.compactAfterTurn(callerId, instructions, continueWith);
-    return json({ scheduled: true });
   });
 
   // Inbox：Agent 自主运行时找用户的唯一出口。提交即返回，不等用户，一轮不为等人挂着

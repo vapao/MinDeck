@@ -18,7 +18,10 @@ export const roomReviewSchema = z.discriminatedUnion('kind', [
     hasExistingDocs: z.boolean().optional(), reviewer: model }),
 ]);
 
-export const reviewPrompt = '对照用户原始目标和已定决策，指出核心硬伤、反例与隐含假设。不要只顺着原方案打补丁。给出一至两个更简或更稳的替代思路，区分事实与推断。缺少源码证据时建议 Lead 派 scout 核实。本轮直接给出评审意见，不派工。';
+export function reviewPrompt(roomId: string) {
+  return '对照用户原始目标和已定决策，指出核心硬伤、反例与隐含假设。不要只顺着原方案打补丁。给出一至两个更简或更稳的替代思路，区分事实与推断。本轮直接给出评审意见。'
+    + (roomId === globalRoomId ? '' : '缺少源码证据时建议 Lead 派 scout 核实。');
+}
 export const synthesisPrompt = '综合本轮意见，不护短，逐条回应各家关键异议，区分共识与分歧，给出修订方案或供用户拍板的清晰选项。';
 
 export function projectBrief(b: RoomNewProject) {
