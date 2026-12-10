@@ -121,7 +121,7 @@ function DesktopLayout({ sidebar, chat, children, pageWorkspace, projects }: {
       </TerminalContext.Provider>
       {workspace && <Suspense fallback={null}>
         <TerminalPanel key={workspace.id} workspace={workspace} onHide={() => toggle(workspace)}
-          onEnd={() => collapseEnded(workspace.id)} onShellChange={refreshTerminals} />
+          onEnd={() => collapseEnded(workspace.id)} />
       </Suspense>}
     </main>
   </div>

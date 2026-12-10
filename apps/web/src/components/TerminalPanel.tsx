@@ -1,27 +1,31 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
-import type { TerminalInput, TerminalOutput } from '@mindeck/shared'
+import type { ListTerminalsResponse, TerminalInput, TerminalOutput } from '@mindeck/shared'
 import { ChevronDown, Eraser, RotateCw, Trash2 } from 'lucide-react'
 import { useResizable } from './Resizer'
 import type { TerminalWorkspace } from './TerminalButton'
 import icons from '../styles/IconButton.module.css'
 import styles from './TerminalPanel.module.css'
 
-export default function TerminalPanel({ workspace, onHide, onEnd, onShellChange }: {
-  workspace: TerminalWorkspace; onHide: () => void; onEnd: () => void; onShellChange: () => void
+export default function TerminalPanel({ workspace, onHide, onEnd }: {
+  workspace: TerminalWorkspace; onHide: () => void; onEnd: () => void
 }) {
+  const queryClient = useQueryClient()
   const { size: height, handle } = useResizable('terminal', 300, 160, () => Math.floor(window.innerHeight * 0.65), 'bottom')
   const host = useRef<HTMLDivElement>(null)
   const terminal = useRef<Terminal | null>(null)
   const socket = useRef<WebSocket | null>(null)
+  const endRequested = useRef(false)
   const confirmation = useRef<HTMLDivElement>(null)
   const [confirming, setConfirming] = useState(false)
   const [attempt, setAttempt] = useState(0)
-  const [shellState, setShellState] = useState<'disconnected' | 'connected' | 'exited'>('disconnected')
+  const [shellState, setShellState] = useState<'disconnected' | 'connected' | 'closing' | 'close-unconfirmed' | 'exited'>('disconnected')
   const [status, setStatus] = useState('Connecting…')
+  const collapseEnded = useEffectEvent(onEnd)
   function send(message: TerminalInput) {
     if (socket.current?.readyState !== WebSocket.OPEN) return false
     socket.current.send(JSON.stringify(message))
@@ -73,6 +77,7 @@ export default function TerminalPanel({ workspace, onHide, onEnd, onShellChange 
     let timer: ReturnType<typeof setTimeout>
     let disposed = false
     let failures = 0
+    const refreshTerminals = () => { void queryClient.invalidateQueries({ queryKey: ['terminals'] }) }
     function connect() {
       const url = new URL('/ws/terminal', location.href)
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -84,7 +89,7 @@ export default function TerminalPanel({ workspace, onHide, onEnd, onShellChange 
         if (disposed) return
         failures = 0
         term.reset()
-        onShellChange()
+        refreshTerminals()
         setShellState('connected')
         setStatus('Connected')
         send({ type: 'resize', cols: term.cols, rows: term.rows })
@@ -94,19 +99,38 @@ export default function TerminalPanel({ workspace, onHide, onEnd, onShellChange 
         const msg: TerminalOutput = JSON.parse(event.data)
         if (msg.type === 'data') term.write(msg.data)
         if (msg.type === 'reset') term.write('\x1bc')
-        if (msg.type === 'error') setStatus(msg.message)
+        if (msg.type === 'error') {
+          if (endRequested.current) {
+            endRequested.current = false
+            setShellState('connected')
+          }
+          setStatus(msg.message)
+        }
         if (msg.type === 'exit') {
           ended = true
           setConfirming(false)
-          onShellChange()
+          queryClient.setQueryData<ListTerminalsResponse>(['terminals'], list => list && ({
+            workspaceIds: list.workspaceIds.filter(id => id !== workspace.id),
+          }))
+          refreshTerminals()
           setShellState('exited')
           setStatus(`Shell exited (${msg.code})`)
+          if (endRequested.current) {
+            endRequested.current = false
+            collapseEnded()
+          }
         }
       }
       ws.onclose = event => {
-        if (!ended) onShellChange()
+        if (!ended) refreshTerminals()
         if (disposed || ended) return
         setConfirming(false)
+        if (endRequested.current) {
+          endRequested.current = false
+          setShellState('close-unconfirmed')
+          setStatus('Connection lost before shell exit was confirmed')
+          return // 自动重连会重新创建可能已经结束的 shell。
+        }
         setShellState('disconnected')
         if (event.code === 1011) return
         if (++failures > 5) { setStatus('Connection lost'); return }
@@ -124,7 +148,7 @@ export default function TerminalPanel({ workspace, onHide, onEnd, onShellChange 
       terminal.current = null
       term.dispose()
     }
-  }, [workspace.id, attempt, onShellChange])
+  }, [workspace.id, attempt, queryClient])
 
   function restart() {
     setShellState('disconnected')
@@ -139,7 +163,11 @@ export default function TerminalPanel({ workspace, onHide, onEnd, onShellChange 
       {confirming ? <div key="confirm" ref={confirmation} className={`${icons.topbarActions} ${styles.confirm}`} role="group" aria-label="End shell for all connected tabs?">
         <span>End shell?</span>
         <button type="button" className={styles.end} title="End shell for all connected tabs" onClick={() => {
-          if (send({ type: 'close' })) onEnd()
+          if (endRequested.current || !send({ type: 'close' })) return
+          endRequested.current = true
+          setConfirming(false)
+          setShellState('closing')
+          setStatus('Ending shell…')
         }}>End</button>
         <button type="button" autoFocus onClick={() => {
           setConfirming(false)
@@ -150,10 +178,10 @@ export default function TerminalPanel({ workspace, onHide, onEnd, onShellChange 
           send({ type: 'clear' })
           terminal.current?.focus()
         }}><Eraser size={16} /></button>
-        {shellState === 'exited'
-          ? <button type="button" className={icons.button} aria-label="Restart shell" title="Restart shell for this project" onClick={restart}><RotateCw size={16} /></button>
+        {shellState === 'exited' || shellState === 'close-unconfirmed'
+          ? <button type="button" className={icons.button} aria-label={shellState === 'exited' ? 'Restart shell' : 'Reconnect terminal'} title={shellState === 'exited' ? 'Restart shell for this project' : 'Reconnect terminal'} onClick={restart}><RotateCw size={16} /></button>
           : <button type="button" className={icons.button} data-danger aria-label="Close shell" title="Close shell for all connected tabs" disabled={shellState !== 'connected'} onClick={() => setConfirming(true)}><Trash2 size={16} /></button>}
-        <button type="button" className={icons.button} aria-label="Hide terminal" title="Hide terminal" onClick={onHide}><ChevronDown size={16} /></button>
+        <button type="button" className={icons.button} aria-label="Hide terminal" title="Hide terminal" disabled={shellState === 'closing'} onClick={onHide}><ChevronDown size={16} /></button>
       </div>}
     </header>
     <div className={styles.viewport} ref={host} />

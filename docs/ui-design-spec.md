@@ -204,7 +204,7 @@ Room 输入框底栏在 Skill 与 Workflows 之间放置 Members 图标。Member
 - 桌面（≥1024px）从 Projects 项目行、会话或项目 Room 输入框的 SquareTerminal 图标切换终端，入口选中态跟随当前可见面板。面板收起且该项目仍有 Shell 运行时，图标右上角显示 6px 的 `--running` 蓝点，tooltip 与无障碍名称追加 `(running)`。面板停靠在输入框下方，横跨主区与右栏，左导航保持全高。
 - 同一项目的 Room 和各会话按 `workspaceId` 共享展开状态和后台 Shell。切换项目时按目标项目的展开状态显示，切回已展开的项目时重新连接并回放输出。Global Room、Inbox、Todos、Settings、Automations 等无项目归属的页面隐藏终端。Projects 页可临时展开一个项目终端，离页即清除临时选择，各项目原有展开状态保留。
 - 终端顶缘沿用侧栏的 6px 拖拽热区，默认高 300px，拖动下限 160px，高度始终受视口的 65% 限制。浏览器记住拖动高度。工具栏左侧显示项目别名与连接状态，右侧使用 28×28px 按钮、16px 图标，每项提供 tooltip 和无障碍名称。运行时依次为 Eraser（Clear，清屏后焦点回到终端）、Trash2（Close shell，危险悬停态）、ChevronDown（Hide，收起面板）。收起、切页和切至窄屏（≤1023px）时，Shell 在后台继续运行。Esc 交给终端。
-- 点击 Trash2 后，顶栏右侧原地显示 `End shell?`、危险色 End 和 Cancel。点击 Cancel、点到确认区外或约 5 秒无操作即恢复图标。点击 End 会结束所有标签页共享的 Shell，立即收起当前面板，并清除本标签页对该项目的展开状态。在终端输入 `exit`、进程自行退出或其他标签页结束 Shell 时，已打开的面板保留最后输出，显示退出状态和 RotateCw（Restart shell）。
+- 点击 Trash2 后，顶栏右侧原地显示 `End shell?`、危险色 End 和 Cancel。点击 Cancel、点到确认区外或约 5 秒无操作即恢复图标。点击 End 会结束所有标签页共享的 Shell。收到退出确认后清除运行徽标，收起发起关闭的面板，并清除本标签页对该项目的展开状态。关闭失败时保留面板并显示错误；等待退出时断线可手动重连。在终端输入 `exit`、进程自行退出或其他标签页结束 Shell 时，已打开的面板保留最后输出，显示退出状态和 RotateCw（Restart shell）。
 - Files 工具栏和目录行提供 Upload 图标。拖动文件或文件夹时高亮目标，文件树上方显示上传状态；覆盖确认展示完整相对路径及 Replace / Skip。
 
 ## Codex 模型与思考等级（2026-09-23）
