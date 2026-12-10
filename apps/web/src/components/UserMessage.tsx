@@ -13,6 +13,25 @@ function isImageAttachment(attachment: Attachment) {
   return mime.startsWith('image/') || (mime === 'application/octet-stream' && isOutputImagePath(attachment.name))
 }
 
+export function MessageAttachments({ attachments }: { attachments: Attachment[] }) {
+  if (!attachments.length) return null
+  const imageAttachments = attachments.filter(isImageAttachment)
+  const images = imageAttachments.map(({ id, name }) => ({ url: api.attachmentUrl(id), name, downloadUrl: api.attachmentUrl(id, true) }))
+  return (
+    <div className={styles.images}>
+      {attachments.map((a) => isImageAttachment(a) ? (
+        <button key={a.id} type="button" className={styles.thumb} title={a.name} onClick={() => showImages(images, imageAttachments.indexOf(a))}>
+          <img src={api.attachmentUrl(a.id)} alt={a.name} loading="lazy" />
+        </button>
+      ) : (
+        <button key={a.id} type="button" className={styles.attachment} title={a.name} onClick={() => showAttachment(a.id, a.name)}>
+          <File size={15} /><code>{a.name}</code><small>{formatAttachmentSize(a.size)}</small>
+        </button>
+      ))}
+    </div>
+  )
+}
+
 /** skill：开头 $name 已确认是 skill 时传入，渲染成标签 */
 export function UserMessage({ text, attachments, source, workflow, at, skill, room }: { text: string; attachments: Attachment[]; source?: MessageSource; workflow?: InlineWorkflow; at: string; skill?: string; room?: boolean }) {
   const config = workflow?.kind === 'coordinate' ? workflow.config : undefined
@@ -20,8 +39,6 @@ export function UserMessage({ text, attachments, source, workflow, at, skill, ro
     ? ['Coordinate', coordinateStopLabels[config.stopAt], config.stopAt === 'execute' && coordinateGitLabels[config.gitPolicy ?? 'keep']].filter(Boolean).join(' · ')
     : workflow?.kind === 'clarify' ? 'Clarify' : 'Simplify project'
   const body = config?.constraints ? `${text}\n\nConstraints: ${config.constraints}` : text
-  const imageAttachments = attachments.filter(isImageAttachment)
-  const images = imageAttachments.map(({ id, name }) => ({ url: api.attachmentUrl(id), name, downloadUrl: api.attachmentUrl(id, true) }))
   return (
     <div className={styles.row}>
       <div className={styles.meta}>
@@ -47,19 +64,7 @@ export function UserMessage({ text, attachments, source, workflow, at, skill, ro
       </div>
       <div className={styles.bubble}>
         {workflow && <span className={styles.workflow}>{label}</span>}
-        {attachments.length > 0 && (
-          <div className={styles.images}>
-            {attachments.map((a) => isImageAttachment(a) ? (
-              <button key={a.id} type="button" className={styles.thumb} title={a.name} onClick={() => showImages(images, imageAttachments.indexOf(a))}>
-                <img src={api.attachmentUrl(a.id)} alt={a.name} loading="lazy" />
-              </button>
-            ) : (
-              <button key={a.id} type="button" className={styles.attachment} title={a.name} onClick={() => showAttachment(a.id, a.name)}>
-                <File size={15} /><code>{a.name}</code><small>{formatAttachmentSize(a.size)}</small>
-              </button>
-            ))}
-          </div>
-        )}
+        <MessageAttachments attachments={attachments} />
         {body && (
           <div className={styles.text}>
             {room && skill && <span className={styles.skill}>${skill}</span>}

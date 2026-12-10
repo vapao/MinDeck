@@ -591,7 +591,7 @@ app.addHook('onClose', async () => {
   try {
     await terminals.close();
   } finally {
-    rooms.close();
+    await rooms.close();
     hub.close();
     store.close();
   }

@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, statSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { defaultRoomReviewer, defaultRoomWorker, roomLeadRole, roleOverrides, type RoleConfig, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomActivity, roomPath, roomMention, roomProviders, roomSpeakers, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session, type Settings } from '@mindeck/shared';
+import { defaultRoomReviewer, defaultRoomWorker, roomLeadRole, roleOverrides, type RoleConfig, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomActivity, roomPath, roomMention, roomProviders, roomSpeakers, type Attachment, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session, type Settings } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import type { Store } from './store/db';
 import { listChanges, listEntries, scoutChangesContext } from './changes';
 import { boundedContext, reviewInstructions, reviewTitles } from './review';
 import { batchKey, reviewPrompt, synthesisPrompt, projectBrief, projectInstructions, roomReviewSchema } from './room-workflows';
 import { inspectFile } from './output-files';
+import { artifactWorkspace, collectTaskImages, splitArtifactFooter, taskTempDir } from './room-artifacts';
 import type { AttachmentStore } from './store/attachments';
 
 type Hub = ReturnType<typeof createHub>;
@@ -102,6 +104,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
   const deferred = new Map<RoomProvider, Array<() => void>>();
   const listeners = new Set<(msg: RoomServerMessage) => void>();
   const watched = new Map<string, () => void>();
+  const settling = new Map<number, Promise<void>>();
   const tasks = new Map(store.openRoomTasks(topicId).map((entry) => [entry.sessionId!, entry]));
   const stateKey = (key: string) => roomId === globalRoomId ? `room.${key}` : `room.${roomId}.${key}`;
   type Batch = { cancelled: boolean; user: RoomEntry<'user'>; lead: RoomProvider; pending: Set<RoomProvider>; replies: Map<RoomProvider, string>; failed: RoomProvider[] };
@@ -234,7 +237,9 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     return session;
   }
 
-  function speak(provider: RoomProvider, through: number, user?: RoomEntry<'user'>, fileText = '', speakers: RoomProvider[] = [], synthesis?: { seq: number; replies: Map<RoomProvider, string> }) {
+  function speak(provider: RoomProvider, deliverySeq: number, entry: RoomEntry<'user' | 'task.completed'>, fileText = '', speakers: RoomProvider[] = [], synthesis?: { seq: number; replies: Map<RoomProvider, string> }) {
+    const through = entry.seq;
+    const user = entry.kind === 'user' ? entry : undefined;
     if (through <= 0) return;
     const member = store.roomMembers(topicId).find((m) => m.provider === provider);
     let session = member && hub.getSession(member.sessionId);
@@ -254,7 +259,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const cold = !session || shouldRotate(session, overflow, kind, previous);
     if (deferred.has(provider) || (session && cold && (busy(session) || hub.pendingRequests(session.id).length))) {
       const pending = deferred.get(provider) ?? [];
-      pending.push(user ? () => speak(provider, through, user, fileText, speakers, synthesis) : () => wakeLead(through));
+      pending.push(user ? () => speak(provider, through, user, fileText, speakers, synthesis) : () => wakeLead(deliverySeq));
       deferred.set(provider, pending);
       return;
     }
@@ -262,7 +267,10 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     const target = session;
     const history = cold ? coldRoomHistory(store, topicId, cutoff, kind === 'lead') : delta.text;
     const alreadyReviewed = synthesis && !cold && previous >= through;
-    const request = alreadyReviewed ? synthesisPrompt : user ? `[用户 #${through}] ${user.payload.text}` : `请核对第 ${through} 条任务结果，按当前约定继续处理。`;
+    const taskImages = entry.kind === 'task.completed' ? entry.payload.attachments ?? [] : [];
+    const textOnly = taskImages.length > 0 && target.provider === 'deepseek' && target.model === 'deepseek-v4-pro';
+    const request = alreadyReviewed ? synthesisPrompt : user ? `[用户 #${through}] ${user.payload.text}` : `请核对第 ${through} 条任务结果，按当前约定继续处理。` +
+      (textOnly ? `附带 ${taskImages.length} 张图片，可在任务卡查看。` : '');
     const memory = roomId === globalRoomId ? '' : '当前项目记忆\n' + (listMemories().map((m) => `- [${m.id}] ${m.text}`).join('\n') || '(empty)');
     const projectRoom = roomId !== globalRoomId;
     const roomInstructions = projectRoom ? settings.roomInstructions : '';
@@ -288,7 +296,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       fileText,
     ].filter(Boolean).join('\n\n');
     try {
-      hub.sendMessage(target.id, synthesis ? synthesisPrompt : user?.payload.text ?? request, user?.payload.attachments.map((a) => a.id) ?? [],
+      hub.sendMessage(target.id, synthesis ? synthesisPrompt : user?.payload.text ?? request, (user?.payload.attachments ?? (textOnly ? [] : taskImages)).map(a => a.id),
         user && !synthesis ? 'user' : 'agent', prompt, undefined, { attachmentOwner: 'room' });
       deliveredMemory.set(provider, memory);
       store.transaction(() => {
@@ -318,10 +326,15 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
 
   function wakeLead(seq: number) {
     const { lead } = config();
-    if (!released && lead && boundWorkspace() && seq > (store.getState<number>(receiptKey) ?? 0)) speak(lead, seq);
+    const delivered = store.getState<number>(receiptKey) ?? 0;
+    if (released || !lead || !boundWorkspace() || seq <= delivered) return;
+    for (const result of store.roomResults(topicId, delivered, seq)) {
+      speak(lead, seq, result);
+      if (store.getState<number>(receiptKey) !== result.seq) break;
+    }
   }
 
-  function finish(start: RoomEntry<'task.started'>, session: Session, outcome: 'completed' | 'interrupted' | 'failed', summary: string) {
+  function finish(start: RoomEntry<'task.started'>, session: Session, outcome: 'completed' | 'interrupted' | 'failed', summary: string, paths: string[] = []) {
     const { mode, workspace, alias } = start.payload;
     if (summary.length > 6000) {
       const notice = `\n\n[结果已截断，全文见 sessionId=${session.id}]\n\n`;
@@ -330,16 +343,26 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     // 先解除订阅，避免作废卡片的事件重入结算。恢复任务时也先作废，再写完成记录。
     unwatch(session.id);
     if (outcome !== 'completed') hub.expirePendingRequests(session.id);
-    const end = store.appendRoomEntry(topicId, 'task.completed', { mode, workspace, alias, startedSeq: start.seq, outcome, summary }, session, actualModel(session));
-    tasks.delete(session.id);
-    publish(end);
-    changed();
-    // 回调按 Room 当前成员游标投递，派工时的 Lead 可能已经换过线程。
-    wakeLead(end.seq);
+    function publishResult(files: Attachment[]) {
+      const end = store.appendRoomEntry(topicId, 'task.completed', { mode, workspace, alias, startedSeq: start.seq, outcome, summary, ...(files.length > 0 && { attachments: files }) }, session, actualModel(session));
+      tasks.delete(session.id);
+      publish(end);
+      changed();
+      // 回调按 Room 当前成员游标投递，派工时的 Lead 可能已经换过线程。
+      wakeLead(end.seq);
+      if (mode === 'execute') {
+        return rm(taskTempDir(start), { recursive: true, force: true }).catch(error => console.warn(`Room task #${start.seq}: temp cleanup failed`, error));
+      }
+    }
+    const done = paths.length ? collectTaskImages(start, paths, attachments).then(publishResult) : publishResult([]);
+    if (done) {
+      settling.set(start.seq, done);
+      void done.finally(() => settling.delete(start.seq));
+    }
   }
 
   function settleTask(session: Session, start: RoomEntry<'task.started'>) {
-    if (busy(session)) return;
+    if (busy(session) || settling.has(start.seq)) return;
     const boundary = start.payload.afterEventSeq ?? 0;
     const turn = store.latestEvent(session.id, 'turn.started');
     const started = turn !== undefined && turn.seq > boundary;
@@ -349,7 +372,9 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     if (outcome === 'completed' && hub.pendingRequests(session.id).length) return;
     const reply = started ? events.findLast((e) => e.type === 'message.completed')?.payload.text ?? '' : '';
     if (outcome === 'completed' && !reply.trim()) return finish(start, session, 'failed', emptyReplySummary(events));
-    finish(start, session, outcome, end?.type === 'error' || end?.type === 'turn.failed' ? end.payload.message : reply);
+    const { summary, paths } = start.payload.mode === 'review' ? { summary: reply, paths: [] } : splitArtifactFooter(reply);
+    const report = end?.type === 'error' || end?.type === 'turn.failed' ? end.payload.message : summary;
+    finish(start, session, outcome, report, paths);
   }
 
   function publishReply(s: Session, message: EventPayloads['message.completed'], stats?: EventPayloads['turn.completed']) {
@@ -453,7 +478,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       const user = intent ? store.appendRoomEntry(topicId, 'user', { text: intent, attachments: [] }) : undefined;
       const session = sessionId !== undefined ? reusableWorker(sessionId, project, mode, provider) : hub.createSession(provider, project.path, { ...overrides, roomId, topicId, parentId: caller, roomKind: readonly ? 'scout' : 'execute', ...(readonly && { permissionMode: 'approval' }) });
       const label = title?.trim() || goal.slice(0, 80);
-      const entry = store.appendRoomEntry(topicId, 'task.started', { mode, workspace: project.path, alias: project.alias, title: label, goal, afterEventSeq: store.lastSeq(session.id) }, session);
+      const canonical = mode !== 'review' && artifactWorkspace(project.path);
+      const entry = store.appendRoomEntry(topicId, 'task.started', { mode, workspace: project.path, ...(canonical && canonical !== project.path && { artifactWorkspace: canonical }), alias: project.alias, title: label, goal, afterEventSeq: store.lastSeq(session.id) }, session);
       store.linkRoomTask(session.id, entry.seq);
       store.setSessionTitle(session.id, label);
       return { start: entry, user };
@@ -468,6 +494,9 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
         mode === 'scout' && '只读调查。用不超过 1500 字总结发现，保留文件路径、行号与依据。',
         mode === 'review' && '独立只读审核当前工作区相对 HEAD 的未提交改动。在最后一条回复中汇总完整评审，待决定项交回 Room，无需向用户提问。',
         mode === 'review' && reviewInstructions.code,
+        mode !== 'review' && '仅当任务明确要求回传图片或截图时，可引用本次工作区内已有图片' +
+          (mode === 'execute' ? `，也可按需创建本次临时目录并存图：${taskTempDir(start)}` : '') +
+          '。在最终回复末尾逐行列出 ATTACHMENT: <图片绝对路径>，最多 5 张。',
         mode === 'execute' && '在已有授权内，若执行范围或方案需要确认，不要发非阻塞异步问答卡。请在最终回复中写明问题和建议，结束本轮，等待答复。',
         mode === 'scout' && provider === 'codex' && '可读取本地文件，也可联网核查任务涉及的接口、数据库和日志。仅执行无副作用的 GET、SELECT 或日志读取，严禁任何写入或状态变更。受沙箱阻塞时，报告具体操作与错误。',
         readonly && provider !== 'codex' && '你没有终端命令执行权限。严禁调用 run_command、Bash 等命令执行工具、写文件或联网。',
@@ -522,6 +551,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     recover() {
       for (const member of store.roomMembers(topicId)) publishReplies(hub.getSession(member.sessionId));
       for (const start of [...tasks.values()]) {
+        if (settling.has(start.seq)) continue;
         const session = hub.getSession(start.sessionId!);
         watch(session);
         settleTask(session, start);
@@ -749,13 +779,15 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       listeners.add(send);
       return () => { listeners.delete(send); };
     },
-    close() {
+    async close() {
+      released = true;
       documentPermission = undefined;
       if (batch) clearBatch();
       deferred.clear();
       for (const stop of watched.values()) stop();
       watched.clear();
       listeners.clear();
+      await Promise.all(settling.values());
     },
   };
 }
@@ -878,6 +910,6 @@ export function createRooms(store: Store, hub: Hub, attachments: AttachmentStore
     },
     recover() { for (const roomId of roomIds()) for (const t of store.activeTopics(roomId)) get(roomId, t.id).recover(); },
     settingsChanged(wasPaused: boolean) { for (const room of rooms.values()) room.settingsChanged(wasPaused); },
-    close() { for (const room of rooms.values()) room.close(); },
+    async close() { await Promise.all(Array.from(rooms.values(), room => room.close())); },
   };
 }

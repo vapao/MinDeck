@@ -651,8 +651,8 @@ export type RoomTask = { mode: RoomTaskMode; workspace: string; alias: string };
 export type RoomPayloads = {
   user: { text: string; attachments: Attachment[]; workflow?: 'clarify'; newProject?: Pick<RoomNewProject, 'hasExistingDocs' | 'reviewer'> };
   assistant: { messageId: string; text: string; durationMs: number | null; costUsd: number | null };
-  'task.started': RoomTask & { goal: string; title: string; afterEventSeq?: number };
-  'task.completed': RoomTask & { startedSeq: number; outcome: TurnEndReason | 'failed'; summary: string };
+  'task.started': RoomTask & { goal: string; title: string; afterEventSeq?: number; artifactWorkspace?: string };
+  'task.completed': RoomTask & { startedSeq: number; outcome: TurnEndReason | 'failed'; summary: string; attachments?: Attachment[] };
   error: { message: string };
 };
 export type RoomEntry<K extends keyof RoomPayloads = keyof RoomPayloads> = {

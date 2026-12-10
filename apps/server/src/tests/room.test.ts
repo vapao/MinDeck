@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, unlinkSync, symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, unlinkSync, symlinkSync, truncateSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ import { setImmediate } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { providerIds, roomMention, type ApprovalDecision, type PendingRequestBody, type UsageInfo, type RoomPayloads, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
+import { maxAttachmentBytes, providerIds, roomMention, type ApprovalDecision, type PendingRequestBody, type UsageInfo, type RoomPayloads, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
 import { geminiRoomPermission } from '../providers/gemini';
 import { quotaWindows } from '../providers/gemini/quota';
 import { createSkillLibrary } from '../skills';
@@ -20,6 +20,7 @@ import { codexPolicy, codexToolConfig, restrictedCodexRequest, verifyCodexPolicy
 import type { OutgoingMessage, StartOptions } from '../providers/types';
 import { createPush } from '../push';
 import { coldRoomHistory, createRoom, createRooms } from '../room';
+import { taskTempDir } from '../room-artifacts';
 import { createScheduler } from '../schedules';
 import { createServices } from '../services';
 import { createAttachmentStore } from '../store/attachments';
@@ -67,7 +68,7 @@ function fixture(t: TestContext, readQuota: () => Promise<UsageInfo[]> = async (
     onEvent({ type: 'message.completed', payload: { messageId: randomUUID(), text } });
     onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 25, costUsd: 0 } });
   };
-  t.after(async () => { await setImmediate(); rooms.close(); hub.close(); store.close(); if (!diskRoot) rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => { await setImmediate(); await rooms.close(); hub.close(); store.close(); if (!diskRoot) rmSync(root, { recursive: true, force: true }); });
   return { store, hub, rooms, room, live, reply, project, root, attachments, connect, push, skills };
 }
 
@@ -2697,4 +2698,147 @@ test('project lead todos use the bound workspace and interrupts require a dispat
   assert.ok(!(await interrupt(own.sessionId)).isError);
   local.configure({ lead: 'claude' });
   assert.equal((await interrupt(own.sessionId)).isError, true);
+});
+
+test('execute imports only verified task images, strips the footer before truncation and sends durable copies to the Lead', async t => {
+  const { rooms, store, project, root, attachments, live, reply } = fixture(t);
+  const room = rooms.get('w');
+  const other = project + '-other';
+  mkdirSync(project);
+  mkdirSync(other);
+  store.createWorkspace({ id: 'other', alias: 'Other', path: other, createdAt: new Date().toISOString() });
+  await room.send({ text: 'get screenshots' });
+  const lead = room.currentLead()!.sessionId;
+  assert.doesNotMatch(live.get(lead)!.sent[0].text, /ATTACHMENT:/);
+  const { sessionId } = await room.dispatch(lead, { mode: 'execute', workspace: other, goal: 'Return the images' });
+  const [start] = store.openRoomTasks(room.topicId);
+  const dir = taskTempDir(start);
+  assert.ok(live.get(sessionId)!.sent[0].text.includes(dir));
+  assert.equal(existsSync(dir), false);
+  mkdirSync(dir);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZHcAAAAASUVORK5CYII=', 'base64');
+  const images = [
+    [join(other, 'within workspace.bin'), png, 'image/png'],
+    [join(dir, 'jpeg'), Buffer.from('ffd8ffe000104a46494600', 'hex'), 'image/jpeg'],
+    [join(dir, 'image.webp'), Buffer.from('RIFF0000WEBPVP8 '), 'image/webp'],
+    [join(dir, 'old.gif'), Buffer.from('GIF87a'), 'image/gif'],
+    [join(dir, 'new.gif'), Buffer.from('GIF89a'), 'image/gif'],
+  ] as const;
+  for (const [path, data] of images) writeFileSync(path, data);
+  const outside = join(project, 'private.png');
+  writeFileSync(outside, png);
+  symlinkSync(outside, join(other, 'escape.png'));
+  symlinkSync(project, join(dir, 'escape-dir'));
+  writeFileSync(join(dir, 'fake.png'), 'RIFF0000WAVE');
+  writeFileSync(join(dir, 'large.png'), png);
+  truncateSync(join(dir, 'large.png'), maxAttachmentBytes + 1);
+  const invalid = [outside, join(other, 'escape.png'), join(dir, 'escape-dir/private.png'), dir, join(dir, 'fake.png'), join(dir, 'large.png')];
+  const warnings = t.mock.method(console, 'warn', () => {});
+  reply(lead, 'Waiting');
+  const report = 'Summary\nATTACHMENT: an example in prose\n' + 'Long report. '.repeat(600) + 'Conclusion';
+  const paths = [...invalid, ...images.map(([path]) => path), images[0][0]];
+  reply(sessionId, report + '\r\n\r\n' + paths.map(path => 'ATTACHMENT: ' + path).join('\r\n') + '\r\n');
+  room.recover();
+  await t.waitFor(() => assert.ok(!existsSync(dir)));
+  const ends = room.page().entries.filter(e => e.kind === 'task.completed');
+  assert.equal(ends.length, 1);
+  const { outcome, summary, attachments: files } = ends[0].payload;
+  assert.equal(outcome, 'completed');
+  assert.equal(summary.length, 6000);
+  assert.match(summary, /^Summary\nATTACHMENT: an example in prose/);
+  assert.match(summary, /Conclusion$/);
+  assert.equal(warnings.mock.callCount(), invalid.length + 1);
+  assert.deepEqual(files?.map(f => f.mimeType), images.map(([, , mime]) => mime));
+  for (const [i, file] of files!.entries()) {
+    assert.equal(file.sessionId, 'room');
+    assert.deepEqual(attachments.get(file.id), file);
+    assert.deepEqual(attachments.read(file), images[i][1]);
+    assert.ok(attachments.pathOf(file).startsWith(join(root, 'uploads', 'room') + '/'));
+  }
+  assert.deepEqual(live.get(lead)!.sent.at(-1)!.images, files!.map(f => ({ path: attachments.pathOf(f), mimeType: f.mimeType })));
+  assert.deepEqual(readFileSync(outside), png);
+  assert.deepEqual(readFileSync(images[0][0]), png);
+});
+
+test('failed and interrupted redispatches remove only their own execute directory, including a symlink root', async t => {
+  const { rooms, store, project, hub, live, reply } = fixture(t);
+  const room = rooms.get('w');
+  mkdirSync(project);
+  const original = join(project, 'original.gif');
+  writeFileSync(original, 'GIF89a');
+  await room.send({ text: 'delegate' });
+  const lead = room.currentLead()!.sessionId;
+  const { sessionId } = await room.dispatch(lead, { mode: 'execute', goal: 'Return an image' });
+  const first = taskTempDir(store.openRoomTasks(room.topicId)[0]);
+  symlinkSync(project, first);
+  t.after(() => rmSync(first, { recursive: true, force: true }));
+  reply(sessionId, 'Completed');
+  await t.waitFor(() => assert.ok(!existsSync(first)));
+  const next = await room.dispatch(lead, { mode: 'execute', sessionId, goal: 'Return another image' });
+  const second = taskTempDir(store.openRoomTasks(room.topicId)[0]);
+  assert.equal(next.sessionId, sessionId);
+  assert.notEqual(first, second);
+  mkdirSync(second);
+  symlinkSync(original, join(second, 'original.gif'));
+  live.get(sessionId)!.options.onEvent({ type: 'turn.failed', payload: { message: 'Failed' } });
+  await t.waitFor(() => assert.ok(!existsSync(second)));
+  const last = await room.dispatch(lead, { mode: 'execute', goal: 'Return another image' });
+  const third = taskTempDir(store.openRoomTasks(room.topicId)[0]);
+  mkdirSync(third);
+  writeFileSync(join(third, 'partial'), 'pending');
+  await hub.interrupt(last.sessionId);
+  await t.waitFor(() => assert.ok(!existsSync(third)));
+  assert.deepEqual(room.page().entries.filter(e => e.kind === 'task.completed').map(e => e.payload.outcome), ['completed', 'failed', 'interrupted']);
+  assert.equal(readFileSync(original, 'utf8'), 'GIF89a');
+});
+
+test('scout accepts only its workspace and recovery replays persisted images to the current Lead, with a text fallback for DeepSeek Pro', async t => {
+  const { rooms, store, hub, attachments, project, root, live, reply } = fixture(t);
+  const room = rooms.get('w');
+  mkdirSync(project);
+  const file = join(project, 'view.gif');
+  writeFileSync(file, 'GIF89a');
+  await room.send({ text: 'delegate' });
+  const lead = room.currentLead()!.sessionId;
+  reply(lead, 'Waiting');
+  const { sessionId } = await room.dispatch(lead, { mode: 'scout', goal: 'Return an existing image' });
+  const [start] = store.openRoomTasks(room.topicId);
+  assert.doesNotMatch(live.get(sessionId)!.sent[0].text, /mindeck-room-artifacts/);
+  const otherDir = taskTempDir(start);
+  mkdirSync(otherDir);
+  t.after(() => rmSync(otherDir, { recursive: true, force: true }));
+  const other = join(otherDir, 'other.gif');
+  writeFileSync(other, 'GIF89a');
+  t.mock.method(console, 'warn', () => {});
+  reply(sessionId, `ATTACHMENT: ${other}\nATTACHMENT: ${file}`);
+  await t.waitFor(() => assert.equal(store.openRoomTasks(room.topicId).length, 0));
+  const result = room.page().entries.find(e => e.kind === 'task.completed')!;
+  const [image] = result.payload.attachments!;
+  assert.equal(result.payload.attachments!.length, 1);
+  assert.equal(result.payload.summary, '');
+  assert.equal(existsSync(other), true);
+  unlinkSync(file);
+  await room.close();
+  const recovered = createRoom(store, hub, attachments, join(root, 'room'), 'w');
+  t.after(() => recovered.close());
+  const receipt = `room.${room.topicId}.lastDeliveredResult`;
+  store.deleteState(receipt);
+  recovered.configure({ lead: 'gemini' });
+  recovered.recover();
+  recovered.recover();
+  const sent = live.get(recovered.currentLead()!.sessionId)!.sent;
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].images, [{ path: attachments.pathOf(image), mimeType: image.mimeType }]);
+  assert.equal(store.getState(receipt), result.seq);
+
+  const settings = hub.settings();
+  hub.updateSettings({ ...settings, deepseek: { ...settings.deepseek, apiKey: 'test', model: 'deepseek-v4-pro' } });
+  recovered.configure({ lead: 'deepseek' });
+  store.deleteState(receipt);
+  recovered.recover();
+  const fallback = live.get(recovered.currentLead()!.sessionId)!.sent[0];
+  assert.deepEqual(fallback.images, []);
+  assert.match(fallback.text, /附带 1 张图片，可在任务卡查看/);
+  assert.equal(store.getState(receipt), result.seq);
 });

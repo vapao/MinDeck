@@ -7,6 +7,7 @@ import { navigate } from '../router'
 import { useDiscardChange } from './ChangesPanel'
 import { showDiff } from './FilePreview'
 import { ContentDialog } from './Dialog'
+import { MessageAttachments } from './UserMessage'
 import { AssistantMessage } from './AssistantMessage'
 import { LiveElapsed } from './TurnRow'
 import { formatElapsed } from './useElapsed'
@@ -52,6 +53,7 @@ export function RoomTaskCard({ draftKey, start, end, worker, pending }: Props) {
       {!title && !expanded && goal && <strong className={styles.goalPreview}>{goal}</strong>}
       {!expanded && reason && <p className={styles.failurePreview}>{reason}</p>}
       {expanded && detailGoal && <p>{detailGoal}</p>}
+      {end?.payload.attachments && <MessageAttachments attachments={end.payload.attachments} />}
       {expanded && summary && <AssistantMessage sessionId={id} draftKey={draftKey} text={summary} streaming={false} />}
     </div>
     <div className={styles.actions}>

@@ -567,6 +567,10 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
     hasRoomReply(topicId: string, id: string, messageId: string) {
       return !!db.prepare("SELECT 1 FROM room_entries WHERE topic_id=? AND kind='assistant' AND session_id=? AND json_extract(payload,'$.messageId')=?").get(topicId, id, messageId);
     },
+    roomResults(topicId: string, after: number, through: number) {
+      return db.prepare("SELECT * FROM room_entries WHERE topic_id=? AND kind='task.completed' AND seq>? AND seq<=? ORDER BY seq")
+        .all(topicId, after, through).map(row => roomEntry(row) as RoomEntry<'task.completed'>);
+    },
     lastRoomResultSeq(topicId: string) {
       return Number(db.prepare("SELECT max(seq) AS seq FROM room_entries WHERE topic_id=? AND kind='task.completed'").get(topicId)!.seq);
     },

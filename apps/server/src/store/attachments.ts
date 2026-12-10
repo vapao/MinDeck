@@ -34,13 +34,13 @@ export function createAttachmentStore(store: Store, root: string) {
   }
 
   return {
-    async saveStream(sessionId: string, name: string, mime: string, stream: Readable & { truncated: boolean }) {
+    async saveStream(sessionId: string, name: string, mime: string, stream: Readable & { truncated?: boolean }) {
       const { attachment, ext, path, mode } = prepare(sessionId, name, mime);
       const output = createWriteStream(path, { mode });
       try {
         // multipart 已限制写入的字节数。截断流也会正常结束，必须在入库前另查标记。
         await pipeline(stream, output);
-        checkSize(output.bytesWritten, stream.truncated);
+        checkSize(output.bytesWritten, stream.truncated === true);
         attachment.size = output.bytesWritten;
         store.createAttachment(attachment, ext);
         return attachment;
