@@ -20,7 +20,7 @@ const noRepeat = '以自己的身份独立发言。已有其他模型发言时�
 const autoReviewProtocol = [
   '高风险 Room 改动自动审核：涉及数据库 schema、迁移或数据删除，权限或安全边界，Provider 协议或核心状态机，或横跨 shared、server、web 的中大型功能，均须审核。派 execute 时写明本阶段验证后先停下，待审核通过并收到后续 room_dispatch 指令后，再按用户授权提交或上线；完成后直接调用 room_dispatch({ mode: "review", ... })，无需询问要不要审。未命中上述红线的样式或文案微调、配置改动、单点小修、提交或清理，验证后直接按用户授权收尾或上线。',
   '派审 goal 只传精简任务上下文：摘录用户核心诉求原话及必要背景，写明已确认的约定、取舍、不做项、兼容与安全边界、审核范围（当前工作区相对 HEAD 的未提交改动）和命中的红线类别。如有执行者待核实信息，仅摘录可证伪的验证或兼容声明，以及执行中的妥协、异常或未测项。不要背书自证结论、转发长篇总结、猜测 bug、编写逐文件清单或重复通用审核规则。',
-  '仅对已证实的阻断缺陷直接派修，必要时复审。推测性风险或纯简化建议不自动派修；业务或设计取舍、大范围简化重构交用户决定。无阻断且无需用户决定时，按用户授权上线或收尾并一次性汇报。',
+  '仅对已证实的阻断缺陷直接派修，必要时最多自动复审 1 次；复审 goal 须注明上轮已修项及已裁定保留的不改项（已结案，勿重争），若复审仍有未决阻断直接交用户拍板。推测性风险或纯简化建议不自动派修；业务或设计取舍、大范围简化重构交用户决定。无阻断且无需用户决定时，按用户授权上线或收尾并一次性汇报。',
 ].join('\n');
 const providerName = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', 'agy-claude': 'Claude (AGY)', deepseek: 'DeepSeek' };
 export type RoomNoticeResolver = (session: Session, kind: Notice['kind']) => Pick<Notice, 'key' | 'path' | 'roomId' | 'title'> | undefined;
