@@ -106,7 +106,10 @@ export function createNormalizer(resumed: boolean) {
       case 'result': {
         const wasInterrupting = interrupting;
         interrupting = false;
-        if (m.subtype === 'success') {
+        // SDK 的 success 也可能包装上游 API 错误。
+        if (m.subtype === 'success' && m.is_error) {
+          turnEnd = { type: 'turn.failed', payload: { message: m.result || 'Claude API error' } };
+        } else if (m.subtype === 'success') {
           turnEnd = { type: 'turn.completed', payload: { reason: 'completed', durationMs: m.duration_ms, costUsd: m.total_cost_usd } };
         } else if (wasInterrupting && m.subtype === 'error_during_execution') {
           // interrupt 后 SDK 返回 error_during_execution（AGENTS.md 规则 3），是用户中断而不是错误

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { defaultRoomReviewer, defaultRoomWorker, roomLeadRole, roleOverrides, type RoleConfig, globalRoomId, getProviderUnavailableReason, isAcpProvider, maxAttachmentsPerMessage, roomActivity, roomPath, roomMention, roomProviders, roomSpeakers, type Attachment, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session, type Settings } from '@mindeck/shared';
+import { defaultRoomReviewer, defaultRoomWorker, roomLeadRole, roleOverrides, type RoleConfig, globalRoomId, getProviderUnavailableReason, isAcpProvider, isCompactCommand, maxAttachmentsPerMessage, roomActivity, roomPath, roomMention, roomProviders, roomSpeakers, type Attachment, type AgentEvent, type EventPayloads, type Notice, type RoomConfig, type UpdateRoomConfigBody, type RoomDispatchBody, type RoomEntry, type RoomMessageBody, type RoomMessageResponse, type Workspace, type RoomReviewBody, type RoomProvider, type RoomServerMessage, type RoomState, type RoomSummary, type Session, type Settings } from '@mindeck/shared';
 import { HubError, type createHub } from './hub';
 import type { Store } from './store/db';
 import { listChanges, listEntries, scoutChangesContext } from './changes';
@@ -122,6 +122,7 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     if (batch || (roomWide && store.activeTopics(roomId).some(t => store.getState(batchKey(t.id))))) throw new HubError(409, 'Wait for the review batch to finish');
   }
   const receiptKey = 'room.' + topicId + '.lastDeliveredResult';
+  const steerKey = (startedSeq: number) => `room.${topicId}.steered.${startedSeq}`;
   const latestResult = () => store.lastRoomResultSeq(topicId);
   const deliveredMemory = new Map<RoomProvider, string>();
   const requireAvailable = hub.requireAvailable;
@@ -288,10 +289,16 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       (cold || deliveredMemory.get(provider) !== memory) && memory,
       noRepeat,
       '以下按序号区分用户发言、模型建议与后台任务结果。', history,
-      ...[...tasks.values()].filter((t) => t.seq <= through).map((t) => `[任务 #${t.seq} 进行中] ${t.payload.alias} · ${t.payload.title}`),
+      projectRoom && kind === 'lead' && tasks.size > 0 && '仅对本话题正式派出、运行中且无待处理审批或用户请求的 scout 或 execute，用 room_steer({sessionId,message}) 补充非紧急要求。不得扩大授权或干预独立审核。返回仅表示已提交，不保证送达或执行，可能没有单独回调。必须立即停止上线或危险操作时，直接用 interrupt 并核实现场。空闲后用 room_dispatch 续派。',
+      ...[...tasks.values()].filter((t) => t.seq <= through).map((t) => {
+        const target = kind === 'lead' ? ` ${t.payload.mode} ${t.provider} ${store.getSession(t.sessionId!)?.status} sessionId=${t.sessionId}` : '';
+        return `[任务 #${t.seq} 进行中${target}] ${t.payload.alias} · ${t.payload.title}`;
+      }),
       speakers.length > 1 && `本轮同时发言的成员有 ${speakers.join('、')}。每位成员都会收到这条用户消息并独立回复。`,
       user?.payload.workflow === 'clarify' && '本轮先在群聊中直接提出最关键的澄清问题和待确认边界，等待用户回答。' + (projectRoom && kind === 'lead' ? '不要立即派工（room_dispatch）或修改代码。' : ''),
-      request, synthesis && !alreadyReviewed && synthesisPrompt,
+      request,
+      entry.kind === 'task.completed' && entry.payload.steered && '本任务执行期间收到过追加指令，请核对原始目标及追加要求是否均已完成。',
+      synthesis && !alreadyReviewed && synthesisPrompt,
       ...[...(synthesis?.replies ?? [])].filter(([p]) => !alreadyReviewed || p !== provider).map(([p, text]) => providerName[p] + '\n' + text),
       fileText,
     ].filter(Boolean).join('\n\n');
@@ -344,7 +351,14 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
     unwatch(session.id);
     if (outcome !== 'completed') hub.expirePendingRequests(session.id);
     function publishResult(files: Attachment[]) {
-      const end = store.appendRoomEntry(topicId, 'task.completed', { mode, workspace, alias, startedSeq: start.seq, outcome, summary, ...(files.length > 0 && { attachments: files }) }, session, actualModel(session));
+      // 结算后 Worker 可能在回调前被删除。将追加标记随结果持久化，同一事务清掉临时记录。
+      const end = store.transaction(() => {
+        const key = steerKey(start.seq);
+        const steered = store.getState<true>(key);
+        if (steered) store.deleteState(key);
+        return store.appendRoomEntry(topicId, 'task.completed', { mode, workspace, alias, startedSeq: start.seq, outcome, summary,
+          ...(steered && { steered }), ...(files.length > 0 && { attachments: files }) }, session, actualModel(session));
+      });
       tasks.delete(session.id);
       publish(end);
       changed();
@@ -479,7 +493,8 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       const session = sessionId !== undefined ? reusableWorker(sessionId, project, mode, provider) : hub.createSession(provider, project.path, { ...overrides, roomId, topicId, parentId: caller, roomKind: readonly ? 'scout' : 'execute', ...(readonly && { permissionMode: 'approval' }) });
       const label = title?.trim() || goal.slice(0, 80);
       const canonical = mode !== 'review' && artifactWorkspace(project.path);
-      const entry = store.appendRoomEntry(topicId, 'task.started', { mode, workspace: project.path, ...(canonical && canonical !== project.path && { artifactWorkspace: canonical }), alias: project.alias, title: label, goal, afterEventSeq: store.lastSeq(session.id) }, session);
+      const entry = store.appendRoomEntry(topicId, 'task.started', { mode, workspace: project.path, ...(canonical && canonical !== project.path && { artifactWorkspace: canonical }), alias: project.alias, title: label, goal,
+        afterEventSeq: store.lastSeq(session.id), ...(caller && { dispatchedByLead: true as const }) }, session);
       store.linkRoomTask(session.id, entry.seq);
       store.setSessionTitle(session.id, label);
       return { start: entry, user };
@@ -744,6 +759,29 @@ export function createRoom(store: Store, hub: Hub, attachments: AttachmentStore,
       else deferred.clear();
       await Promise.all(store.roomMembers(topicId).filter((m) => (!provider || provider === m.provider) && busy(hub.getSession(m.sessionId))).map((m) => hub.interrupt(m.sessionId)));
       return { ok: true };
+    },
+    steer(caller: string, sessionId: string, message: string) {
+      requireNoBatch();
+      const lead = store.getSession(caller);
+      if (!boundWorkspace() || lead?.roomKind !== 'lead' || lead.roomId !== roomId || lead.topicId !== topicId ||
+          currentLead()?.sessionId !== caller) throw new HubError(403, 'Only the current project Room lead can steer');
+      if (!message.trim() || message.includes('\0') || isCompactCommand(message.trimStart())) throw new HubError(400, 'Provide a non-empty task clarification, not a command');
+      const task = tasks.get(sessionId);
+      const worker = store.getSession(sessionId);
+      if (!task || !worker || worker.roomId !== roomId || worker.topicId !== topicId ||
+          worker.roomStartedSeq !== task.seq || settling.has(task.seq) ||
+          (worker.roomKind !== 'scout' && worker.roomKind !== 'execute') || task.payload.mode !== worker.roomKind ||
+          !task.payload.dispatchedByLead) {
+        throw new HubError(403, 'Only open scout or execute assignments dispatched by this Room topic can be steered');
+      }
+      if (worker.status !== 'running' || worker.archivedAt || hub.pendingRequests(sessionId).length) {
+        throw new HubError(409, 'Worker must be running without pending requests');
+      }
+      hub.sendMessage(sessionId, message, [], { sessionId: caller, via: 'room_steer' });
+      store.setState(steerKey(task.seq), true);
+      const turnSeq = store.latestEvent(caller, 'turn.started')?.seq;
+      if (turnSeq !== undefined) store.setState(`room.${topicId}.lastDispatch.${lead.provider}`, { sessionId: caller, turnSeq });
+      return { sessionId, startedSeq: task.seq, submitted: true, note: 'Delivery and execution are not guaranteed. There may be no separate callback.' };
     },
     async dispatch(caller: string, { sessionId, workspace, mode, goal, title, skills, provider: selected }: RoomDispatchBody) {
       if (roomId === globalRoomId) throw new HubError(403, 'Only project Rooms can dispatch');

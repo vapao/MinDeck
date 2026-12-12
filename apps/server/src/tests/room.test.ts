@@ -462,7 +462,7 @@ test('Room sessions are hidden from ordinary MCP but retained for idle updates a
   assert.ok(autoApprove.includes('send_message'));
   assert.ok(autoApprove.includes('interrupt'));
   assert.deepEqual((await leadClient.listTools()).tools.map((t) => t.name).sort(),
-    ['add_todo', 'create_schedule', 'create_service', 'delete_schedule', 'edit_doc', 'forget', 'get_service_log', 'get_session', 'get_skill', 'interrupt', 'list_schedules', 'list_services', 'list_workspaces', 'read_doc', 'remember', 'restart_service', 'room_dispatch', 'search_room_history', 'start_service', 'stop_service', 'update_schedule', 'update_service', 'write_doc']);
+    ['add_todo', 'create_schedule', 'create_service', 'delete_schedule', 'edit_doc', 'forget', 'get_service_log', 'get_session', 'get_skill', 'interrupt', 'list_schedules', 'list_services', 'list_workspaces', 'read_doc', 'remember', 'restart_service', 'room_dispatch', 'room_steer', 'search_room_history', 'start_service', 'stop_service', 'update_schedule', 'update_service', 'write_doc']);
   reply(worker.sessionId, 'done');
   reply(lead.id, 'verified');
 });
@@ -796,7 +796,7 @@ test('Room provider adapters authorize schedule and service management only for 
   const mcp = mindeckMcpFor('http://localhost:0/mcp', 'id');
   for (const kind of ['lead', 'advisor', 'scout'] as const) {
     const codex = codexToolConfig(kind, mcp, [], 'w')['mcp_servers.mindeck'] as { enabled_tools: string[]; tools: Record<string, { approval_mode: string }> };
-    for (const name of ['create_service', 'update_service', 'start_service', 'stop_service', 'restart_service', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule']) {
+    for (const name of ['room_steer', 'create_service', 'update_service', 'start_service', 'stop_service', 'restart_service', 'list_schedules', 'create_schedule', 'update_schedule', 'delete_schedule']) {
       assert.equal(codex.enabled_tools.includes(name), kind === 'lead');
       assert.equal(codex.tools[name]?.approval_mode === 'approve', kind === 'lead');
       assert.equal(claudeRoomPermission(kind, 'mcp__mindeck__' + name, 'w'), kind === 'lead');
@@ -2331,6 +2331,209 @@ test('MCP validates interval changes before approval and persists the anchor sho
   assert.ok(!(await update).isError);
   assert.equal(store.getSchedule(task.id)?.time, time);
   assert.equal(store.getSchedule(task.id)?.anchorDate, undefined);
+});
+
+const steerReminder = '本任务执行期间收到过追加指令，请核对原始目标及追加要求是否均已完成。';
+
+for (const provider of providerIds) test(`room_steer uses ordinary send for ${provider} and only reminds the Lead for this assignment`, async t => {
+  const { rooms, store, hub, live, connect, reply } = fixture(t);
+  if (provider === 'deepseek') hub.updateSettings({ deepseek: { ...hub.settings().deepseek, apiKey: 'test' } });
+  const room = rooms.get('w');
+  await room.send({ text: 'Start' });
+  const lead = room.state().members.codex!;
+  const mode = provider === 'codex' ? 'scout' : 'execute';
+  const task = await room.dispatch(lead.id, { mode, provider, goal: 'Inspect' });
+  const { sessionId } = task;
+  reply(lead.id, 'Dispatched');
+  await room.send({ text: 'Check the timeout too' });
+  const prompt = () => live.get(lead.id)!.sent.at(-1)!.text;
+  assert.ok(prompt().includes(`sessionId=${sessionId}`));
+  assert.match(prompt(), /room_steer.*非紧急.*不保证送达或执行.*interrupt.*核实现场.*room_dispatch/);
+  const message = 'Check timeout handling';
+  const client = await connect(lead.id);
+  const result = await client.callTool({ name: 'room_steer', arguments: { sessionId, message } });
+  assert.ok(!result.isError, JSON.stringify(result.content));
+  const { note, ...receipt } = JSON.parse((result.content as { text: string }[])[0].text);
+  assert.deepEqual(receipt, { ...task, submitted: true });
+  assert.match(note, /Delivery and execution are not guaranteed/);
+  const events = hub.eventsAfter(sessionId, 0);
+  assert.equal(events.filter(e => e.type === 'turn.started').length, 1);
+  assert.deepEqual(events.filter(e => e.type === 'message.user').map(e => e.payload).slice(1), [
+    { text: message, attachments: [], source: { kind: 'session', sessionId: lead.id, title: lead.title, provider: lead.provider } },
+  ]);
+  const worker = live.get(sessionId)!;
+  assert.equal(worker.sent.length, 2);
+  assert.match(worker.sent[1].text, /^\[MinDeck Room Lead\].*no new user approval.*read-only.*Check timeout handling$/s);
+  assert.doesNotMatch(worker.sent[1].text, /lift temporary constraints|formal assignment/);
+  assert.equal(worker.options.roomKind, mode);
+  assert.equal(hub.getSession(sessionId).status, 'running');
+  assert.deepEqual(store.openRoomTasks(room.topicId).map(t => t.seq), [task.startedSeq]);
+  live.get(lead.id)!.options.onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 1, costUsd: 0 } });
+  assert.ok(!room.page().entries.some(e => e.kind === 'error'));
+  reply(sessionId, 'Timeout checked');
+  assert.equal(live.get(lead.id)!.sent.length, 3);
+  assert.ok(prompt().includes('Timeout checked') && prompt().includes(steerReminder));
+  const next = await room.dispatch(lead.id, { mode, provider, sessionId, goal: 'Follow up' });
+  hub.sendUserMessage(sessionId, { text: 'Manual input' });
+  reply(sessionId, 'Followed up');
+  assert.ok(prompt().includes('Followed up') && !prompt().includes(steerReminder));
+  assert.deepEqual(room.page().entries.filter(e => e.kind === 'task.completed').map(e => [e.payload.startedSeq, e.payload.summary]),
+    [[task.startedSeq, 'Timeout checked'], [next.startedSeq, 'Followed up']]);
+});
+
+test('replayed callbacks only mention Lead additions to the matching assignment', async t => {
+  const { rooms, store, hub, live, project, reply } = fixture(t);
+  const room = rooms.get('w');
+  await room.send({ text: 'Start' });
+  const lead = room.currentLead()!.sessionId;
+  const task = { mode: 'scout' as const, goal: 'Inspect' };
+  const { sessionId } = await room.dispatch(lead, task);
+  hub.sendMessage(sessionId, 'Ordinary session', [], { sessionId: hub.createSession('codex', project).id });
+  reply(sessionId, 'First result');
+  await room.dispatch(lead, { ...task, sessionId });
+  room.steer(lead, sessionId, 'First addition');
+  room.steer(lead, sessionId, 'Second addition');
+  live.get(sessionId)!.options.onEvent({ type: 'turn.failed', payload: { message: 'Second failed' } });
+  room.configure({ lead: 'claude' });
+  store.deleteState(`room.${room.topicId}.lastDeliveredResult`);
+  room.recover();
+  const sent = live.get(room.currentLead()!.sessionId)!.sent;
+  assert.deepEqual(sent.map(m => m.text.split(steerReminder).length - 1), [0, 1]);
+  assert.match(sent[0].text, /First result/);
+  assert.match(sent[1].text, /Second failed/);
+});
+
+test('room_steer survives deletion of the original Lead while the Worker is running', async t => {
+  const { rooms, store, hub, live, reply } = fixture(t);
+  const room = rooms.get('w');
+  await room.send({ text: 'Start' });
+  const original = room.currentLead()!.sessionId;
+  const { sessionId, startedSeq } = await room.dispatch(original, { mode: 'scout', goal: 'Inspect' });
+  const key = `room.${room.topicId}.steered.${startedSeq}`;
+  room.steer(original, sessionId, 'First addition');
+  reply(original, 'Dispatched');
+  room.configure({ lead: 'claude', enabled: ['claude'] });
+  await room.send({ text: 'Continue' });
+  const current = room.currentLead()!.sessionId;
+  hub.deleteSession(original);
+  assert.equal(store.getSession(original), undefined);
+  assert.equal(store.openRoomTasks(room.topicId)[0].payload.dispatchedByLead, true);
+  assert.equal(store.getState(key), true);
+  assert.equal(room.steer(current, sessionId, 'Second addition').submitted, true);
+  reply(sessionId, 'Both checked');
+  assert.equal(store.getState(key), null);
+  const callback = live.get(current)!.sent.at(-1)!.text;
+  assert.match(callback, /Both checked/);
+  assert.equal(callback.split(steerReminder).length, 2);
+});
+
+test('room_steer survives deletion of the finished Worker before a paused callback', async t => {
+  const { rooms, store, hub, live, reply } = fixture(t);
+  const room = rooms.get('w');
+  await room.send({ text: 'Start' });
+  const lead = room.currentLead()!.sessionId;
+  const { sessionId } = await room.dispatch(lead, { mode: 'execute', goal: 'Implement' });
+  room.steer(lead, sessionId, 'Extra check');
+  reply(lead, 'Dispatched');
+  const settings = hub.settings();
+  const disabled = hub.settings();
+  for (const p of providerIds) disabled[p].enabled = false;
+  hub.updateSettings(disabled);
+  reply(sessionId, 'Checked');
+  assert.equal(live.get(lead)!.sent.length, 1);
+  hub.deleteSession(sessionId);
+  assert.equal(store.getSession(sessionId), undefined);
+  const [result] = store.roomResults(room.topicId, 0, store.lastRoomResultSeq(room.topicId));
+  assert.equal(result.payload.summary, 'Checked');
+  assert.equal(result.payload.steered, true);
+  hub.updateSettings(settings);
+  room.settingsChanged(true);
+  room.settingsChanged(true);
+  const sent = live.get(lead)!.sent;
+  assert.equal(sent.length, 2);
+  assert.match(sent[1].text, /Checked/);
+  assert.equal(sent[1].text.split(steerReminder).length, 2);
+});
+
+test('room_steer requires the current project Lead and a matching live assignment in this topic', async t => {
+  const { rooms, room: global, hub, project, store, live, connect, reply } = fixture(t);
+  const room = rooms.get('w');
+  await room.send({ text: 'Start @codex @claude' });
+  const lead = room.currentLead()!.sessionId;
+  const advisor = room.state().members.claude!.id;
+  const client = await connect(lead);
+  const dispatch = { mode: 'scout' as const, goal: 'inspect' };
+  const review = await room.dispatch(lead, { mode: 'review', goal: 'independent review', provider: 'codex' });
+  const denied = async (sessionId: string, message: unknown = 'update') => {
+    const before = hub.lastSeq(sessionId);
+    const result = await client.callTool({ name: 'room_steer', arguments: { sessionId, message } });
+    assert.equal(result.isError, true, JSON.stringify(result.content));
+    assert.equal(hub.lastSeq(sessionId), before);
+  };
+  await denied(review.sessionId);
+  reply(review.sessionId, 'done');
+  await room.review({ kind: 'simplify', provider: 'codex' });
+  const manual = room.state().tasks[0].id;
+  await denied(manual);
+  reply(manual, 'done');
+  const { sessionId } = await room.dispatch(lead, dispatch);
+  const execute = await room.dispatch(lead, { ...dispatch, mode: 'execute' });
+  const ordinary = hub.createSession('codex', project);
+  hub.sendMessage(ordinary.id, 'Start', []);
+  await global.send({ text: 'Discuss' });
+  for (const id of [ordinary.id, global.currentLead()!.sessionId, advisor, sessionId, execute.sessionId]) {
+    const other = await connect(id);
+    assert.ok(!(await other.listTools()).tools.some(tool => tool.name === 'room_steer'));
+    assert.equal((await other.callTool({ name: 'room_steer', arguments: { sessionId, message: 'update' } })).isError, true);
+  }
+  store.createWorkspace({ id: 'other', path: project + '-other', alias: 'Other', createdAt: new Date().toISOString() });
+  for (const other of [rooms.get('other'), rooms.get('w', rooms.add('w').id)]) {
+    await other.send({ text: 'Start' });
+    await denied((await other.dispatch(other.currentLead()!.sessionId, { ...dispatch, workspace: project })).sessionId);
+  }
+  for (const id of [lead, advisor, ordinary.id]) await denied(id);
+  for (const message of [null, 1, '', ' \n', 'x\0y', ' /compact now']) await denied(sessionId, message);
+  const task = hub.getSession(sessionId);
+  store.linkRoomTask(sessionId, task.roomStartedSeq! + 1);
+  await denied(sessionId);
+  store.linkRoomTask(sessionId, task.roomStartedSeq!);
+  room.configure({ lead: 'claude' });
+  await denied(sessionId);
+  assert.ok(!(await (await connect(lead)).listTools()).tools.some(tool => tool.name === 'room_steer'));
+  assert.equal(live.get(sessionId)!.sent.length, 1);
+});
+
+test('room_steer rejects pending requests, idle workers and ended assignments', async t => {
+  const { rooms, store, hub, live, connect, reply } = fixture(t);
+  const room = rooms.get('w');
+  await room.send({ text: 'Start' });
+  const lead = room.currentLead()!.sessionId;
+  const task = { mode: 'execute' as const, goal: 'work' };
+  const { sessionId } = await room.dispatch(lead, task);
+  const client = await connect(lead);
+  const steer = (id = sessionId) => client.callTool({ name: 'room_steer', arguments: { sessionId: id, message: 'update' } });
+  const pending = hub.createPending(sessionId, { kind: 'approval', toolUseId: 'edit', toolName: 'Edit', input: {}, suggestions: [], sessionAllowPatterns: [] }, new AbortController().signal);
+  assert.equal((await steer()).isError, true);
+  assert.equal(hub.getSession(sessionId).status, 'waiting_user');
+  hub.resolvePending(hub.pendingRequests(sessionId)[0].id, { kind: 'approval', decision: 'deny' });
+  await pending;
+  hub.fileQuestion(sessionId, { question: 'Continue?', options: [], multiSelect: false });
+  assert.equal((await steer()).isError, true);
+  reply(sessionId, 'waiting');
+  assert.equal(store.openRoomTasks(room.topicId).length, 1);
+  assert.equal(hub.getSession(sessionId).status, 'idle');
+  assert.equal((await steer()).isError, true);
+  assert.equal(live.get(sessionId)!.sent.length, 1);
+  const ended = await room.dispatch(lead, task);
+  reply(ended.sessionId, 'done');
+  assert.equal((await steer(ended.sessionId)).isError, true);
+  hub.sendMessage(ended.sessionId, 'Separate work', []);
+  assert.equal((await steer(ended.sessionId)).isError, true);
+  assert.equal(live.get(ended.sessionId)!.sent.length, 2);
+  const failed = await room.dispatch(lead, task);
+  live.get(failed.sessionId)!.options.onEvent({ type: 'turn.failed', payload: { message: 'Stopped' } });
+  assert.equal((await steer(failed.sessionId)).isError, true);
+  assert.equal(hub.getSession(failed.sessionId).status, 'error');
 });
 
 test('Room reuses an idle worker at the 30-minute boundary and pairs each result with its own start', async t => {

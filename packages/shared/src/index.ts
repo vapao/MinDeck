@@ -667,8 +667,8 @@ export type RoomTask = { mode: RoomTaskMode; workspace: string; alias: string; e
 export type RoomPayloads = {
   user: { text: string; attachments: Attachment[]; workflow?: 'clarify'; newProject?: Pick<RoomNewProject, 'hasExistingDocs' | 'reviewer'> };
   assistant: { messageId: string; text: string; durationMs: number | null; costUsd: number | null };
-  'task.started': RoomTask & { goal: string; title: string; afterEventSeq?: number; artifactWorkspace?: string };
-  'task.completed': RoomTask & { startedSeq: number; outcome: TurnEndReason | 'failed'; summary: string; attachments?: Attachment[] };
+  'task.started': RoomTask & { goal: string; title: string; afterEventSeq?: number; artifactWorkspace?: string; dispatchedByLead?: true };
+  'task.completed': RoomTask & { startedSeq: number; outcome: TurnEndReason | 'failed'; summary: string; attachments?: Attachment[]; steered?: true };
   error: { message: string };
 };
 export type RoomEntry<K extends keyof RoomPayloads = keyof RoomPayloads> = {
