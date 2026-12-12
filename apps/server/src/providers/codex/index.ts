@@ -72,8 +72,8 @@ export function codexPolicy(permission: StartOptions['permissionMode'], scout: b
 
 export function verifyCodexPolicy(policy: ReturnType<typeof codexPolicy>, res: Pick<ThreadStartResponse, 'approvalPolicy' | 'sandbox' | 'approvalsReviewer'>) {
   const expected = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }[policy.sandbox];
-  if (res.approvalPolicy !== policy.approvalPolicy || res.sandbox.type !== expected || (policy.sandbox === 'read-only' && res.approvalsReviewer !== 'user')) {
-    throw new Error(`Codex did not accept the Hub approval policy (approvalPolicy=${JSON.stringify(res.approvalPolicy)}, sandbox=${res.sandbox.type}); refusing to start`);
+  if (res.approvalPolicy !== policy.approvalPolicy || res.sandbox.type !== expected || res.approvalsReviewer !== policy.approvalsReviewer) {
+    throw new Error(`Codex did not accept the Hub approval policy (approvalPolicy=${JSON.stringify(res.approvalPolicy)}, sandbox=${res.sandbox.type}, approvalsReviewer=${res.approvalsReviewer}); refusing to start`);
   }
 }
 
@@ -158,9 +158,8 @@ export function startCodexSession({ cwd, roomKind, roomId, resume, sessionInstru
       }
       switch (r.method) {
         case 'item/commandExecution/requestApproval': {
-          // availableDecisions 是实际回包里有、schema 未声明的字段：只有它给了 acceptForSession 才提供"本会话允许"
-          const p = r.params as typeof r.params & { availableDecisions?: unknown[] };
-          const forSession = p.availableDecisions?.includes('acceptForSession') ?? false;
+          const p = r.params;
+          const forSession = offersSessionApproval(p);
           const command = stripShellWrapper(p.command ?? '');
           const res = await onPending(
             { kind: 'approval', toolName: 'shell', toolUseId: p.itemId, input: { command, cwd: p.cwd }, description: p.reason ?? undefined, sessionAllowPatterns: forSession ? [command] : [], suggestions: [] },
@@ -170,11 +169,12 @@ export function startCodexSession({ cwd, roomKind, roomId, resume, sessionInstru
         }
         case 'item/fileChange/requestApproval': {
           const p = r.params;
+          const forSession = offersSessionApproval(p);
           const res = await onPending(
-            { kind: 'approval', toolName: 'apply_patch', toolUseId: p.itemId, input: { grantRoot: p.grantRoot ?? null }, description: p.reason ?? undefined, sessionAllowPatterns: ['apply_patch'], suggestions: [] },
+            { kind: 'approval', toolName: 'apply_patch', toolUseId: p.itemId, input: { grantRoot: p.grantRoot ?? null }, description: p.reason ?? undefined, sessionAllowPatterns: forSession ? ['apply_patch'] : [], suggestions: [] },
             abort.signal,
           );
-          return { decision: res === null ? 'cancel' : commandDecision(res, true) };
+          return { decision: res === null ? 'cancel' : commandDecision(res, forSession) };
         }
         case 'item/tool/requestUserInput': {
           // Codex 按问题 id 收答案，Hub 的 QuestionAnswers 按问题文本；这里做双向映射。Codex 的问题都是单选，"其它"自由文本走 response
@@ -312,6 +312,11 @@ export function startCodexSession({ cwd, roomKind, roomId, resume, sessionInstru
       }
     },
   };
+}
+
+// availableDecisions 由实验协议在运行时提供，稳定 schema 尚未声明。
+function offersSessionApproval(params: object): boolean {
+  return 'availableDecisions' in params && Array.isArray(params.availableDecisions) && params.availableDecisions.includes('acceptForSession');
 }
 
 function commandDecision(res: Resolution, forSession: boolean): 'accept' | 'acceptForSession' | 'decline' {

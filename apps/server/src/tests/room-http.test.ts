@@ -340,6 +340,22 @@ test('session model patches reject null fields and preserve the saved selection'
   assert.equal((await patch({ model: '', effort: '' })).status, 200);
 });
 
+test('only GPT-6.3 Astra accepts persistent effort and switching away clears it', async (t) => {
+  const { url, root, store } = await fixture(t);
+  store.createWorkspace({ id: 'w', path: root, alias: 'Project', createdAt: 'now' });
+  const create = (model: string) => fetch(url + '/api/sessions', json('POST', { provider: 'codex', cwd: root, model, effort: 'persistent' }));
+  for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna', '']) {
+    assert.equal((await create(model)).status, 400);
+  }
+  const created = await create('gpt-6.3-astra');
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  assert.equal(store.getSession(id)?.effort, 'persistent');
+  const changed = await fetch(url + '/api/sessions/' + id, json('PATCH', { model: 'gpt-6.2-astra', effort: 'persistent' }));
+  assert.equal(changed.status, 200);
+  assert.equal(store.getSession(id)?.effort, null);
+});
+
 test('model-only role patches keep the latest compatible effort and clear incompatible overrides', async (t) => {
   const { url, store } = await fixture(t);
   const endpoint = url + '/api/settings';

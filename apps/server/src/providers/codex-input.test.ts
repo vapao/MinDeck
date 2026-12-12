@@ -25,7 +25,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line);
   if (m.method === 'initialize') send({ id: m.id, result: {} });
   if (m.method === 'thread/start') send({ id: m.id, result: {
-    thread: { id: 'thread' }, model: 'fake', approvalPolicy: m.params.approvalPolicy, sandbox: { type: 'workspaceWrite' }
+    thread: { id: 'thread' }, model: 'fake', approvalPolicy: m.params.approvalPolicy,
+    approvalsReviewer: m.params.approvalsReviewer, sandbox: { type: 'workspaceWrite' }
   } });
   if (m.method === 'turn/start') {
     count++;

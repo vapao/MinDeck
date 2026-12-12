@@ -18,7 +18,7 @@
     "@fastify/static": "^10.1.4",
     "@fastify/websocket": "^11.3.0",
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "@openai/codex": "0.169.1",
+    "@openai/codex": "0.177.3",
     "fastify": "^5.12.5",
     "node-pty": "1.2.0-beta.19",
     "yaml": "2.8.2",

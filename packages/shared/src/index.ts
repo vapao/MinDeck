@@ -138,6 +138,7 @@ export const modelOptions: Record<ProviderId, readonly SelectOption[]> = {
     { value: 'claude-haiku-4-5', label: 'Haiku 4.5' },
   ],
   codex: [
+    { value: 'gpt-6.3-astra', label: 'GPT-6.3 Astra' },
     { value: 'gpt-6.2-astra', label: 'GPT-6.2 Astra' },
     { value: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
     { value: 'gpt-6-luna', label: 'GPT-6 Luna' },
@@ -168,11 +169,13 @@ export const effortOptions: Record<ProviderId, readonly SelectOption[]> = {
     { value: 'xhigh', label: 'Xhigh' },
     { value: 'max', label: 'Max' },
     { value: 'ultra', label: 'Ultra' },
+    { value: 'persistent', label: 'Persistent' },
   ],
 };
 
 // 按本机 Codex 模型目录维护；ultra 是 Codex 级能力，不能用底层 Responses API 枚举代替。
 const codexModelEfforts: Record<string, readonly string[]> = {
+  'gpt-6.3-astra': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
   'gpt-6.2-astra': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   'gpt-6.2-sol': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   // 仅保留历史会话的 effort 识别，新建入口不再提供这些旧模型。

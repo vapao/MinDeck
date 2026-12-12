@@ -7,7 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { describeSchedule, scheduleKinds, globalRoomId, providerIds, effortOptions, modelOptions, secretNamePattern, skillNamePattern, type Schedule, type ScheduleConfig, type ServiceConfig } from '@mindeck/shared';
+import { describeSchedule, scheduleKinds, globalRoomId, providerIds, effortOptions, getEffortOptions, modelOptions, secretNamePattern, skillNamePattern, type Schedule, type ScheduleConfig, type ServiceConfig } from '@mindeck/shared';
 import { toEntry } from './conversation';
 import { HubError, type createHub } from './hub';
 import { scheduleConfig, type Store } from './store/db';
@@ -22,6 +22,13 @@ import type { Rooms } from './room';
 
 type Hub = ReturnType<typeof createHub>;
 type Scheduler = ReturnType<typeof createScheduler>;
+
+const effortParameter = z.string().optional().describe([
+  'Only when the user asked for a specific thinking effort.',
+  `Claude: ${effortOptions.claude.map(o => o.value).join(', ')}.`,
+  ...modelOptions.codex.map(({ value }) => `${value}: ${getEffortOptions('codex', value).map(o => o.value).join(', ')}.`),
+  `DeepSeek: none. Gemini and agy-claude: ${effortOptions.gemini.map(o => o.value).join(', ')}.`,
+].join(' '));
 
 const callerHeader = 'x-mindeck-session';
 // 派生要等人审批，可能挂很久；超时由 Provider 侧断开请求，审批卡随之作废
@@ -153,7 +160,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       prompt: z.string().min(1).describe('First message for the new session'),
       workspace: z.string().optional().describe('Project path from list_workspaces; defaults to your own project'),
       model: z.string().optional().describe(`Only when the user asked for a specific model; defaults to MinDeck settings. ${Object.entries(modelOptions).map(([p, options]) => `${p}: ${options.map((o) => o.value).join(', ')}`).join('; ')}`),
-      effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort; defaults to MinDeck settings. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')} (ultra not on every model); deepseek: none; gemini and agy-claude: ${effortOptions.gemini.map((o) => o.value).join(', ')}`),
+      effort: effortParameter,
       notify: z.boolean().optional().describe(notifyDescription),
     },
   }, async ({ provider, prompt, workspace, model, effort, notify = false }) => {
@@ -584,7 +591,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       ...timingSchema,
       workspace: z.string().optional().describe('Registered project path. A project Room uses its bound project. Other sessions default to their own project.'),
       model: z.string().optional().describe(`Only when the user asked for a specific model. ${Object.entries(modelOptions).map(([p, options]) => `${p}: ${options.map((o) => o.value).join(', ')}`).join('; ')}`),
-      effort: z.string().optional().describe(`Only when the user asked for a specific thinking effort. claude: ${effortOptions.claude.map((o) => o.value).join(', ')}; codex: ${effortOptions.codex.map((o) => o.value).join(', ')}; deepseek: none; gemini and agy-claude: ${effortOptions.gemini.map((o) => o.value).join(', ')}`),
+      effort: effortParameter,
     },
   }, async ({ name, provider, prompt, workspace, model, effort, ...timing }) => {
     checkRoomLead();
@@ -605,7 +612,7 @@ export function createMcpServer(hub: Hub, store: Store, services: Services, sche
       kind: timingSchema.kind.optional().describe('When switching, supply the timing fields required by the new kind.'),
       workspace: (leadRoomId === undefined ? z.string() : z.string().min(1)).optional().describe('Project path from list_workspaces'),
       model: z.string().optional(),
-      effort: z.string().optional(),
+      effort: effortParameter,
       enabled: z.boolean().optional(),
     },
   }, async ({ id, workspace, provider, model, effort, ...rest }) => {

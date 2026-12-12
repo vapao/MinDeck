@@ -6,7 +6,17 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ProviderOutput } from '@mindeck/shared';
-import { shutdownCodex, startCodexSession } from './codex';
+import { codexPolicy, shutdownCodex, startCodexSession, verifyCodexPolicy } from './codex';
+
+test('ordinary Codex sessions require the user as approvals reviewer', () => {
+  for (const mode of ['approval', 'bypass'] as const) {
+    const policy = codexPolicy(mode, false);
+    const sandbox = mode === 'approval'
+      ? { type: 'workspaceWrite' as const, writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false }
+      : { type: 'dangerFullAccess' } as const;
+    assert.throws(() => verifyCodexPolicy(policy, { approvalPolicy: policy.approvalPolicy, sandbox, approvalsReviewer: 'auto_review' }), /approvalsReviewer=auto_review/);
+  }
+});
 
 test('Codex honors model and sandbox settings on start and resume, and refuses a different model', { timeout: 10_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mindeck-model-'));
@@ -43,8 +53,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   syncBuiltinESMExports();
   try {
     for (const options of [
-      { model: 'gpt-6-astra', sessionInstructions: 'Use plain English.', roomKind: 'scout' as const },
-      { model: 'gpt-6-astra', resume: 'existing-thread', sessionInstructions: 'Use plain English.', roomKind: 'scout' as const },
+      { model: 'gpt-6.3-astra', effort: 'persistent', sessionInstructions: 'Use plain English.', roomKind: 'scout' as const },
+      { model: 'gpt-6.3-astra', effort: 'persistent', resume: 'existing-thread', sessionInstructions: 'Use plain English.', roomKind: 'scout' as const },
       {},
       { permissionMode: 'bypass' as const },
       { model: 'gpt-6-astra', resume: 'reject-model' },
@@ -81,7 +91,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     }
     const requests = readFileSync(join(dir, 'requests.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     const turns = requests.filter((r) => r.method === 'turn/start');
-    assert.deepEqual(turns.map((r) => r.params.model), ['gpt-6-astra', 'gpt-6-astra', undefined, undefined]);
+    assert.deepEqual(turns.map((r) => r.params.model), ['gpt-6.3-astra', 'gpt-6.3-astra', undefined, undefined]);
+    assert.deepEqual(turns.map((r) => r.params.effort), ['persistent', 'persistent', undefined, undefined]);
     const scoutSandbox = { type: 'readOnly', networkAccess: true };
     assert.deepEqual(turns.map((r) => r.params.sandboxPolicy), [scoutSandbox, scoutSandbox, undefined, undefined]);
     const opened = requests.filter((r) => r.method === 'thread/start' || r.method === 'thread/resume');

@@ -37,7 +37,9 @@ Settings → Features 顶部可分别编辑两项多行指令。停止输入或�
 
 Claude / DeepSeek 把快照追加到现有 Markdown 文件展示规则之后；Codex 使用原生 developerInstructions；Gemini / AGY-Claude 使用 ACP 的 systemPrompt.append。配置非空时，缺少该能力的 Antigravity CLI 会提示升级。
 
-Codex 模型目录手工维护。2026-11-18 升至依赖 `0.169.1`，新增 `gpt-6.2-astra` / `gpt-6.2-sol`，两者均提供 low / medium / high / xhigh / max / ultra；可选模型仅保留 6.2 Astra / 6.2 Sol / 6 Luna；启动时把默认设置和定时任务中的 Codex 旧 Astra / Sol 分别迁移为 6.2 Astra / Sol（含 6.1 Sol），保留原思考等级与权限，已有会话保存的模型不迁移。已通过真实 Provider 验证两个 6.2 模型的流式回复、重启 app-server 后恢复上下文、shell 审批与执行；档位来自该版本 `model/list`，未逐档进行真实调用。
+Codex 模型目录手工维护。依赖 `0.177.3` 提供 GPT-6.3 Astra、6.2 Astra、6.2 Sol 和 6 Luna。四个模型均支持 low / medium / high / xhigh / max，两个 6.2 模型和 6.3 Astra 另支持 ultra，仅 6.3 Astra 支持 persistent。未指定模型时仅提供共有档位。此次升级保留用户已存的默认模型与定时任务。
+
+2026-11-18 的 6.2 升级曾将默认设置和定时任务中的旧 Astra / Sol 分别迁移为 6.2 Astra / Sol（含 6.1 Sol），保留原思考等级与权限，已有会话保留原模型。当时通过真实 Provider 验证了两个 6.2 模型的流式回复、重启 app-server 后恢复上下文、shell 审批与执行。
 
 ## 切片 9：删除会话
 
