@@ -43,8 +43,12 @@ export async function listChanges(cwd: string, busyReason: (root: string) => str
   cwd = await realpath(cwd);
   const repos = (await isGitRepo(cwd)) ? [''] : await findNestedRepos(cwd);
   if (repos.length === 0) return { git: false, files: [] };
-  const files = (await Promise.all(repos.map((rel) => repoChanges(join(cwd, rel), rel ? `${rel}/` : '', busyReason, roots)))).flat();
-  return { git: true, files: files.sort((a, b) => a.path.localeCompare(b.path)) };
+  // 多个子仓库没有统一分支。单仓库分离检出时 Git 返回空串。
+  const [groups, branch] = await Promise.all([
+    Promise.all(repos.map((rel) => repoChanges(join(cwd, rel), rel ? `${rel}/` : '', busyReason, roots))),
+    repos.length === 1 ? git(join(cwd, repos[0]), ['branch', '--show-current']) : undefined,
+  ]);
+  return { git: true, branch: branch?.trim(), files: groups.flat().sort((a, b) => a.path.localeCompare(b.path)) };
 }
 
 // 没有终端的 scout 只能读工作树，需由 Hub 补上 index 与工作树各自的差异。

@@ -15,7 +15,7 @@ import modal from '../components/Dialog.module.css'
 import styles from './Manage.module.css'
 import layout from './WorkspacesPage.module.css'
 
-// 项目管理：列表（新建会话 / 终端 / 改别名 / 移除）+ 弹窗里从家目录内浏览目录添加。移除只是从列表去掉，会话记录不动
+// 项目管理：列表（新建会话 / 终端 / 改别名 / 移除）+ 弹窗里从家目录内浏览目录添加
 export function WorkspacesPage() {
   const queryClient = useQueryClient()
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
@@ -31,7 +31,11 @@ export function WorkspacesPage() {
     if (alias && alias !== current) rename.mutate({ id, alias })
   }
   const onRemove = async (id: string, alias: string) => {
-    if (await dialog.confirm({ title: `Remove "${alias}" from the list?`, message: 'Existing sessions in this directory are not affected. Its services are removed too.', ok: 'Remove', danger: true })) remove.mutate(id)
+    if (await dialog.confirm({
+      title: `Remove "${alias}" from Projects?`,
+      message: 'This permanently deletes private secrets and service configurations for this project and closes its terminal. Sessions, files on disk and shared secrets stay intact. Room history and memories will be unavailable until you add the same path again.',
+      ok: 'Remove', danger: true,
+    })) remove.mutate(id)
   }
   const error = workspaces.error ?? remove.error ?? rename.error
 

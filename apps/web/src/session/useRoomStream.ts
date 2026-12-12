@@ -1,6 +1,6 @@
 import { useEffect, useReducer } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { roomProviders, type RoomEntry, type RoomPage, type RoomResponse, type RoomServerMessage, type RoomState, type Session } from '@mindeck/shared'
+import { roomProviders, type RoomEntry, type RoomPage, type RoomResponse, type RoomServerMessage, type RoomState, type RoomSummary, type Session } from '@mindeck/shared'
 import { useReadAloud } from '../components/ReadAloud'
 import { api, fileTargetUrl, readRetry, retryUnlessUnauthorized } from '../api'
 import type { StreamState } from './useSessionStream'
@@ -131,9 +131,13 @@ export function useRoomStream(roomId: string, topicId: string) {
         if (msg.type === 'room.entry') {
           if (msg.entry.topicId !== topicId || msg.entry.roomId !== roomId || msg.entry.seq <= latest) return
           if (msg.entry.kind === 'task.completed') {
-            const target = { workspaceId: roomId }
-            void client.invalidateQueries({ queryKey: ['changes', target] })
-            void client.invalidateQueries({ queryKey: ['projectFiles', fileTargetUrl(target)] })
+            const path = msg.entry.payload.workspace
+            const project = client.getQueryData<RoomSummary[]>(['rooms'])?.find(r => r.workspace?.path === path)?.workspace
+            if (project) {
+              const target = { workspaceId: project.id }
+              void client.invalidateQueries({ queryKey: ['changes', target] })
+              void client.invalidateQueries({ queryKey: ['projectFiles', fileTargetUrl(target)] })
+            }
           }
           latest = msg.entry.seq
           if (!subscribing) void client.invalidateQueries({ queryKey: ['rooms'] })

@@ -1,33 +1,29 @@
-import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import { ArrowUpRight, FileDiff, Search, Terminal } from 'lucide-react'
-import type { RoomEntry, Session } from '@mindeck/shared'
-import { api } from '../api'
+import { getEffortOptions, type RoomEntry, type Session, type Workspace } from '@mindeck/shared'
+import { formatRoomModel, providerName } from '../format'
 import { navigate } from '../router'
-import { useDiscardChange } from './ChangesPanel'
-import { showDiff } from './FilePreview'
-import { ContentDialog } from './Dialog'
 import { MessageAttachments } from './UserMessage'
 import { AssistantMessage } from './AssistantMessage'
 import { LiveElapsed } from './TurnRow'
 import { formatElapsed } from './useElapsed'
-import { roomBusy } from '../session/useRoomStream'
 import styles from '../pages/RoomPage.module.css'
 
-type Props = { draftKey: string; start?: RoomEntry<'task.started'>; end?: RoomEntry<'task.completed'>; worker?: Session; pending: boolean }
+type Props = { draftKey: string; start?: RoomEntry<'task.started'>; end?: RoomEntry<'task.completed'>; worker?: Session; pending: boolean; project?: Workspace | null; showProject: boolean; onChanges: (project: Workspace) => void }
 
-export function RoomTaskCard({ draftKey, start, end, worker, pending }: Props) {
+export function RoomTaskCard({ draftKey, start, end, worker, pending, project, showProject, onChanges }: Props) {
   const entry = start ?? end!
+  const { provider } = entry
+  const model = end?.model ?? start?.model ?? null
+  const modelLabel = provider && formatRoomModel(provider, model)
+  const effort = end?.payload.effort ?? start?.payload.effort
+  const effortLabel = provider && effort && getEffortOptions(provider, model).find(o => o.value === effort)?.label
+  const description = [provider && providerName[provider], model, effortLabel && `Configured effort: ${effortLabel}`].filter(Boolean).join(' · ')
   const id = entry.sessionId!
   const execute = entry.payload.mode === 'execute'
-  const [open, setOpen] = useState(false)
+  const alias = project?.alias ?? entry.payload.alias
+  const changesLabel = `View all current changes in ${alias}`
   const [expanded, setExpanded] = useState(false)
-  const target = { sessionId: id }
-  const changes = useQuery({ enabled: execute, queryKey: ['changes', target], queryFn: () => api.listChanges(target), refetchInterval: roomBusy(worker) ? 10_000 : false })
-  const { refetch } = changes
-  useEffect(() => { if (end && execute) void refetch() }, [end, execute, refetch])
-  const files = changes.data?.files ?? []
-  const discard = useDiscardChange(target, files, roomBusy(worker))
   const status = end?.payload.outcome ?? (pending || worker?.status === 'waiting_user' ? 'waiting' : 'running')
   const label = { completed: 'Completed', failed: 'Failed', interrupted: 'Interrupted', waiting: 'Waiting for you', running: 'Running' }[status]
   const durationMs = start && end ? Date.parse(end.createdAt) - Date.parse(start.createdAt) : 0
@@ -39,8 +35,14 @@ export function RoomTaskCard({ draftKey, start, end, worker, pending }: Props) {
   return <article className={styles.task} data-status={status}>
     <header className={styles.cardHead}>
       {execute ? <Terminal size={14} /> : <Search size={14} />}
-      <strong>{{ scout: 'Scout', execute: 'Execute', review: 'Review' }[entry.payload.mode]}</strong><span className={styles.alias}>{entry.payload.alias}</span>
-      <code className={styles.identity}>{entry.provider}</code>
+      <strong>{{ scout: 'Scout', execute: 'Execute', review: 'Review' }[entry.payload.mode]}</strong>
+      {showProject && <span className={styles.alias} title={alias}>{alias}</span>}
+      {provider && <code className={styles.identity} title={description} aria-label={description}>
+        {providerName[provider]}
+        {modelLabel && <span className={styles.replyModel}>{modelLabel.startsWith('GPT-')
+          ? <><span className={styles.modelPrefix}>GPT-</span>{modelLabel.slice(4)}</> : modelLabel}</span>}
+        {effortLabel && <span>{effortLabel}</span>}
+      </code>}
       <span className={styles.status} data-status={status}>
         <span className={status === 'running' ? styles.shimmer : undefined}>
           {label}{status === 'running' && start && <LiveElapsed since={start.createdAt} />}
@@ -48,26 +50,22 @@ export function RoomTaskCard({ draftKey, start, end, worker, pending }: Props) {
         </span>
       </span>
     </header>
-    <div className={styles.taskBody}>
-      {title && <strong>{title}</strong>}
-      {!title && !expanded && goal && <strong className={styles.goalPreview}>{goal}</strong>}
-      {!expanded && reason && <p className={styles.failurePreview}>{reason}</p>}
-      {expanded && detailGoal && <p>{detailGoal}</p>}
-      {end?.payload.attachments && <MessageAttachments attachments={end.payload.attachments} />}
-      {expanded && summary && <AssistantMessage sessionId={id} draftKey={draftKey} text={summary} streaming={false} />}
-    </div>
+    {title && <strong className={styles.taskHeading}>{title}</strong>}
+    {!title && !expanded && goal && <strong className={styles.goalPreview}>{goal}</strong>}
+    {!expanded && reason && <p className={styles.failurePreview}>{reason}</p>}
+    {end?.payload.attachments && <MessageAttachments attachments={end.payload.attachments} />}
+    {expanded && <div className={styles.taskBody}>
+      {summary && <AssistantMessage sessionId={id} draftKey={draftKey} text={summary} streaming={false} />}
+      {detailGoal && (summary ? <details><summary>Task instructions</summary><p>{detailGoal}</p></details> : <p>{detailGoal}</p>)}
+    </div>}
     <div className={styles.actions}>
+      {execute && project && <button type="button" onClick={() => onChanges(project)}
+        title={changesLabel} aria-label={changesLabel}><FileDiff size={14} />Changes</button>}
       {(summary || detailGoal) && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {summary ? (expanded ? 'Hide report' : 'Report') : (expanded ? 'Hide details' : 'Details')}
       </button>}
-      {execute && files.length > 0 && <button onClick={() => setOpen(true)}><FileDiff size={14} />Changes ({files.length})</button>}
-      <button onClick={() => navigate('/s/' + id)}>Open session <ArrowUpRight size={14} /></button>
+      <button type="button" className={styles.openSession} aria-label="Open session" title="Open session" onClick={() => navigate('/s/' + id)}><span>Open session</span> <ArrowUpRight size={14} /></button>
     </div>
-    {open && <ContentDialog title={`Changes · ${entry.payload.alias}`} onClose={() => setOpen(false)}>
-      <div className={styles.changedFiles}>
-        {changes.error ? changes.error.message : !changes.data ? 'Loading changes…' : !changes.data.git ? 'Not a Git repository' : !files.length ? 'Working tree clean' :
-          files.map((f) => <button key={f.path} onClick={() => showDiff(target, f.path, discard)}><code>{f.path}</code><small>{f.status}</small></button>)}
-      </div>
-    </ContentDialog>}
+    {execute && !project && <div className={styles.changesHint}>This project is no longer available.</div>}
   </article>
 }

@@ -18,7 +18,7 @@ async function fixture(t: TestContext, seed?: (path: string) => void) {
   const store = openStore(path);
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/main.ts'], {
     cwd: resolve(import.meta.dirname, '../..'), stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, MINDECK_PORT: '0', MINDECK_DB: path, MINDECK_UPLOADS: join(root, 'uploads'), MINDECK_SEED_WORKSPACE: '0' },
+    env: { ...process.env, HOME: root, MINDECK_PORT: '0', MINDECK_DB: path, MINDECK_UPLOADS: join(root, 'uploads'), MINDECK_SEED_WORKSPACE: '0' },
   });
   const exited = once(child, 'exit');
   t.after(async () => { child.kill(); await exited; store.close(); rmSync(root, { recursive: true, force: true }); });
@@ -35,7 +35,7 @@ async function fixture(t: TestContext, seed?: (path: string) => void) {
 test('Room HTTP and WS preserve running sessions and replay task completion by its own seq', { timeout: 15_000 }, async (t) => {
   const { url, root, path, store } = await fixture(t);
   const now = new Date().toISOString();
-  const s: Session = { id: 'worker', provider: 'codex', cwd: root, roomKind: 'execute', parentId: null, providerSessionId: null, status: 'running', model: null, effort: null, permissionMode: 'approval', title: null, archivedAt: null, createdAt: now, updatedAt: now };
+  const s: Session = { id: 'worker', provider: 'codex', cwd: root, roomKind: 'execute', parentId: null, providerSessionId: null, status: 'running', model: 'gpt-6.2-sol', effort: 'high', permissionMode: 'approval', title: null, archivedAt: null, createdAt: now, updatedAt: now };
   store.createSession(s);
   const sessions: Session[] = await (await fetch(url + '/api/sessions')).json();
   assert.ok(sessions.some((x) => x.id === s.id && x.roomKind === 'execute' && x.status === 'running'));
@@ -50,7 +50,9 @@ test('Room HTTP and WS preserve running sessions and replay task completion by i
 
   const task = { mode: 'execute' as const, workspace: root, alias: 'project' };
   const start = store.appendRoomEntry('global', 'task.started', { ...task, title: 'Check', goal: 'Check' }, s);
-  const end = store.appendRoomEntry('global', 'task.completed', { ...task, startedSeq: start.seq, outcome: 'completed', summary: 'verified' }, s);
+  const end = store.appendRoomEntry('global', 'task.completed', { ...task, startedSeq: start.seq, outcome: 'completed', summary: 'verified' }, s, 'gpt-6.3-astra');
+  assert.equal(start.payload.effort, 'high');
+  assert.equal(end.payload.effort, 'high');
   const db = new DatabaseSync(path);
   try {
     assert.throws(() => db.prepare('UPDATE room_entries SET payload = ? WHERE seq = ?').run('{}', start.seq), /append-only/);
@@ -134,6 +136,7 @@ test('Room HTTP summaries, reset conflicts and WS replay and live events stay sc
   for (const status of ['running', 'waiting_user'] as const) {
     store.setSessionStatus(member.id, status);
     assert.equal((await reset()).status, 409);
+    assert.equal((await fetch(url + '/api/workspaces/local', { method: 'DELETE' })).status, 409);
   }
   const summaries = await (await fetch(url + '/api/rooms')).json();
   const activity = { approvals: 0, questions: 0, pendingTaskTitle: null, taskCount: 0, firstTask: null, lead: 'codex', leadReplying: false };
@@ -184,6 +187,56 @@ test('Room HTTP summaries, reset conflicts and WS replay and live events stay sc
     const error = await next();
     assert.ok(error.type === 'error' && error.code === 'not_found');
   } finally { await messages.return!(); ws.close(); }
+});
+
+test('removing a project protects schedules and reconnects Room history only at the same path', async t => {
+  const { url, root, store } = await fixture(t);
+  const add = async (path: string) => {
+    const res = await fetch(url + '/api/workspaces', json('POST', { path, alias: 'Project' }));
+    assert.equal(res.status, 201);
+    return (await res.json()).id as string;
+  };
+  const id = await add(root);
+  const remove = () => fetch(url + '/api/workspaces/' + id, { method: 'DELETE' });
+  const room = url + '/api/rooms/' + id;
+  const file = join(root, 'keep.txt');
+  writeFileSync(file, 'keep');
+  const session = await (await fetch(url + '/api/sessions', json('POST', { provider: 'codex', cwd: root }))).json();
+  const privateKey = store.saveSecret(id, 'KEY', null, '', 'private');
+  const shared = store.saveSecret(null, 'KEY', null, '', 'shared');
+  store.createService({ id: 'svc', workspaceId: id, name: 'Service', command: 'true', subdir: '', url: '', pid: null, startedAt: null, createdAt: 'now' });
+  store.createMemory(id, 'remember');
+  store.appendRoomEntry(id, 'user', { text: 'closed', attachments: [] });
+  const topic = await (await fetch(room + '/reset', { method: 'POST' })).json();
+  store.appendRoomEntry(topic.id, 'user', { text: 'active', attachments: [] });
+  const task = await (await fetch(url + '/api/schedules', json('POST', {
+    name: 'Daily', provider: 'codex', workspaceId: id, model: '', effort: '', permissionMode: 'approval',
+    prompt: 'Report', kind: 'daily', time: '09:00', enabled: false,
+  }))).json();
+  const blocked = await remove();
+  assert.equal(blocked.status, 409);
+  assert.match((await blocked.json()).message, /Automations.*move or delete/);
+  assert.equal(store.getSchedule(task.id)?.workspaceId, id);
+  assert.equal(store.getSecretValue(privateKey.id), 'private');
+  assert.ok(store.getService('svc'));
+  assert.ok(store.getWorkspace(id));
+  assert.equal((await fetch(url + '/api/schedules/' + task.id, { method: 'DELETE' })).status, 200);
+  assert.equal((await remove()).status, 200);
+  assert.equal((await remove()).status, 404);
+  assert.equal(store.getService('svc'), undefined);
+  assert.equal(store.getSecretValue(privateKey.id), undefined);
+  assert.equal(store.getSecretValue(shared.id), 'shared');
+  assert.equal(store.getSession(session.id)?.cwd, root);
+  assert.ok(existsSync(file));
+  assert.equal((await fetch(room)).status, 404);
+  const other = join(root, 'other');
+  mkdirSync(other);
+  assert.notEqual(await add(other), id);
+  assert.equal(await add(root), id);
+  assert.equal((await (await fetch(room)).json()).entries[0].payload.text, 'active');
+  assert.equal((await (await fetch(room + '/topics/closed')).json())[0].title, 'closed');
+  assert.equal(store.listMemories(id)[0].text, 'remember');
+  assert.equal(store.getSecretValue(privateKey.id), undefined);
 });
 
 test('project Room file completions search by name within the registered workspace', async (t) => {

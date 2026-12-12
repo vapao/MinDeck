@@ -9,7 +9,7 @@ import { setImmediate } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { maxAttachmentBytes, providerIds, roomMention, type ApprovalDecision, type PendingRequestBody, type UsageInfo, type RoomPayloads, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
+import { maxAttachmentBytes, providerIds, roomMention, scheduleRunStatus, type ApprovalDecision, type PendingRequestBody, type UsageInfo, type RoomPayloads, type RoomServerMessage, type ServerMessage } from '@mindeck/shared';
 import { geminiRoomPermission } from '../providers/gemini';
 import { quotaWindows } from '../providers/gemini/quota';
 import { createSkillLibrary } from '../skills';
@@ -199,6 +199,81 @@ test('two members ending in the same event loop emit one completion for the Glob
   await setImmediate();
   assert.deepEqual(notices, [{     type: 'notice', kind: 'completed', key: 'room:global:global', roomId: 'global', path: '/room?topic=global',
     title: '✅ Global Room', body: 'last', sessionId: claude!.id }]);
+});
+
+test('repository writes leave Inbox answers retryable and only one submission can wake the session', async t => {
+  const { hub, store, project, live } = fixture(t);
+  const { id } = hub.createSession('codex', project);
+  hub.setArchived(id, true);
+  const question = hub.fileQuestion(id, { question: 'Continue?', options: [], multiSelect: false });
+  const secret = hub.fileSecretRequest(id, { name: 'TOKEN', description: 'test', shared: false });
+  const dismiss = hub.fileQuestion(id, { question: 'Skip?', options: [], multiSelect: false });
+  const answer = (requestId: string, response: string) => hub.resolvePending(requestId, { kind: 'question', answers: {}, response });
+  await hub.withIdleRepository(project, async () => {
+    const before = hub.lastSeq(id);
+    for (const request of [question, secret]) {
+      assert.throws(() => answer(request.id, 'blocked'), { statusCode: 409, message: /try again/ });
+      assert.equal(store.getPending(request.id)?.status, 'pending');
+    }
+    assert.equal(hub.lastSeq(id), before);
+    assert.ok(hub.getSession(id).archivedAt);
+    assert.equal(store.listSecrets().length, 0);
+    assert.ok(!live.has(id));
+    hub.dismissPending(dismiss.id);
+    assert.equal(store.getPending(dismiss.id)?.status, 'expired');
+  });
+  for (const [request, value] of [[question, 'yes'], [secret, 'private-value']] as const) {
+    const results = await Promise.allSettled([value, 'duplicate'].map(async v => answer(request.id, v)));
+    assert.equal(results[0].status, 'fulfilled');
+    assert.ok(results[1].status === 'rejected' && results[1].reason.statusCode === 409);
+  }
+  assert.equal(store.getSecretValue(store.listSecrets()[0].id), 'private-value');
+  const sent = live.get(id)!.sent;
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].text, 'Continue?：yes');
+  assert.match(sent[1].text, /TOKEN/);
+  assert.doesNotMatch(JSON.stringify(sent), /private-value|duplicate/);
+  assert.equal(hub.getSession(id).archivedAt, null);
+  assert.equal(store.eventsAfter(id, 0).filter(e => e.type === 'turn.started').length, 1);
+});
+
+test('scheduled runs need explicit completion and preserve manual and restart interruptions', async t => {
+  const { hub, store, attachments, live, reply, push } = fixture(t);
+  const scheduler = createScheduler(store, hub);
+  const task = scheduler.create({ name: 'Daily', provider: 'codex', workspaceId: 'w', model: '', effort: '',
+    permissionMode: 'approval', prompt: 'Report', kind: 'daily', time: '09:00', enabled: false });
+  const start = () => scheduler.runNow(task.id);
+  const status = (id: string, open = false) => scheduleRunStatus(hub.listSessions().find(s => s.id === id)!, open);
+  const done = start();
+  assert.equal(status(done).state, 'running');
+  reply(done, 'done');
+  assert.equal(status(done).state, 'ok');
+  assert.equal(status(done, true).state, 'waiting');
+  const stopped = start();
+  await hub.interrupt(stopped);
+  assert.equal(hub.getSession(stopped).status, 'idle');
+  assert.equal(status(stopped).label, 'Interrupted');
+  const failed = start();
+  live.get(failed)!.options.onEvent({ type: 'turn.failed', payload: { message: 'failed' } });
+  assert.equal(status(failed).label, 'Failed');
+  const incomplete = start();
+  reply(incomplete, 'first');
+  store.appendEvent(incomplete, { type: 'turn.started', payload: {} });
+  assert.equal(status(incomplete).label, 'Unknown');
+  const running = start();
+  const waiting = start();
+  void hub.createPending(waiting, { kind: 'question', toolUseId: 'q', questions: [] }, new AbortController().signal);
+  assert.equal(status(waiting).state, 'waiting');
+  await setImmediate();
+  hub.close();
+  const restarted = createHub(store, attachments, id => mindeckMcpFor('http://localhost:0/mcp', id), push);
+  for (const id of [running, waiting]) {
+    const session = restarted.getSession(id);
+    assert.equal(session.status, 'idle');
+    assert.equal(scheduleRunStatus(session, false).label, 'Interrupted');
+  }
+  assert.equal(restarted.getSession(done).runOutcome, 'completed');
+  restarted.close();
 });
 
 test('ordinary and scheduled results open their session, Inbox items open their detail', async (t) => {

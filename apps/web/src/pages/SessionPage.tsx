@@ -1,3 +1,4 @@
+import { resolvePending } from '../session/useInbox'
 import { useChatViewport } from '../session/useChatViewport'
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type UIEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -119,32 +120,25 @@ export function SessionPage({ sessionId, requests, terminalWorkspace }: { sessio
     if (discard === null) return
     fresh.mutate(discard)
   }
-  // 同一时刻只会有一个待处理请求在提交；409（已在别处处理）随后会被 resolved 事件覆盖掉卡片
-  const resolve = useMutation({ mutationFn: ({ id, body }: { id: string; body: Resolution }) => api.resolvePending(id, body) })
+  const resolve = useMutation({ mutationFn: ({ id, body }: { id: string; body: Resolution }) => resolvePending(id, body) })
   const pendingProps = (id: string) => ({
     busy: resolve.isPending && resolve.variables?.id === id,
     error: resolve.error && resolve.variables?.id === id ? resolve.error.message : null,
   })
   // 删除：运行中的服务端会 409，消息原样给用户看；成功后手机回列表，桌面跳到邻居会话。移到 Inactive / 移回在侧栏行上操作
   const remove = useMutation({
-    mutationFn: (descendants: boolean) => api.deleteSession(sessionId, descendants),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['sessions'] })
-      leaveSession(sessions.data, sessionId)
-    },
+    mutationFn: ({ id, descendants }: { id: string; descendants: boolean }) => api.deleteSession(id, descendants),
+    onSuccess: (_, { id }) => leaveSession(queryClient, id),
     onError: (err) => dialog.alert({ title: 'Delete failed', message: err.message }),
   })
   const onDelete = async () => {
     const choice = await confirmDeleteSession(sessions.data, sessionId)
-    if (choice) remove.mutate(choice.descendants)
+    if (choice) remove.mutate({ id: sessionId, ...choice })
   }
   // 在别处被删了：离开页面
   useEffect(() => {
-    if (gone) {
-      queryClient.invalidateQueries({ queryKey: ['sessions'] })
-      leaveSession(sessions.data, sessionId)
-    }
-  }, [gone, queryClient])
+    if (gone && !remove.isPending) void leaveSession(queryClient, sessionId)
+  }, [gone, queryClient, sessionId, remove.isPending])
   // 改动侧栏只在桌面端；开关记在 localStorage，默认开
   const desktop = useMediaQuery('(min-width: 1024px)')
   const page = useChatViewport(desktop)

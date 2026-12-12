@@ -12,6 +12,8 @@ const subscribe = (cb: () => void) => {
   return () => listeners.delete(cb)
 }
 
+export const getSeen = (): Record<string, string> => JSON.parse(cache)
+
 export function useSeen(): Record<string, string> {
   return JSON.parse(useSyncExternalStore(subscribe, () => cache))
 }
@@ -28,7 +30,7 @@ export function useMarkSeen(sessions: Session[] | undefined, activeId: string | 
     const mark = () => {
       const active = sessions.find((s) => s.id === activeId)
       if (!active || document.visibilityState !== 'visible') return
-      const seen: Record<string, string> = JSON.parse(cache)
+      const seen = getSeen()
       const next = Object.fromEntries(sessions.filter((s) => s.id in seen).map((s) => [s.id, seen[s.id]]))
       next[active.id] = active.updatedAt
       cache = JSON.stringify(next)

@@ -4,7 +4,7 @@ import { Loading } from '../components/Loading'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil, Play, Plus, Trash2, X } from 'lucide-react'
-import { describeSchedule, availableProviders, getEffortOptions, modelOptions, permissionModeOptions, type PermissionMode, type ProviderId, type Schedule, type ScheduleConfig, type ScheduleKind } from '@mindeck/shared'
+import { scheduleRunStatus, describeSchedule, availableProviders, getEffortOptions, modelOptions, permissionModeOptions, type PermissionMode, type ProviderId, type Schedule, type ScheduleConfig, type ScheduleKind } from '@mindeck/shared'
 import { api } from '../api'
 import { formatModel, providerName } from '../format'
 import { navigate } from '../router'
@@ -116,11 +116,12 @@ export function SchedulesPage() {
                   {sessions.isSuccess && runs.length === 0 && <span className={own.runsNone}>None yet</span>}
                   {runs.map((x) => {
                     const items = openItems(x.id)
-                    const state = x.status === 'running' ? 'running' : x.status === 'error' ? 'error' : x.status === 'waiting_user' || items ? 'waiting' : 'ok'
+                    const { state, label } = scheduleRunStatus(x, items > 0)
                     return (
-                      <button key={x.id} type="button" className={own.run} data-state={state} onClick={() => navigate(`/s/${x.id}`)} title={x.title ?? undefined}>
+                      <button key={x.id} type="button" className={own.run} data-state={state} onClick={() => navigate(`/s/${x.id}`)} title={[x.title, label].filter(Boolean).join(' · ')}>
                         <i />
                         {new Date(x.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit' })}
+                        {state === 'error' && ` · ${label}`}
                         {items > 0 && ` · ${items} item${items > 1 ? 's' : ''}`}
                       </button>
                     )

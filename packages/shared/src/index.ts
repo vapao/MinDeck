@@ -30,8 +30,10 @@ export type Session = {
   archivedAt: string | null;
   /** 通过 MCP create_session 派生它的会话；用户手动新建为 null。创建后不变，父会话删掉后可能指向不存在的会话 */
   parentId: string | null;
-  /** 由哪个定时任务执行时创建；它不进 Active 侧栏，只在 Automations 的运行记录里，需要用户处理或在跑时才出现。分叉出来的会话不带 */
+  /** 由哪个定时任务执行时创建。分叉出来的会话不带 */
   scheduleId?: string | null;
+  /** 定时任务会话最近一轮的事件结果。没有结束证据时不能沿用上一轮成功 */
+  runOutcome?: TurnEndReason | 'failed' | 'unknown';
   topicId?: string | null;
   roomKind?: RoomKind | null;
   roomId?: string | null;
@@ -442,6 +444,17 @@ export type ServiceLogResponse = { text: string; cursor: string; reset: boolean 
 
 // ---- 定时任务：到点在指定项目新建一个会话并发出 prompt ----
 
+/** 空闲只表示可以继续发送，只有明确正常结束且没有待处理事项的运行才收起。 */
+export function scheduleRunStatus(session: Session, hasOpenItems: boolean) {
+  if (session.status === 'running') return { state: 'running', label: 'Running' } as const;
+  if (session.status === 'waiting_user') return { state: 'waiting', label: 'Waiting for you' } as const;
+  if (session.status === 'error' || session.runOutcome === 'failed') return { state: 'error', label: 'Failed' } as const;
+  if (session.runOutcome === 'interrupted') return { state: 'error', label: 'Interrupted' } as const;
+  if (hasOpenItems) return { state: 'waiting', label: 'Inbox' } as const;
+  if (session.runOutcome === 'completed') return { state: 'ok', label: 'Completed' } as const;
+  return { state: 'error', label: 'Unknown' } as const;
+}
+
 /** once：time 为本机时区的 'YYYY-MM-DDTHH:mm'；daily / weekdays：time 为 'HH:mm'。weekdays 只算周一到周五，不处理法定假日和调休 */
 export const scheduleKinds = ['once', 'daily', 'weekdays', 'interval_days', 'interval_hours'] as const;
 export type ScheduleKind = typeof scheduleKinds[number];
@@ -504,7 +517,7 @@ export type ChangedFile = { path: string; status: '?' | 'A' | 'M' | 'D' | 'R'; a
 /** POST /api/sessions/:id/changes/discard；同时丢弃指定文件的暂存区和工作区改动 */
 export type DiscardChangeBody = { path: string; base: string; discard: ChangedFile['discard'] };
 /** GET /api/sessions/:id/changes；cwd 不是 git 仓库时 git=false */
-export type ListChangesResponse = { git: boolean; files: ChangedFile[] };
+export type ListChangesResponse = { git: boolean; branch?: string; files: ChangedFile[] };
 /** GET /api/sessions/:id/diff?path=：HEAD 与工作区两份全文，前端渲染合并视图；HEAD 中没有时 original 为空，已删除时 current 为空；二进制或任一侧超过 512KB 时两者均为空 */
 export type DiffResponse = { path: string; original: string; current: string; binary: boolean; tooLarge: boolean };
 /** GET /api/sessions/:id/file?path=：超过 512KB 截断；二进制文件 content 为 null */
@@ -625,7 +638,7 @@ export type UsageResponse = Record<string, UsageInfo>;
 export type UploadAttachmentResponse = Attachment;
 
 export type ResolvePendingBody = Resolution;
-export type ResolvePendingResponse = { seq: number };
+export type ResolvePendingResponse = { seq: number; warning?: string };
 
 // ---- Room ----
 
@@ -650,7 +663,7 @@ export type RoomTaskMode = 'scout' | 'execute' | 'review';
 // 会话保存工具权限类型。review 与 scout 共用只读策略，任务模式保存在 Room 事件中。
 export type RoomKind = 'lead' | 'advisor' | 'scout' | 'execute';
 export type RoomConfig = { lead: RoomProvider | null; enabled: RoomProvider[] };
-export type RoomTask = { mode: RoomTaskMode; workspace: string; alias: string };
+export type RoomTask = { mode: RoomTaskMode; workspace: string; alias: string; effort?: string };
 export type RoomPayloads = {
   user: { text: string; attachments: Attachment[]; workflow?: 'clarify'; newProject?: Pick<RoomNewProject, 'hasExistingDocs' | 'reviewer'> };
   assistant: { messageId: string; text: string; durationMs: number | null; costUsd: number | null };

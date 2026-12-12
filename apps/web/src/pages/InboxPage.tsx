@@ -6,7 +6,7 @@ import { api, readRetry } from '../api'
 import { formatModel } from '../format'
 import { goBack, navigate, usePathname } from '../router'
 import { useSessions } from '../session/useSessions'
-import { useInbox } from '../session/useInbox'
+import { resolvePending, useInbox } from '../session/useInbox'
 import { useMediaQuery } from '../session/useMediaQuery'
 import { useAutoHideScrollbar } from '../session/useAutoHideScrollbar'
 import { ApprovalCard } from '../components/ApprovalCard'
@@ -157,7 +157,7 @@ export function InboxPage() {
           {selected && sessionIdOf(selected) && <OpenSession id={sessionIdOf(selected)!} />}
         </header>
         <div className={styles.mobileBody}>
-          {selected ? <Detail item={selected} session={sessionOf(sessionIdOf(selected))} onHandled={next} />
+          {selected ? <Detail key={selected.key} item={selected} session={sessionOf(sessionIdOf(selected))} onHandled={next} />
             : inbox.isPending || (findHandled && done.isPending) ? <Loading label="Loading item…" />
             : <div className={styles.empty}>{inbox.error?.message ?? done.error?.message ?? 'This item is no longer available.'}</div>}
         </div>
@@ -266,8 +266,7 @@ function Detail({ item, session, onHandled }: { item: Item; session: Session | u
     queryClient.invalidateQueries({ queryKey: ['inbox'] })
     onHandled()
   }
-  // 409（已在别处处理）也当处理完：轮询会把它从列表拿掉
-  const resolve = useMutation({ mutationFn: ({ id, body }: { id: string; body: Resolution }) => api.resolvePending(id, body), onSuccess: settled })
+  const resolve = useMutation({ mutationFn: ({ id, body }: { id: string; body: Resolution }) => resolvePending(id, body), onSuccess: settled })
   const dismiss = useMutation({ mutationFn: api.dismissPending, onSuccess: settled })
   const markRead = useMutation({ mutationFn: api.markReportRead, onSuccess: settled })
   const updateTodo = useMutation({ mutationFn: ({ id, body }: { id: string; body: { done?: boolean; remindOn?: string } }) => api.updateTodo(id, body), onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['todos'] }); settled() } })

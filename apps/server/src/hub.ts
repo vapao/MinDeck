@@ -13,7 +13,7 @@ import { forkClaudeSession, startClaudeSession } from './providers/claude';
 import { forkCodexThread, shutdownCodex, startCodexSession } from './providers/codex';
 import { summarizeToolInput } from './providers/summary';
 import { coordinateConfigSchema, inlinePrompt, reviewContext, reviewPrompt, reviewResponseInstructions, reviewTitles } from './review';
-import type { EventPayloads, InlineWorkflow, SendMessageBody, StartReviewBody, WorkflowResult } from '@mindeck/shared';
+import type { EventPayloads, InlineWorkflow, ResolvePendingResponse, SendMessageBody, StartReviewBody, WorkflowResult } from '@mindeck/shared';
 import type { Push } from './push';
 import type { RoomNoticeResolver } from './room';
 
@@ -359,6 +359,12 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     const request = store.getPending(requestId);
     if (!request) throw new HubError(404, 'Request not found');
     if (!store.resolvePending(requestId, resolution, resolution ? 'resolved' : 'expired')) return false;
+    notifySettled(request, resolution);
+    return true;
+  }
+
+  function notifySettled(request: PendingRequest, resolution: Resolution | null) {
+    const requestId = request.id;
     emit(request.sessionId, resolvedEvent(request, resolution));
     if (getSession(request.sessionId).status === 'waiting_user' &&
         !store.pendingBySession(request.sessionId).some((p) => p.kind !== 'question' || p.delivery !== 'async')) {
@@ -366,7 +372,6 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     }
     waiting.get(requestId)?.(resolution);
     waiting.delete(requestId);
-    return true;
   }
 
   function ensureProvider(session: Session): ProviderSession {
@@ -432,19 +437,29 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
     return provider;
   }
 
-  function dispatch(sessionId: string, provider: ProviderSession, message: OutgoingMessage) {
-    emit(sessionId, { type: 'turn.started', payload: {} });
-    setStatus(sessionId, 'running');
-    provider.send(message);
+  function requireSendAllowed(session: Session, fromRoom = false) {
+    if (!fromRoom && session.topicId && (session.roomKind === 'lead' || session.roomKind === 'advisor') && store.getState(batchKey(session.topicId))) {
+      throw new HubError(409, 'Wait for the review batch to finish');
+    }
+    const fileOperation = writeBlocked(session.cwd);
+    if (fileOperation) throw new HubError(409, `${fileOperation} in this workspace; try again when it finishes`);
   }
 
-  /** 异步提问的答案以用户消息送回：运行中插入当前轮，空闲时新开一轮 */
-  function wake(session: Session, text: string) {
-    const provider = ensureProvider(session);
+  // 普通消息和异步回答都在运行中插入当前轮，空闲时新开一轮。
+  function dispatch(session: Session, provider: ProviderSession, message: OutgoingMessage) {
+    const steered = session.status === 'running' || session.status === 'waiting_user';
+    if (!steered) {
+      emit(session.id, { type: 'turn.started', payload: {} });
+      setStatus(session.id, 'running');
+    }
+    provider.send(message);
+    return steered;
+  }
+
+  function wake(session: Session, provider: ProviderSession, text: string) {
     emit(session.id, { type: 'message.user', payload: { text, attachments: [], source: { kind: 'user' } } });
     if (session.archivedAt) store.setSessionArchivedAt(session.id, null);
-    if (session.status === 'running' || session.status === 'waiting_user') provider.send({ text, images: [] });
-    else dispatch(session.id, provider, { text, images: [] });
+    dispatch(session, provider, { text, images: [] });
   }
 
   // Provider 进程在首条消息时才惰性启动，之前会话配置只是几列
@@ -507,12 +522,8 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
    */
   function sendMessage(sessionId: string, text: string, attachmentIds: string[], origin: 'user' | 'agent' | { sessionId: string; via?: 'room_dispatch' } = 'user', providerText = text, workflow?: InlineWorkflow, delivery: { attachmentOwner?: 'room'; skills?: string[] } = {}): { seq: number; steered: boolean } {
     const session = getSession(sessionId);
-    if (!delivery.attachmentOwner && session.topicId && (session.roomKind === 'lead' || session.roomKind === 'advisor') && store.getState(batchKey(session.topicId))) {
-      throw new HubError(409, 'Wait for the review batch to finish');
-    }
+    requireSendAllowed(session, delivery.attachmentOwner === 'room');
     const sender = typeof origin === 'object' ? getSession(origin.sessionId) : undefined;
-    const fileOperation = writeBlocked(session.cwd);
-    if (fileOperation) throw new HubError(409, `${fileOperation} in this workspace; try again when it finishes`);
     if (origin === 'user') autoWakes.delete(sessionId);
     let files;
     try {
@@ -565,16 +576,11 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         providerText,
       ].join('\n');
     }
-    // 一轮进行中直接交给 Provider 插入当前轮，Agent 下一步就能看到，不等这一轮结束
-    const steered = session.status === 'running' || session.status === 'waiting_user';
     if (fileLines.length) {
       const note = ['[Attached files]', 'The user attached the following files (saved as read-only attachments outside the workspace):', ...fileLines].join('\n');
       providerText = providerText ? `${providerText}\n\n${note}` : note;
     }
-    const message = { text: providerText, images };
-    if (steered) provider.send(message);
-    else dispatch(sessionId, provider, message);
-    return { seq, steered };
+    return { seq, steered: dispatch(session, provider, { text: providerText, images }) };
   }
 
   function todoFields(body: UpdateTodoBody): Partial<Todo> {
@@ -860,6 +866,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
         return getSession(sessionId);
       }
       requireIdleWorkflow(source, kind);
+      requireSendAllowed(source);
       if (kind === 'plan' && !existing) throw new HubError(409, 'Start a conversation before reviewing a plan');
       if (includeContext !== undefined && kind !== 'simplify') throw new HubError(400, 'Only project simplification has optional conversation context');
       const cutoff = store.lastSeq(sessionId);
@@ -1053,32 +1060,51 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
       }
     },
 
-    resolvePending(requestId: string, resolution: Resolution): number {
+    resolvePending(requestId: string, resolution: Resolution): ResolvePendingResponse {
       const request = store.getPending(requestId);
       if (!request) throw new HubError(404, 'Request not found');
       if (resolution.kind !== request.kind) throw new HubError(400, `Request kind is ${request.kind}, got ${resolution.kind}`);
-      if (request.kind === 'question' && request.delivery === 'async' && !request.secret) requireAvailable(getSession(request.sessionId).provider);
-      if (request.kind === 'question' && request.secret && resolution.kind === 'question') {
-        // 值只进 secrets 表：resolution、user_input.resolved 事件和发回的消息里都不带
-        const value = resolution.response ?? '';
-        if (!value) throw new HubError(400, 'Secret value is empty');
-        // 账号不算机密，卡片经 answers.username 提交
-        const username = request.secret.withUsername ? resolution.answers.username?.[0]?.trim() || null : null;
-        if (request.secret.withUsername && !username) throw new HubError(400, 'Username is empty');
-        const session = getSession(request.sessionId);
-        const workspace = request.secret.shared ? null : store.getWorkspaceByPath(session.cwd);
-        if (workspace === undefined) throw new HubError(400, `${session.cwd} is no longer a MinDeck project; save it as Shared from Settings instead`);
-        if (!settle(requestId, { kind: 'question', answers: {} })) throw new HubError(409, 'Already handled elsewhere');
-        store.saveSecret(workspace?.id ?? null, request.secret.name, username, request.details ?? '', value);
-        wake(getSession(session.id), `[MinDeck] The user saved secret ${request.secret.name}${username ? ` (password for username ${username})` : ''}, ${request.secret.shared ? 'shared' : 'private to this project'}. See list_secrets for how to use it.`);
-        return store.lastSeq(request.sessionId);
+      if (request.status !== 'pending') throw new HubError(409, 'Already handled elsewhere');
+      if (request.kind !== 'question' || resolution.kind !== 'question' || (!request.secret && request.delivery !== 'async')) {
+        if (!settle(requestId, resolution)) throw new HubError(409, 'Already handled elsewhere');
+        return { seq: store.lastSeq(request.sessionId) };
       }
-      if (!settle(requestId, resolution)) throw new HubError(409, 'Already handled elsewhere');
-      if (request.kind === 'question' && request.delivery === 'async' && resolution.kind === 'question') {
+
+      const session = getSession(request.sessionId);
+      requireSendAllowed(session);
+      const secret = request.secret;
+      if (!secret) {
         const text = request.questions.map((q) => `${q.question}：${resolution.answers[q.question]?.join('、') || resolution.response || ''}`).join('\n');
-        wake(getSession(request.sessionId), text);
+        const provider = ensureProvider(session);
+        if (!settle(requestId, resolution)) throw new HubError(409, 'Already handled elsewhere');
+        wake(getSession(session.id), provider, text);
+        return { seq: store.lastSeq(session.id) };
       }
-      return store.lastSeq(request.sessionId);
+
+      const value = resolution.response ?? '';
+      if (!value) throw new HubError(400, 'Secret value is empty');
+      const username = secret.withUsername ? resolution.answers.username?.[0]?.trim() || null : null;
+      if (secret.withUsername && !username) throw new HubError(400, 'Username is empty');
+      const workspace = secret.shared ? null : store.getWorkspaceByPath(session.cwd);
+      if (workspace === undefined) throw new HubError(400, `${session.cwd} is no longer a MinDeck project; save it as Shared from Settings instead`);
+      // 只允许抢到请求的一方写入，保存和结算一起提交，提交后才广播脱敏结果。
+      const saved = { kind: 'question', answers: {} } as const;
+      store.transaction(() => {
+        if (!store.resolvePending(requestId, saved)) throw new HubError(409, 'Already handled elsewhere');
+        store.saveSecret(workspace?.id ?? null, secret.name, username, request.details ?? '', value);
+      });
+      notifySettled(request, saved);
+      try {
+        wake(getSession(session.id), ensureProvider(session), `[MinDeck] The user saved secret ${secret.name}, ${secret.shared ? 'shared' : 'private to this project'}. See list_secrets for how to use it.`);
+      } catch {
+        // 仅展示已知的配置提示，不透传 Provider 异常。
+        const reason = getProviderUnavailableReason(settings(), session.provider);
+        const warning = `Secret saved, but the session could not be notified. ${reason ? reason + '. ' : ''}Send a message to continue.`;
+        emit(session.id, { type: 'error', payload: { message: warning } });
+        if (session.status === 'idle' || session.status === 'error') setStatus(session.id, 'error');
+        return { seq: store.lastSeq(session.id), warning };
+      }
+      return { seq: store.lastSeq(session.id) };
     },
 
     pendingRequests: store.pendingBySession,

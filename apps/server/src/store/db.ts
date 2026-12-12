@@ -292,7 +292,14 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
   const sessionColumns = `sessions.*, (
     SELECT json_extract(payload, '$.text') FROM events
     WHERE events.session_id = sessions.id AND type = 'message.user' ORDER BY seq LIMIT 1
-  ) AS fallback_title`;
+  ) AS fallback_title,
+  CASE WHEN schedule_id IS NOT NULL AND status IN ('idle','error') THEN (
+    SELECT CASE WHEN type = 'turn.completed' THEN json_extract(payload, '$.reason')
+                WHEN type IN ('turn.failed', 'error') THEN 'failed' END
+    FROM events WHERE session_id = sessions.id
+      AND type IN ('message.user', 'turn.started', 'turn.completed', 'turn.failed', 'error')
+    ORDER BY seq DESC LIMIT 1
+  ) END AS run_outcome`;
   const selectSession = db.prepare(`SELECT ${sessionColumns} FROM sessions WHERE id = ?`);
   const selectSessions = db.prepare(`SELECT ${sessionColumns} FROM sessions ORDER BY updated_at DESC`);
   const updateStatus = db.prepare(`UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?`);
@@ -365,6 +372,8 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
     `INSERT INTO attachments (id, session_id, name, mime_type, size, created_at, ext) VALUES (?, ?, ?, ?, ?, ?, ?)`,
   );
   const selectAttachment = db.prepare(`SELECT id, session_id, name, mime_type, ext, size, created_at FROM attachments WHERE id = ? UNION ALL SELECT id, session_id, name, mime_type, ext, size, created_at FROM room_attachments WHERE id = ?`);
+  // Room 话题、记忆和成员都由项目 ID 关联。只在项目移除期间保留同路径重加所需的 ID。
+  const removedProjectKey = (path: string) => `removedProject:${path}`;
   const insertWorkspace = db.prepare(`INSERT INTO workspaces (id, path, alias, created_at) VALUES (?, ?, ?, ?)`);
   const selectWorkspaces = db.prepare(`SELECT * FROM workspaces ORDER BY created_at`);
   const selectWorkspace = db.prepare(`SELECT * FROM workspaces WHERE id = ?`);
@@ -397,6 +406,7 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
     archivedAt: (r.archived_at as string | null) ?? null,
     parentId: (r.parent_id as string | null) ?? null,
     scheduleId: (r.schedule_id as string | null) ?? null,
+    ...(r.schedule_id ? { runOutcome: (r.run_outcome ?? 'unknown') as Session['runOutcome'] } : {}),
     topicId: r.topic_id as string | null,
     roomId: r.room_id as string | null,
     roomKind: r.room_kind as Session['roomKind'],
@@ -480,10 +490,16 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
     );
   }
 
-  const roomEntry = (r: Record<string, unknown>): RoomEntry => ({
-    roomId: r.room_id, topicId: r.topic_id, seq: r.seq, kind: r.kind, provider: r.provider, model: r.model, sessionId: r.session_id,
-    payload: JSON.parse(r.payload as string), createdAt: r.created_at,
-  }) as RoomEntry;
+  // 分叉保留原会话链接，续派复用会话。只按事件的 session_id 读取配置，不改历史 payload。
+  const roomTimeline = `SELECT s.*, worker.id AS worker_id, worker.effort FROM room_entries s LEFT JOIN sessions worker ON worker.id=s.session_id`;
+  function roomEntry(r: Record<string, unknown>): RoomEntry {
+    const payload = JSON.parse(r.payload as string);
+    if ((r.kind === 'task.started' || r.kind === 'task.completed') && r.effort) payload.effort = r.effort;
+    return {
+      roomId: r.room_id, topicId: r.topic_id, seq: r.seq, kind: r.kind, provider: r.provider, model: r.model, sessionId: r.session_id,
+      payload, createdAt: r.created_at,
+    } as RoomEntry;
+  }
   function newTopic(roomId: string, id: string = randomUUID()) {
     const now = new Date().toISOString();
     db.prepare('INSERT INTO room_topics(id,room_id,created_at,updated_at) VALUES (?,?,?,?)').run(id, roomId, now, now);
@@ -557,7 +573,7 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       const append = () => {
         const row = db.prepare('INSERT INTO room_entries (room_id,topic_id,kind,payload,session_id,provider,model,created_at) VALUES (?,?,?,?,?,?,?,?) RETURNING *')
           .get(topicRoomId(topicId), topicId, kind, JSON.stringify(payload), session?.id ?? null, session?.provider ?? null, model, new Date().toISOString())!;
-        const entry = roomEntry(row);
+        const entry = roomEntry({ ...row, effort: session?.effort });
         const title = entry.kind === 'user' ? (markdownPreview(entry.payload.text.trim().split(/[。！？!?\n]|\.\s/)[0] ?? '') || entry.payload.attachments[0]?.name || '').replace(/\s+/g, ' ').slice(0, 48) : '';
         db.prepare("UPDATE room_topics SET updated_at=?,title=CASE WHEN title='' THEN ? ELSE title END WHERE id=?").run(entry.createdAt, title, topicId);
         return entry as RoomEntry<K>;
@@ -597,7 +613,7 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       return !!db.prepare("SELECT 1 FROM room_entries WHERE topic_id=? AND kind IN ('user','assistant') LIMIT 1").get(topicId);
     },
     roomPage(topicId: string, before: number, limit: number) {
-      const rows = db.prepare('SELECT * FROM room_entries WHERE topic_id=? AND seq < ? ORDER BY seq DESC LIMIT ?').all(topicId, before, limit + 1);
+      const rows = db.prepare(`${roomTimeline} WHERE s.topic_id=? AND s.seq < ? ORDER BY s.seq DESC LIMIT ?`).all(topicId, before, limit + 1);
       return { entries: rows.slice(0, limit).reverse().map(roomEntry), hasMore: rows.length > limit };
     },
     searchRoomHistory(roomId: string, query: string, limit: number) {
@@ -616,7 +632,7 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       return [...older.reverse(), ...newer].map(roomEntry);
     },
     *roomAfter(topicId: string, seq: number) {
-      for (const row of db.prepare('SELECT * FROM room_entries WHERE topic_id=? AND seq > ? ORDER BY seq').iterate(topicId, seq)) yield roomEntry(row);
+      for (const row of db.prepare(`${roomTimeline} WHERE s.topic_id=? AND s.seq > ? ORDER BY s.seq`).iterate(topicId, seq)) yield roomEntry(row);
     },
     *roomContext(topicId: string, after: number, through: number) {
       // 按 seq 归并三段索引，调用方取够上下文后即可停止，不必排序整个话题。
@@ -644,7 +660,7 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
     },
     openRoomTasks(topicId: string) {
       // startedSeq 写入 JSON 时是整数。+ 保留 seq 的整数值，去掉列亲和性，让 SQLite 能按 room_task_end 点查。
-      return db.prepare(`SELECT s.* FROM room_entries s WHERE s.topic_id=? AND s.kind='task.started' AND NOT EXISTS
+      return db.prepare(`${roomTimeline} WHERE s.topic_id=? AND s.kind='task.started' AND NOT EXISTS
         (SELECT 1 FROM room_entries e WHERE e.kind='task.completed' AND json_extract(e.payload,'$.startedSeq') = +s.seq) ORDER BY s.seq`)
         .all(topicId).map((r) => roomEntry(r) as RoomEntry<'task.started'>);
     },
@@ -662,12 +678,13 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       return row && { mode: (JSON.parse(row.payload as string) as RoomEntry<'task.started'>['payload']).mode, createdAt: row.created_at as string };
     },
     recentRoomTasks(topicId: string) {
-      const ends = db.prepare("SELECT * FROM room_entries WHERE topic_id=? AND kind='task.completed' ORDER BY seq DESC LIMIT 20").all(topicId);
-      const startBySeq = db.prepare("SELECT * FROM room_entries WHERE topic_id=? AND seq=? AND kind='task.started'");
+      const ends = db.prepare(`${roomTimeline} WHERE s.topic_id=? AND s.kind='task.completed' ORDER BY s.seq DESC LIMIT 20`).all(topicId);
+      const startBySeq = db.prepare(`${roomTimeline} WHERE s.topic_id=? AND s.seq=? AND s.kind='task.started'`);
       return ends.map((row) => {
         const end = roomEntry(row) as RoomEntry<'task.completed'>;
-        const start = roomEntry(startBySeq.get(topicId, end.payload.startedSeq)!) as RoomEntry<'task.started'>;
-        return { start, end, sessionAvailable: !!selectSession.get(start.sessionId!) };
+        const startRow = startBySeq.get(topicId, end.payload.startedSeq)!;
+        const start = roomEntry(startRow) as RoomEntry<'task.started'>;
+        return { start, end, sessionAvailable: !!startRow.worker_id };
       });
     },
     linkRoomTask(id: string, seq: number) {
@@ -882,8 +899,15 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
       const row = selectAttachment.get(id, id);
       return row && rowToAttachment(row);
     },
-    createWorkspace(w: Workspace) {
-      insertWorkspace.run(w.id, w.path, w.alias, w.createdAt);
+    createWorkspace(w: Workspace): Workspace {
+      return transaction(() => {
+        const key = removedProjectKey(w.path);
+        const previous = selectSetting.get(key);
+        const id = previous ? JSON.parse(previous.value as string) as string : w.id;
+        insertWorkspace.run(id, w.path, w.alias, w.createdAt);
+        if (previous) db.prepare('DELETE FROM settings WHERE key = ?').run(key);
+        return { ...w, id };
+      });
     },
     listWorkspaces(): Workspace[] {
       return selectWorkspaces.all().map(rowToWorkspace);
@@ -899,11 +923,17 @@ export function openStore(path: string, uploadsDir = join(dirname(path), 'upload
     setWorkspaceAlias(id: string, alias: string): boolean {
       return updateWorkspaceAlias.run(alias, id).changes === 1;
     },
-    /** 服务配置和项目私有密钥跟着项目走，一起删；是否还有服务在跑由调用方先检查 */
-    deleteWorkspace(id: string): boolean {
-      deleteWorkspaceServices.run(id);
-      deleteWorkspaceSecrets.run(id);
-      return deleteWorkspace.run(id).changes === 1;
+    deleteWorkspace(id: string): 'missing' | 'scheduled' | 'removed' {
+      return transaction(() => {
+        const workspace = selectWorkspace.get(id);
+        if (!workspace) return 'missing';
+        if (db.prepare("SELECT 1 FROM schedules WHERE json_extract(config, '$.workspaceId') = ? LIMIT 1").get(id)) return 'scheduled';
+        upsertSetting.run(removedProjectKey(workspace.path as string), JSON.stringify(id));
+        deleteWorkspaceServices.run(id);
+        deleteWorkspaceSecrets.run(id);
+        deleteWorkspace.run(id);
+        return 'removed';
+      });
     },
     createService(s: ServiceRow) {
       insertService.run(s.id, s.workspaceId, s.name, s.command, s.subdir, s.url, s.createdAt);

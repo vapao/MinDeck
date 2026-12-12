@@ -11,6 +11,12 @@ export function formatModel(provider: ProviderId, model: string | null | undefin
     ?? model.replace(/^claude-/, '').replace(/(^|-)([a-z])/g, (_, prefix: string, letter: string) => prefix + letter.toUpperCase()).replace(/^Gpt(?=-|$)/, 'GPT')
 }
 
+export function formatRoomModel(provider: ProviderId, model: string | null | undefined) {
+  const label = formatModel(provider, model)
+  const prefix = providerName[provider] + ' '
+  return label.startsWith(prefix) ? label.slice(prefix.length) : label
+}
+
 export function formatEffort(provider: ProviderId, effort: string | null | undefined) {
   if (!effort) return ''
   return effortOptions[provider].find((option) => option.value === effort)?.label ?? effort.replace(/^[a-z]/, (letter) => letter.toUpperCase())

@@ -101,8 +101,7 @@ app.post<{ Body: CreateWorkspaceBody }>(
     if (!existsSync(path) || !statSync(path).isDirectory()) throw new HubError(400, 'Directory not found');
     if (store.getWorkspaceByPath(path)) throw new HubError(409, 'Directory already added');
     const w: Workspace = { id: randomUUID(), path, alias: req.body.alias.trim(), createdAt: new Date().toISOString() };
-    store.createWorkspace(w);
-    return reply.code(201).send(w);
+    return reply.code(201).send(store.createWorkspace(w));
   },
 );
 
@@ -115,11 +114,15 @@ app.patch<{ Params: { id: string }; Body: UpdateWorkspaceBody }>(
   },
 );
 
-// 只从列表移除；该目录下已有的会话及其记录不动，服务配置一起删（还有服务在跑时 409）
 app.delete<{ Params: { id: string } }>('/api/workspaces/:id', async (req) => {
-  if (services.anyRunning(req.params.id)) throw new HubError(409, 'Stop the project services first');
-  if (!store.deleteWorkspace(req.params.id)) throw new HubError(404, 'Workspace not found');
-  await terminals.stop(req.params.id);
+  const { id } = req.params;
+  if (services.anyRunning(id)) throw new HubError(409, 'Stop the project services first');
+  rooms.requireIdle(id);
+  const result = store.deleteWorkspace(id);
+  if (result === 'missing') throw new HubError(404, 'Workspace not found');
+  if (result === 'scheduled') throw new HubError(409, 'In Automations, move or delete all scheduled tasks for this project, including disabled tasks.');
+  rooms.releaseWorkspace(id);
+  await terminals.stop(id);
   return { ok: true };
 });
 
@@ -405,7 +408,7 @@ await registerAttachmentRoutes(app, attachments, hub.getSession);
 app.post<{ Params: { id: string }; Body: ResolvePendingBody }>(
   '/api/pending/:id/resolve',
   { schema: { body: { type: 'object', required: ['kind'], properties: { kind: { type: 'string', enum: ['approval', 'question'] } } } } },
-  (req) => ({ seq: hub.resolvePending(req.params.id, req.body) }),
+  (req) => hub.resolvePending(req.params.id, req.body),
 );
 
 app.post<{ Params: { id: string } }>('/api/pending/:id/dismiss', (req) => {

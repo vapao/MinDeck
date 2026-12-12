@@ -24,13 +24,24 @@ test('a submitted secret value is stored only in the secrets table', () => {
     const session = hub.createSession('deepseek', dir);
     store.setDeepseekApiKey('');
     const request = hub.fileSecretRequest(session.id, { name: 'API_TOKEN', description: 'test', shared: false });
-    assert.throws(() => hub.resolvePending(request.id, { kind: 'question', answers: {}, response: value }), /DeepSeek API key/i);
+    const raw = new DatabaseSync(dbPath);
+    const submit = () => hub.resolvePending(request.id, { kind: 'question', answers: {}, response: value });
+    raw.exec("CREATE TRIGGER reject_save BEFORE INSERT ON secrets BEGIN SELECT RAISE(ABORT, 'save failed'); END");
+    assert.throws(submit, /save failed/);
+    assert.equal(store.getPending(request.id)?.status, 'pending');
+    assert.equal(store.latestEvent(session.id, 'user_input.resolved'), undefined);
+    raw.exec('DROP TRIGGER reject_save');
+    const result = submit();
+    assert.match(result.warning!, /Secret saved.*could not be notified.*DeepSeek API key/);
+    assert.ok(!JSON.stringify(result).includes(value));
+    assert.equal(store.latestEvent(session.id, 'error')?.payload.message, result.warning);
+    assert.equal(store.getPending(request.id)?.status, 'resolved');
+    assert.throws(submit, { statusCode: 409 });
 
     const secret = store.listSecrets().find((s) => s.name === 'API_TOKEN');
     assert.equal(secret?.workspaceId, 'workspace');
     assert.equal(store.getSecretValue(secret!.id), value);
 
-    const raw = new DatabaseSync(dbPath);
     const tables = (raw.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'secrets'`).all() as { name: string }[]).map((t) => t.name);
     for (const table of tables) {
       for (const row of raw.prepare(`SELECT * FROM "${table}"`).all()) assert.ok(!JSON.stringify(row).includes(value), `value leaked into ${table}`);

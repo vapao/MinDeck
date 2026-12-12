@@ -1,7 +1,7 @@
 import { useRoomDraft } from './session/drafts'
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { globalRoomId, type RoomSummary, type Workspace } from '@mindeck/shared'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, CalendarClock, LockKeyhole, FolderOpen, Inbox, ListTodo, Loader2, MessageSquare, Settings } from 'lucide-react'
 import { api, readRetry } from './api'
 import { formatTime, providerName } from './format'
@@ -54,7 +54,7 @@ export default function App() {
     : workspaces.data?.find(w => w.id === projectRoomId)
   const pending = inboxCount(inbox.data)
   const primary = <PrimaryNavigation pathname={pathname} mobile={!desktop} pending={pending} rooms={rooms.data} now={rooms.dataUpdatedAt} />
-  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} terminalWorkspace={desktop ? pageWorkspace : undefined} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} /> : projectsPage ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/sessions' ? <SessionListPage /> : <InboxPage />
+  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} terminalWorkspace={desktop ? pageWorkspace : undefined} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} sessions={sessions.data} requests={inbox.data?.requests} /> : projectsPage ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/sessions' ? <SessionListPage /> : <InboxPage />
 
   return (
     <>
@@ -215,7 +215,8 @@ function roomAge(iso: string, now: number) {
 
 function RoomLink({ room, current, mobile, now }: { room?: RoomSummary; current: boolean; mobile: boolean; now: number }) {
   const id = room?.roomId ?? globalRoomId
-  const path = roomPath(id)
+  const client = useQueryClient()
+  const path = roomPath(id) + (room?.pendingCount ? '?pending=1' : '')
   const label = room?.workspace?.alias ?? 'Global'
   const detail = roomDetail(room, useRoomDraft(id))
   const unread = (room?.unread ?? 0) > 0
@@ -223,6 +224,11 @@ function RoomLink({ room, current, mobile, now }: { room?: RoomSummary; current:
     aria-current={current ? 'page' : undefined} onClick={(e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
       e.preventDefault()
+      // Room 角标可能比 5 秒轮询更早更新，点入时先刷新话题归属和待处理项。
+      if (room?.pendingCount) {
+        void client.invalidateQueries({ queryKey: ['sessions'] })
+        void client.invalidateQueries({ queryKey: ['inbox', false] })
+      }
       navigate(path, { replace: mobile })
     }}>
     <span className={styles.roomTop}>

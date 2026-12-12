@@ -31,6 +31,6 @@ for (const name of ['pointerdown', 'pointerup', 'click', 'keydown']) {
   }, true)
 }
 export const { goBack, navigate } = navigation
-export const useRoomTopicParam = () => useSyncExternalStore(subscribe, () => new URLSearchParams(location.search).get('topic'))
+export const useSearchParams = () => new URLSearchParams(useSyncExternalStore(subscribe, () => location.search))
 export const usePathname = () => useSyncExternalStore(subscribe, () => location.pathname)
 export const useNavigationKind = () => useSyncExternalStore(subscribe, () => navigation.state().kind)

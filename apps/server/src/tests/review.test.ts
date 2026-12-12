@@ -276,12 +276,20 @@ test('context respects the launch cutoff, exact budget and the exclusive cursor 
   assert.doesNotMatch(excerpt, /prefix/);
 });
 
-test('workflow options distinguish inline, plan and project review, including workspace activity', (t) => {
+test('workflow options distinguish inline, plan and project review, including workspace activity', async (t) => {
   const { hub, store, root, sent } = fixture(t);
   const parent = hub.createSession('codex', root);
   assert.throws(() => hub.startReview(parent.id, { kind: 'clarify', provider: 'claude' }), /separate sessions/);
   assert.throws(() => hub.startReview(parent.id, { kind: 'simplify', autoNotify: true }), /separate sessions/);
   assert.throws(() => hub.startReview(parent.id, { kind: 'plan' }), /conversation/);
+  hub.sendMessage(parent.id, 'plan', []);
+  sent.at(-1)!.options.onEvent({ type: 'turn.completed', payload: { reason: 'completed', durationMs: 1, costUsd: 0 } });
+  await hub.withIdleRepository(root, async () => {
+    const before = hub.lastSeq(parent.id);
+    assert.throws(() => hub.startReview(parent.id, { kind: 'plan' }), { statusCode: 409 });
+    assert.equal(hub.lastSeq(parent.id), before);
+    assert.equal(store.listSessions().length, 1);
+  });
   assert.throws(() => hub.startReview(parent.id, { kind: 'code', includeContext: false }), /optional conversation/);
   const child = hub.startReview(parent.id, { kind: 'code', autoNotify: false });
   assert.equal(child.parentId, parent.id);

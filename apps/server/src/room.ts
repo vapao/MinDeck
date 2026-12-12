@@ -836,6 +836,19 @@ export function createRooms(store: Store, hub: Hub, attachments: AttachmentStore
   }
   return {
     get,
+    requireIdle(roomId: string) {
+      for (const room of rooms.values()) {
+        if (room.roomId === roomId && !room.isQuiet()) throw new HubError(409, 'Finish or stop pending work in the project Room first.');
+      }
+    },
+    releaseWorkspace(roomId: string) {
+      for (const room of rooms.values()) {
+        if (room.roomId !== roomId) continue;
+        room.release(store.roomMembers(room.topicId));
+        void room.close();
+        rooms.delete(room.topicId);
+      }
+    },
     closedTopics(roomId: string) {
       requireRoom(roomId);
       return store.closedTopics(roomId);

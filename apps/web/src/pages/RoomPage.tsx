@@ -1,11 +1,12 @@
+import { resolvePending } from '../session/useInbox'
 import { useChatViewport } from '../session/useChatViewport'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
+import { useIsFetching, useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { ChevronDown, GitBranch, History, Plus, X, MessagesSquare, PanelRight, Square } from 'lucide-react'
-import { globalRoomId, skillToken, roomProviders, type ClosedRoomTopic, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session } from '@mindeck/shared'
+import { globalRoomId, skillToken, roomProviders, type ClosedRoomTopic, type PendingRequest, type Resolution, type RoomEntry, type RoomProvider, type RoomState, type RoomSummary, type UpdateRoomConfigBody, type Session, type Workspace } from '@mindeck/shared'
 import { api } from '../api'
-import { navigate, roomPath, useRoomTopicParam } from '../router'
-import { formatModel, formatTime, providerName } from '../format'
+import { navigate, roomPath, useSearchParams } from '../router'
+import { formatRoomModel, formatTime, providerName } from '../format'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { AssistantMessage, CopyMessage } from '../components/AssistantMessage'
 import { QuestionCard } from '../components/QuestionCard'
@@ -13,7 +14,7 @@ import { UserMessage } from '../components/UserMessage'
 import { ConnectionBanner } from '../components/ConnectionBanner'
 import { ErrorCard } from '../components/ErrorCard'
 import { Loading } from '../components/Loading'
-import { ChangesPanel } from '../components/ChangesPanel'
+import { ChangesDialog, ChangesPanel } from '../components/ChangesPanel'
 import { useSidebarToggle } from '../components/ProjectSidebar'
 import { ContentDialog } from '../components/Dialog'
 import modal from '../components/Dialog.module.css'
@@ -33,16 +34,10 @@ import { roomBusy, useRoomStream, type RoomReply } from '../session/useRoomStrea
 import { useMediaQuery } from '../session/useMediaQuery'
 import styles from './RoomPage.module.css'
 
-function replyModelLabel(provider: RoomReply['provider'], model: string | null) {
-  const label = formatModel(provider, model)
-  if (!label) return ''
-  const prefix = providerName[provider] + ' '
-  return label.startsWith(prefix) ? label.slice(prefix.length) : label
-}
-
-function RoomReplyRow({ historyAction, reply, roomId, topicId, draftKey, member, onStop, disabled }: { historyAction?: ReactNode; reply: RoomReply; roomId: string; topicId: string; draftKey: string; member: RoomState['members'][RoomProvider]; onStop: () => void; disabled: boolean }) {
-  const model = replyModelLabel(reply.provider, reply.model)
-  const running = member?.status === 'running'
+function RoomReplyRow({ reply, roomId, topicId, draftKey, progress, action }: {
+  reply: RoomReply; roomId: string; topicId: string; draftKey: string; progress: ReactNode; action: ReactNode
+}) {
+  const model = formatRoomModel(reply.provider, reply.model)
   return <article className={styles.reply}>
     <header className={styles.replyMeta}>
       <span className={styles.replySender}>{providerName[reply.provider]}</span>
@@ -52,21 +47,15 @@ function RoomReplyRow({ historyAction, reply, roomId, topicId, draftKey, member,
         {reply.durationMs != null && reply.durationMs > 0 && <span className={styles.replyDuration}><span className={styles.separator} aria-hidden="true">·</span>{formatElapsed(Math.round(reply.durationMs / 1000))}</span>}
         {reply.text && <CopyMessage text={reply.text} className={styles.replyAction} />}
         {reply.text && reply.seq && <ReadAloudButton reference={{ source: 'room', roomId, topicId, entrySeq: reply.seq }} text={reply.text} className={styles.replyAction} />}
-        {historyAction}
-      </> : <>
-        <span className={styles.separator} aria-hidden="true">·</span>
-        <span className={styles.replyStatus} data-running={running || undefined}>
-          <span className={running ? styles.shimmer : undefined}>Replying…{member?.turnStartedAt && <LiveElapsed since={member.turnStartedAt} />}</span>
-        </span>
-        <button type="button" className={styles.replyStop} aria-label={`Stop ${providerName[reply.provider]}`} disabled={disabled} onClick={onStop}><Square size={10} />Stop</button>
-      </>}
+      </> : progress}
+      {action}
     </header>
-    {reply.text && <AssistantMessage sessionId={reply.sessionId} draftKey={draftKey} streaming={!reply.done} text={reply.text} />}
+    {reply.text && <AssistantMessage sessionId={reply.sessionId} draftKey={draftKey} streaming={!!progress} text={reply.text} />}
   </article>
 }
 
 function PendingCard({ request, session, alias }: { request: PendingRequest; session: Session; alias?: string }) {
-  const resolve = useMutation({ mutationFn: (resolution: Resolution) => api.resolvePending(request.id, resolution) })
+  const resolve = useMutation({ mutationFn: (resolution: Resolution) => resolvePending(request.id, resolution) })
   const props = { state: 'pending' as const, busy: resolve.isPending || resolve.isSuccess, error: resolve.error?.message ?? null, resolvedAt: null }
   return <section className={styles.pendingItem}>
     <div className={styles.pendingLabel}>{alias || providerName[session.provider]} · {session.title ?? 'Room task'}</div>
@@ -88,20 +77,49 @@ function ActiveTaskRow({ worker, waiting, connected }: { worker: RoomState['task
   </button>
 }
 
-export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryResult<RoomSummary[]> }) {
+type TopicPending = Map<string, { count: number; approvals: number }>
+
+function topicPending(roomId: string, sessions: Session[], requests: PendingRequest[]) {
+  const topics = new Map(sessions.filter(s => s.roomId === roomId).map(s => [s.id, s.topicId]))
+  const pending: TopicPending = new Map()
+  for (const request of requests) {
+    const id = topics.get(request.sessionId)
+    if (!id) continue
+    const item = pending.get(id) ?? { count: 0, approvals: 0 }
+    item.count++
+    if (request.kind === 'approval') item.approvals++
+    pending.set(id, item)
+  }
+  return pending
+}
+
+export function RoomPage({ roomId, rooms, sessions, requests }: {
+  roomId: string; rooms: UseQueryResult<RoomSummary[]>; sessions?: Session[]; requests?: PendingRequest[]
+}) {
   const key = 'mindeck.activeTopic:' + roomId
-  const linkedTopic = useRoomTopicParam()
+  const params = useSearchParams()
+  const linkedTopic = params.get('topic')
+  const fromPending = !linkedTopic && params.get('pending') === '1'
+  const locating = useIsFetching({
+    predicate: ({ queryKey: [key, done] }) => fromPending && (key === 'sessions' || (key === 'inbox' && done === false)),
+  }) > 0
   const [createdTopic, setCreatedTopic] = useState<string | null>(null)
-  const preferred = linkedTopic ?? localStorage.getItem(key)
   const topics = rooms.data?.find(r => r.roomId === roomId)?.topics
+  const pending = topicPending(roomId, sessions ?? [], requests ?? [])
+  // 只在点击待处理入口时定位一次。多个话题都有审批时保留上次选择。
+  const waiting = fromPending ? topics?.filter(t => pending.has(t.id)) ?? [] : []
+  const approvals = waiting.filter(t => pending.get(t.id)?.approvals)
+  const candidates = approvals.length ? approvals : waiting
+  const preferred = linkedTopic ?? (candidates.length === 1 ? candidates[0].id : localStorage.getItem(key))
   const target = createdTopic ? topics?.find(t => t.id === createdTopic) : undefined
-  const selected = target ?? topics?.find(t => t.id === preferred) ?? topics?.at(-1)
+  const selected = locating ? undefined : target ?? topics?.find(t => t.id === preferred) ?? topics?.at(-1)
+  const selectedId = selected?.id
   useEffect(() => {
-    if (!selected || (createdTopic && !target)) return
-    localStorage.setItem(key, selected.id)
-    if ((createdTopic || linkedTopic) && linkedTopic !== selected.id) navigate(roomPath(roomId, selected.id), { replace: true })
+    if (!selectedId || (createdTopic && !target)) return
+    localStorage.setItem(key, selectedId)
+    if ((createdTopic || linkedTopic || fromPending) && linkedTopic !== selectedId) navigate(roomPath(roomId, selectedId), { replace: true })
     if (createdTopic) setCreatedTopic(null)
-  }, [key, roomId, linkedTopic, selected?.id, createdTopic, target])
+  }, [key, roomId, linkedTopic, fromPending, selectedId, createdTopic, target])
   const select = (id: string) => {
     setCreatedTopic(null)
     navigate(roomPath(roomId, id), { replace: true })
@@ -111,12 +129,12 @@ export function RoomPage({ roomId, rooms }: { roomId: string; rooms: UseQueryRes
     <div className={styles.stream}>{rooms.error ? <>
       <ErrorCard message={rooms.error.message} />
       <button className={styles.control} onClick={() => void rooms.refetch()}>Retry Room list</button>
-    </> : rooms.isPending ? <Loading label="Loading Room…" /> : <div className={styles.empty}>
+    </> : rooms.isPending || locating ? <Loading label="Loading Room…" /> : <div className={styles.empty}>
       <h2>Room not found</h2>
       <button className={styles.control} onClick={() => navigate('/room', { replace: true })}>Back to Global Room</button>
     </div>}</div>
   </div>
-  return <TopicPage key={selected.id} roomId={roomId} rooms={rooms} topicId={selected.id} select={select} onCreated={setCreatedTopic} />
+  return <TopicPage key={selected.id} roomId={roomId} rooms={rooms} pending={pending} topicId={selected.id} select={select} onCreated={setCreatedTopic} />
 }
 
 function RecentlyClosed({ roomId, desktop, onRestored }: { roomId: string; desktop: boolean; onRestored: (id: string) => void }) {
@@ -196,7 +214,7 @@ function TopicDrawer({ children, recentlyClosed, onClose, onCreate, pending }: {
   </dialog>
 }
 
-function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: string; rooms: UseQueryResult<RoomSummary[]>; topicId: string; select: (id: string) => void; onCreated: (id: string) => void }) {
+function TopicPage({ roomId, rooms, pending, topicId, select, onCreated }: { roomId: string; pending: TopicPending; rooms: UseQueryResult<RoomSummary[]>; topicId: string; select: (id: string) => void; onCreated: (id: string) => void }) {
   const topics = rooms.data!.find(r => r.roomId === roomId)!.topics
   const [pickerOpen, setPickerOpen] = useState(false)
   const [newTopicOpen, setNewTopicOpen] = useState(false)
@@ -207,6 +225,7 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
   const connected = state.connection === 'open'
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces, enabled: !!room?.pendingRequests.length })
   const desktop = useMediaQuery('(min-width: 1024px)')
+  const [changesProject, setChangesProject] = useState<Workspace>()
   const [showPanel, togglePanel] = useSidebarToggle('roomPanel')
   const pageRef = useChatViewport(desktop)
   const viewport = useRef<HTMLDivElement>(null)
@@ -262,7 +281,35 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
   }, [])
   const active = roomProviders.filter((p) => roomBusy(room?.members[p]))
   const taskCount = room?.tasks.filter(roomBusy).length ?? 0
-  const status = [active.length && active.map((p) => providerName[p]).join(', ') + ' replying…', taskCount && `${taskCount} task${taskCount === 1 ? '' : 's'} running`].filter(Boolean).join(' · ')
+  const member = room?.config.lead && room.members[room.config.lead]
+  const lead = member?.roomKind === 'lead' ? member : undefined
+  const leadRunning = connected && lead?.status === 'running'
+  // 首字前有空占位，段落落库后可能没有占位。两者都按本话题 Lead 的当前轮显示。
+  const leadReply = lead && items.findLast((it): it is RoomReply =>
+    it.kind === 'reply' && !it.done && it.sessionId === lead.id)
+  const working = leadRunning && !leadReply?.text.trim()
+  const replying = active.filter(p => p !== lead?.provider || (leadRunning && !working))
+  const status = [
+    working && providerName[lead.provider] + ' working…',
+    replying.length && replying.map(p => providerName[p]).join(', ') + ' replying…',
+    taskCount && `${taskCount} task${taskCount === 1 ? '' : 's'} running`,
+  ].filter(Boolean).join(' · ')
+  function progress(provider: RoomProvider, label: 'Working…' | 'Replying…') {
+    const session = room?.members[provider]
+    const running = session?.status === 'running'
+    return <>
+      <span className={styles.separator} aria-hidden="true">·</span>
+      <span className={styles.replyStatus} data-running={running || undefined}>
+        <span className={running ? styles.shimmer : undefined}>{label}{session?.turnStartedAt && <LiveElapsed since={session.turnStartedAt} />}</span>
+      </span>
+    </>
+  }
+  const stopButton = (provider: RoomProvider) => <button type="button" className={styles.replyStop} aria-label={`Stop ${providerName[provider]}`} disabled={!connected || stop.isPending} onClick={() => stop.mutate(provider)}><Square size={10} />Stop</button>
+  const workingRow = working && <div key={lead.id} className={styles.replyMeta}>
+    <span className={styles.replySender}>{providerName[lead.provider]}</span>
+    {progress(lead.provider, 'Working…')}
+    {stopButton(lead.provider)}
+  </div>
   const starts = new Map<number, RoomEntry<'task.started'>>()
   const ends = new Map<number, RoomEntry<'task.completed'>>()
   for (const it of items) {
@@ -294,6 +341,7 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
   const topicRows = () => topics.map((t, index) => {
     const current = t.id === topicId
     const title = t.title || 'New topic'
+    const count = pending.get(t.id)?.count
     return <div key={t.id} className={styles.topicRow} data-selected={current}>
       <button className={styles.selectTopic} aria-pressed={current} onClick={() => {
         setPickerOpen(false)
@@ -302,6 +350,7 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
         <span className={styles.topicDot} data-busy={t.busy} data-unread={!!t.unread} role="img" aria-label={t.busy ? 'Running' : t.unread ? 'Unread' : 'Idle'} />
         {!desktop && <span className={styles.topicNumber}>#{index + 1}</span>}
         <span className={styles.topicLabel}>{title}</span>
+        {count && <span className={styles.topicPending}>{count} pending</span>}
       </button>
       <button className={styles.archiveTopic} aria-label={(desktop ? 'Close ' : 'Archive ') + title} disabled={t.busy || changeTopic.isPending}
         title={t.busy ? 'Wait for members and tasks to finish' : 'Close topic'} onClick={() => {
@@ -380,17 +429,27 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
         {room && !items.length && <div className={styles.empty}><MessagesSquare size={28} /><h2>Start a conversation in {roomName} Room</h2>
           <p>{room.config.lead ? <>{providerName[room.config.lead]} is the lead. Mention <code>@all</code> to ask everyone.</> : 'Enable a provider in Settings to send a message.'}</p></div>}
         {items.map((it) => {
-            if (it.kind === 'reply') return <div key={it.key} data-row={it.key} className={styles.row}><RoomReplyRow historyAction={it.done && it.seq && forkButton(it.seq)} reply={it} topicId={topicId} roomId={roomId} draftKey={draftKey} member={room?.members[it.provider]}
-            onStop={() => stop.mutate(it.provider as RoomProvider)} disabled={!connected || stop.isPending} /></div>
+          if (it.kind === 'reply') {
+            const liveLead = !it.done && it.provider === lead?.provider
+            if (liveLead && !it.text.trim() && lead.status !== 'waiting_user') return it === leadReply ? workingRow : null
+            const streaming = !it.done && (!liveLead || (leadRunning && it === leadReply))
+            return <div key={it.key} data-row={it.key} className={styles.row}>
+              <RoomReplyRow reply={it} topicId={topicId} roomId={roomId} draftKey={draftKey}
+                progress={streaming && progress(it.provider, 'Replying…')}
+                action={it.done ? it.seq && forkButton(it.seq) : stopButton(it.provider)} />
+            </div>
+          }
           if (it.kind === 'task.started' || it.kind === 'task.completed') {
             const seq = it.kind === 'task.started' ? it.seq : it.payload.startedSeq
             if (it.kind === 'task.completed' && starts.has(seq)) return null
             return <div key={'task-' + seq} data-row={'task-' + seq} className={styles.row}><RoomTaskCard draftKey={draftKey} start={starts.get(seq)} end={ends.get(seq)} worker={room?.tasks.find((s) => s.id === it.sessionId)}
+              project={rooms.data!.find(r => r.workspace?.path === it.payload.workspace)?.workspace} showProject={room?.workspace?.path !== it.payload.workspace} onChanges={setChangesProject}
               pending={!!room?.pendingRequests.some((r) => r.sessionId === it.sessionId)} /></div>
           }
           return <div key={it.seq} data-row={it.seq} className={styles.row}>{it.kind === 'user' ?
             <UserMessage room skill={skills.data?.skills.find((s) => s.name === skillToken(it.payload.text))?.name} {...it.payload} workflow={it.payload.workflow === 'clarify' ? { kind: 'clarify' } : undefined} at={it.createdAt} source={{ kind: 'user' }} /> : <ErrorCard message={[it.provider, it.payload.message].filter(Boolean).join(' · ')} />}</div>
         })}
+        {!leadReply && workingRow}
       </div>
     </div>
     {!!room?.tasks.length && <section className={styles.activeTasks} aria-label="Active tasks">
@@ -416,6 +475,7 @@ function TopicPage({ roomId, rooms, topicId, select, onCreated }: { roomId: stri
     </div></footer>}
       </div>
     </div>
+    {changesProject && <ChangesDialog project={changesProject} busy={room?.tasks.some(t => t.cwd === changesProject.path && roomBusy(t))} onClose={() => setChangesProject(undefined)} />}
     {desktop && showPanel && room?.workspace && <ChangesPanel target={{ workspaceId: room.workspace.id }} cwd={room.workspace.path} />}
     </div>
   </div>

@@ -453,7 +453,7 @@ function Preview({ target, path, line, attachmentId, image, draft: draftAttachme
       setGallery({ images, index })
     }, true)
   }
-  const fullPath = file?.path ?? path
+  const fullPath = discard ? path : file?.path ?? path
   const discardButton = discard && <button className={modal.primary} data-danger onClick={async () => { if (await discard(path)) dismiss() }}>Discard changes</button>
   const body = <>
     <header className={modal.head}>
@@ -534,7 +534,10 @@ function Preview({ target, path, line, attachmentId, image, draft: draftAttachme
 
 function DiffBody({ target, path }: { target: FileTarget; path: string }) {
   const q = useQuery({ queryKey: ['diff', target, path], queryFn: () => api.fileDiff(target, path), staleTime: 0, retry: false })
-  if (q.error) return <p role="alert">{q.error.message}</p>
+  if (q.error) return <p role="alert">Can’t load changes right now. <button type="button" className={modal.secondary} onClick={(e) => {
+    e.currentTarget.closest('dialog')?.focus()
+    void q.refetch()
+  }}>Try again</button></p>
   if (!q.data) return <p>Loading…</p>
   if (q.data.binary) return <p>Binary file; no inline diff.</p>
   if (q.data.tooLarge) return <p>File too large to diff (over 512 KB).</p>
