@@ -41,7 +41,7 @@
 
 > **推荐技术路线**
 >
-> 后端使用 TypeScript + Fastify；Codex 通过 `codex app-server` 默认 stdio 传输接入；Claude 通过 `@anthropic-ai/claude-agent-sdk` 的 Streaming Input 接入；前端采用 React + Vite PWA；客户端与 Mac Mini 之间通过 Tailscale + HTTPS/WSS 通信。
+> 后端使用 TypeScript + Fastify；Codex 通过 `codex app-server` 默认 stdio 传输接入；Claude 通过 `@anthropic-ai/claude-agent-sdk` 的 Streaming Input 接入；前端采用 React + Vite PWA；客户端通过经鉴权的 HTTPS/WSS 入口访问 Mac Mini 上的 Hub。
 
 
 - 不实现 PTY，不解析 ANSI，不依赖 tmux，不提供“Terminal View”。
@@ -116,7 +116,7 @@ structured stdio messages
 
 - 断开客户端不会结束已运行的 Agent；重新打开后能重放历史并继续会话。
 
-- 网络控制面完全自托管；Mac Mini 可只通过 Tailscale 暴露服务。
+- 远程入口和 Hub 均由用户自托管，Hub 仅监听本机回环地址。
 
 - Provider 层允许未来继续增加 Gemini CLI、OpenCode 等结构化 Agent。
 
@@ -130,7 +130,7 @@ structured stdio messages
 
 - MVP 不做团队/多租户/公开 SaaS；先按单用户、多个设备设计。
 
-- 不实现第三方云 relay 或云端执行；设备间连接由 Tailscale 提供。
+- Agent 仅在 Mac Mini 执行。远程接入复用部署环境的鉴权代理。
 
 - 不自己实现模型 Agent loop，不绕过 Claude/Codex 的原生工具、上下文与权限模型。
 
@@ -139,12 +139,12 @@ structured stdio messages
 ```
 MacBook / iPhone / PWA
 │
-│ HTTPS + WebSocket over Tailscale
+│ HTTPS/WSS → 鉴权代理
 ▼
 ┌─────────────────────────────────────────┐
 │ Remote Agent Hub · Mac Mini │
 │ │
-│ API/Auth Workspace Service │
+│ API Workspace Service │
 │ Session Hub Event Store / Replay │
 │ Attachment Multi-client Fan-out │
 │ │
@@ -476,20 +476,17 @@ Internet
 │
 ├─ OpenAI API <──── Codex on Mac Mini
 └─ Anthropic API <─ Claude on Mac Mini
-Tailscale private network
-MacBook ─┐
-iPhone ──┼── HTTPS/WSS ──> Mac Mini Remote Agent Hub
-Browser ─┘
-```
 
+MacBook / iPhone / Browser ── HTTPS/WSS ──> 鉴权代理 ──> Hub
+```
 
 模型 API 仍然正常访问 OpenAI/Anthropic；但 Remote Hub 的控制面不经过 Omnara 等第三方服务。
 
 ## 11.2 暴露方式
 
-- 首选：Hub 仅监听 `127.0.0.1`，由 Tailscale Serve 提供 HTTPS。
+- Hub 默认只监听 `127.0.0.1`，提供前端、API 和 WebSocket，不内置登录或鉴权。禁止将 Hub 或 Vite 直接暴露到公网。
 
-- 备选：Hub 绑定 Tailscale IP，并在应用层验证访问 token / Tailscale identity。
+- 远程访问使用 HTTPS 反向代理，对所有 HTTP 请求和 WebSocket 握手鉴权，保留原始 `Host`（含端口）。Host 白名单不能替代鉴权。
 
 - 禁止把 Codex app-server 的 WebSocket 直接暴露到公网；官方当前仍将该 WebSocket transport 标记为 experimental/unsupported。 [OAI-1]
 
@@ -499,7 +496,7 @@ Browser ─┘
 
 - Attachment path 只由服务端生成，不接受客户端提供任意文件系统 path。
 
-- WebSocket 握手鉴权 + Origin 检查；REST 写接口使用 CSRF-safe token/cookie 策略。
+- Hub 在 WebSocket 握手带有 `Origin` 时检查它与 `Host` 是否一致。远程访问的身份验证由入口负责。
 
 - 默认保留 Provider 原生审批机制；不默认启用 bypassPermissions / approvalPolicy=never。
 
@@ -507,7 +504,7 @@ Browser ─┘
 
 - Hub 通过 macOS launchd 常驻并自动重启；使用独立数据目录。
 
-- 远程访问只在 Tailnet 内开放；不设计公网账号注册入口。
+- 远程入口仅允许自用账号访问。
 
 # 12. 持久化与故障恢复
 
@@ -551,7 +548,7 @@ Browser ─┘
 | 前端   | React + Vite PWA                  | 无需 SSR；MacBook/手机同一套界面；安装成本低。                   |
 | 状态   | TanStack Query（REST）；实时 session 状态用 `useReducer` / `useSyncExternalStore` 对事件流做 reduce | session 快照本质是事件 reduce 结果，不需要独立状态库；出现跨页面共享状态再评估。 |
 | 样式   | 待 UI 设计阶段决定                | 初始化时不预装 Tailwind / 组件库。                               |
-| 网络   | Tailscale + HTTPS/WSS             | 无需公网 relay，符合现有网络环境。                               |
+| 网络   | HTTPS/WSS 鉴权代理                | 复用自托管入口，Hub 只监听本机。                               |
 | 常驻   | launchd                           | Mac Mini 原生服务管理与自动拉起。                                |
 
 ## 13.2 工程结构
@@ -639,7 +636,7 @@ error { code, message }
 
 - PendingRequest（审批/问题）。
 
-- REST + WebSocket + Tailscale 内网访问。
+- REST + WebSocket，经鉴权代理远程访问。
 
 ## P2：可用 UI
 
@@ -802,7 +799,7 @@ error { code, message }
 | Codex 接入  | app-server stdio          | 官方结构化协议；网络 WebSocket 当前仍 experimental。 |
 | Claude 接入 | Agent SDK Streaming Input | 官方推荐长驻交互；支持图片、权限、interrupt。        |
 | 执行端      | 固定 Mac Mini             | 项目文件、Agent、凭据和环境一致。                    |
-| 远程网络    | Tailscale                 | 私网直达，不引入第三方 Agent control plane。         |
+| 远程网络    | 自托管鉴权代理            | 远程访问由入口鉴权，Agent 与凭据留在 Mac Mini。         |
 | 前端        | React + Vite PWA          | 覆盖 MacBook/iPhone/Web，先不做原生 App。            |
 | 状态库      | SQLite                    | 单机产品足够，部署与备份简单。                       |
 | 附件        | 自动上传到 Mac Mini       | 用户无需手工传文件；Provider 用原生图片输入。        |

@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 MinDeck is a local web console on macOS for **Claude Code, Codex, Gemini, Claude (AGY), and DeepSeek**.
 
-Use it in your browser to run parallel agent sessions, review code changes, handle approvals, and open a project terminal. For larger tasks, bring multiple models into a project Room to discuss an approach, then let the lead model dispatch research, edits, and independent reviews. Pair it with Tailscale to keep working from your phone or another Mac.
+Use it in your browser to run parallel agent sessions, review code changes, handle approvals, and open a project terminal. For larger tasks, bring multiple models into a project Room to discuss an approach, then let the lead model dispatch research, edits, and independent reviews. With remote access configured, you can continue from your phone or another Mac.
 
 Single-user and self-hosted. No accounts, local storage only, using your existing local logins.
 
@@ -49,21 +49,15 @@ In Global chat or a project Room, you can ask multiple models in the same thread
 
 ## Access From Other Devices (Optional)
 
-By default, the Hub listens only on `127.0.0.1:8004`. If you run MinDeck on an always-on Mac mini and use it from a laptop or iPhone, expose it over HTTPS inside your [Tailscale](https://tailscale.com/) network:
-
-```sh
-tailscale serve --bg --https=8450 8004
-```
-
-Then open `https://<machine>.<tailnet>.ts.net:8450` from any device on your tailnet.
+By default, the Hub listens only on the loopback address `127.0.0.1:8004`. For remote access, use an HTTPS reverse proxy that authenticates every HTTP request and WebSocket upgrade. Preserve the original `Host` header, including the port.
 
 > Agents only run while the Mac is awake. For round-the-clock sessions and scheduled tasks, run MinDeck on an always-on Mac.
 
 ## Security Model
 
-MinDeck has **no login or authentication**. Access control relies entirely on listening on `127.0.0.1` and exposing it only over a trusted private network such as Tailscale. Anyone who can open the page can start agents in projects under your home folder, run shell commands, read or write files, and read saved secrets.
+MinDeck has **no built-in login or authentication**. A Host allowlist cannot authenticate users. Anyone who can open the page can start agents in projects under your home folder, run shell commands, read or write files, and read saved secrets.
 
-- **Do not** expose MinDeck to the public internet, put it behind a public reverse proxy, bind it to `0.0.0.0`, or use Tailscale Funnel.
+- Never expose the Hub or Vite directly to the public internet. Restrict remote access to your own account or trusted devices.
 - MinDeck drives Claude Code and Codex using your own local logins for personal self-hosted use. Make sure your usage complies with each provider's terms.
 
 ## Run From Source and Development
@@ -123,6 +117,8 @@ pnpm --filter @mindeck/server test
 ```
 
 If a background Hub is already running, set `MINDECK_PORT=8024` for both `dev:server` and `dev:web`.
+
+To use Vite through an authenticated proxy, set `MINDECK_ALLOWED_HOST=dev.example.com` in the Git-ignored `apps/web/.env.local` and restart Vite. Use one exact domain you control, without a scheme, port, path, or wildcard. Development and preview keep Vite’s default Host restrictions if the value is missing or invalid.
 
 Design and behavior docs (Chinese): [`docs/features.md`](docs/features.md), [`docs/remote_agent_hub_technical_plan.md`](docs/remote_agent_hub_technical_plan.md), and [`AGENTS.md`](AGENTS.md).
 

@@ -4,7 +4,7 @@
 
 MinDeck 是一个装在 Mac 上的本地 Web 控制台，用来统一使用 **Claude Code、Codex、Gemini、Claude (AGY) 和 DeepSeek**。
 
-你可以在浏览器里同时跑多个会话、看代码改动、点审批、用终端；也能把几个模型拉到一个讨论室里先商量方案，再直接派活查代码、改代码和做审核。配上 Tailscale，离开工位后用手机或另一台电脑也能接着管。
+你可以在浏览器里同时跑多个会话、看代码改动、点审批、用终端；也能把几个模型拉到一个讨论室里先商量方案，再直接派活查代码、改代码和做审核。配置远程访问后，也可以用手机或另一台电脑继续处理会话。
 
 单人自用，没有账号体系，数据留在本地，直接复用你本机已有的登录。
 
@@ -49,21 +49,15 @@ curl -fsSL https://github.com/vapao/MinDeck/releases/latest/download/install.sh 
 
 ## 从手机或其他电脑访问（可选）
 
-Hub 默认只监听 `127.0.0.1:8004`。如果你想让 Agent 跑在常开的 Mac mini 上，平时用 MacBook 或 iPhone 操作，推荐用 [Tailscale](https://tailscale.com/) 在私有网络内提供 HTTPS：
-
-```sh
-tailscale serve --bg --https=8450 8004
-```
-
-之后在 Tailscale 网络内的设备上打开 `https://<机器名>.<tailnet>.ts.net:8450`。
+Hub 默认只监听回环地址 `127.0.0.1:8004`。远程访问时，使用 HTTPS 反向代理，对每个 HTTP 请求和 WebSocket 握手鉴权，并保留原始 `Host` 头（含端口）。
 
 > Agent 只在 Mac 唤醒时运行；需要全天候运行会话或定时任务时，建议装在常开的 Mac 上。
 
 ## 安全说明
 
-MinDeck **没有登录和鉴权**，安全边界完全依赖“只监听本机 + 只通过可信私有网络（如 Tailscale）访问”。能打开页面的人就能在你家目录的项目中启动 Agent、运行终端命令、读写文件，以及读取保存的密钥。
+MinDeck **没有内置登录或鉴权**。Host 白名单不能替代鉴权。能打开页面的人就能在你家目录的项目中启动 Agent、运行终端命令、读写文件，以及读取保存的密钥。
 
-- **不要**把它暴露到公网、反向代理到公网、改为监听 `0.0.0.0`，或开启 Tailscale Funnel。
+- 禁止将 Hub 或 Vite 直接暴露到公网。远程访问只允许自己的账号或受信设备。
 - MinDeck 使用你本机自己的登录驱动 Claude Code 和 Codex，仅面向个人自托管；请自行确认符合相应服务条款。
 
 ## 从源码运行与开发
@@ -123,6 +117,8 @@ pnpm --filter @mindeck/server test
 ```
 
 本机已有常驻 Hub 时，可给前后端同时设置 `MINDECK_PORT=8024` 避免端口冲突。
+
+通过鉴权代理访问 Vite 时，在 Git 忽略的 `apps/web/.env.local` 中设置 `MINDECK_ALLOWED_HOST=dev.example.com`，然后重启 Vite。只填写一个自己控制的完整域名，不含协议、端口、路径或通配符。未设置或值无效时，开发和预览均保留 Vite 默认的 Host 限制。
 
 详细设计文档见 [`docs/features.md`](docs/features.md)、[`docs/remote_agent_hub_technical_plan.md`](docs/remote_agent_hub_technical_plan.md) 和 [`AGENTS.md`](AGENTS.md)。
 

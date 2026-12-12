@@ -9,7 +9,7 @@
 3. 聊天输入框支持选择、粘贴或拖入任意文件，每条消息最多 5 个附件，每个最多 50 MiB。可只发文件。PNG、JPEG、WebP、GIF 作为原生图片发送，其余文件由 Hub 在发给 Agent 的正文末尾附上文件名、类型、大小和本机路径。新消息和运行中追加使用同一规则，聊天记录只显示用户原文与附件。点击文件芯片可只读预览和下载。
 4. workspace allowlist、会话列表、interrupt、Hub 重启后 resume、额度条。（追加指令已改为插入当前轮，见 AGENTS.md 规则 9。）
 5. Codex Provider：app-server stdio adapter 映射到同一套事件；审批 / requestUserInput / localImage。
-6. Tailscale Serve、launchd、PWA manifest、移动端、断线重连。
+6. 经鉴权代理远程访问、launchd、PWA manifest、移动端、断线重连。
 
 Session 首屏显示最近 40 条对话及轮次、工作流事件。上翻可继续加载，每页 40 条。进行中的轮次额外完整恢复工具进度，跨轮等待的审批和问答由快照补齐。断线后从服务端上次扫描到的 seq 继续。
 
@@ -90,7 +90,7 @@ Changes 的 diff 视图和图片预览底部均提供 `Discard changes`；列表
 - 日志用不透明 cursor（inode:偏移）增量读，重启后 reset。
 - 运行中的服务不能删、所在项目不能移除（409）；移除项目连同服务配置一起删。
 - **风险**：能连 Hub 的设备都能执行任意命令，等同 bypass。
-- **未做**：自动 `tailscale serve` 映射、健康检查 / 自动重启、环境变量编辑、启动顺序。
+- **未做**：自动配置反向代理映射、健康检查 / 自动重启、环境变量编辑、启动顺序。
 
 ## 空闲后更新 Hub
 
@@ -309,7 +309,7 @@ Projects 页每个项目行的 **Project memory** 支持查看、新增、编辑
 
 ## 推送到手机（2026-11-08）
 
-开发者的主力手机是国行小米（HyperOS），连不上 FCM，Web Push 不可靠，所以走 Spug 推送 App（厂商通道，不依赖 Tailscale）。手机不在前台时也能知道哪个会话跑完了、要处理什么。
+在 Web Push 不可靠的设备上，可通过 Spug 的厂商推送通道接收通知。手机不在前台时也能知道哪个会话跑完了、要处理什么。
 
 - **通道**：Hub 向 Shared 密钥 `SPUG_PUSH_URL` 的地址 POST `{"channel":"app","type":"markdown","title","content"}`，标题截到 32 字。没配这个密钥就不推；删掉即关闭。失败（响应体 `code` 不是 200 或网络错误）只打日志，不重试。
 - **什么时候推**（`push.ts`，在 `hub.ts` 调）：
@@ -320,7 +320,7 @@ Projects 页每个项目行的 **Project memory** 支持查看、新增、编辑
 - **人在的时候不推**（2026-11-08 改）：每个页面开一条单独的 WS，在线状态变了就发 `{ type: 'presence', device, foreground, locked }`（`device` 按 `(pointer: fine)` 分 desktop / mobile；`foreground` 为页面可见且窗口有焦点）。有任一页面在前台，或电脑页面在线且没锁屏（如切去微信）时不推；电脑锁屏、合盖、没开页面，只有手机连着时推。只在内存里，Hub 重启后等页面重连再报。
   - 锁屏：Chromium 的 `IdleDetector`（`screenState`），电脑上需授权一次（侧栏 Detect screen lock 按钮，通知授权之后出现）。没授权或不支持时只靠合盖判断，锁屏也不推。只认锁屏不认熄屏，系统设置里熄屏后要求密码的延迟会直接反映到推送上。
   - 合盖：Hub 对所有 WS 连接每 15 秒发协议层 ping（浏览器网络层自动回 pong，不受后台标签页定时器节流），连续 3 次没回就断开，在线状态随之清掉，即合盖后约 30–45 秒开始推。这段时间内的结果不补推。
-  - 未实测：经 `tailscale serve` 代理时 ping 是否真到浏览器（若代理代回 pong，合盖检测失效）；Chrome 内存节省模式冻结 / 丢弃标签页会断开连接，被当成离开（可把站点加进"始终保持活动"）。
-- Spug 正文末尾的 `Open in MinDeck` 使用最近一次非本机 presence Host（含端口）和与站内提醒相同的目标路径。普通及定时会话状态打开 `/s/:sessionId`，Inbox 汇报和异步请求打开对应详情，Room 提醒打开 Global 或项目 Room。尚未记录 Host 时仅发送正文。经 Tailscale 访问时，手机需要连接 Tailscale。
+  - 未实测：经反向代理时，Hub 的 ping 是否到达浏览器（若代理代回 pong，合盖检测失效）；Chrome 内存节省模式冻结 / 丢弃标签页会断开连接，被当成离开（可把站点加进"始终保持活动"）。
+- Spug 正文末尾的 `Open in MinDeck` 使用最近一次非本机 presence Host（含端口）和与站内提醒相同的目标路径。普通及定时会话状态打开 `/s/:sessionId`，Inbox 汇报和异步请求打开对应详情，Room 提醒打开 Global 或项目 Room。尚未记录 Host 时仅发送正文。远程打开链接时仍需通过入口鉴权。
 - 正文直接带回复全文，不做脱敏（开发者明确不在意）。4K 字符正文实测可推。
 - 未做：推送开关 UI、按事件类型过滤、合并节流。

@@ -1,6 +1,6 @@
 # MinDeck
 
-Mac Mini 上自托管的 Claude / Codex / DeepSeek / Gemini / Claude (AGY) 多端控制台：Agent 在 Mac Mini 上跑，MacBook / iPhone / 浏览器通过 Tailscale 发消息、传截图、看流式输出、处理审批。单用户，不做 SaaS。**MacBook 桌面浏览器是主控制端**，手机只是辅助，不追求全功能。
+Mac Mini 上自托管的 Claude / Codex / DeepSeek / Gemini / Claude (AGY) 多端控制台：Agent 在 Mac Mini 上跑，MacBook / iPhone / 浏览器通过经鉴权的 HTTPS 入口发消息、传截图、看流式输出、处理审批。单用户，不做 SaaS。**MacBook 桌面浏览器是主控制端**，手机只是辅助，不追求全功能。
 
 本文是 AI 编码助手和人的统一入口，`CLAUDE.md` 只引用本文。
 
@@ -18,7 +18,6 @@ Mac Mini 上自托管的 Claude / Codex / DeepSeek / Gemini / Claude (AGY) 多�
 
 - 浏览器验收：切片 12、13、14、15（审批卡）、17、`$` 调用 skill、`/compact`、密钥（输入卡、Settings Secrets）。
 - Inbox 与 Automations：真实 Agent 在定时任务里调用 `ask_user` / `report_to_user` / `wake_later` 跑一遍（定时任务 prompt 需写明使用这三个工具）。
-- 真机 iPhone 走 Tailscale 完整跑一遍（添加到主屏幕、相册选图、审批、切后台重连），需开发者手持设备。
 - DeepSeek 真实服务验证（需填 Key）。
 
 ## 技术栈与命令
@@ -58,7 +57,8 @@ cd apps/server && node scripts/p0-{mcp,fork}-harness.mjs claude|codex
 
 - YAGNI；Provider 在 `apps/server/src/providers/` 里是目录，不拆包。
 - 只在规则被明确固定、破坏会静默失败时写测试。UI、时序、样式不写测试。错误只在真正边界处理。
-- 端口：Hub 8004（只监听 127.0.0.1）、vite 5180、Tailscale HTTPS 8450。生产 `tailscale serve --bg --https=8450 8004`；手机看 HMR 时临时改映 5180，用完切回。本地开发前先 `scripts/launchd.sh uninstall` 或改 `MINDECK_PORT`。
+- 配置或启动本机服务前，如有 `docs/.env.ops.md.local`，先读该文档及其引用的端口表。部署、手机验收及 HMR 操作只记在本地文档中，勿提交。
+- Hub 默认只监听回环地址。本地开发前先 `scripts/launchd.sh uninstall` 或改 `MINDECK_PORT`。远程访问须对 HTTP 请求和 WebSocket 握手鉴权，保留原始 Host 及端口。Host 白名单不能替代鉴权，禁止直接暴露到公网。
 - launchd 不读 `~/.zshrc`：`install` 把当前 shell 的代理变量写进 plist（缺了 Claude 报 `403 Request not allowed`），并把 `~/.local/bin` 加进 PATH 供项目工具使用（Claude / Codex 使用锁定依赖，不靠此 PATH）。改代理要重新 install。
 - 改完代码：在 MinDeck 会话内用 `scripts/launchd.sh update-when-idle`，启动一次性后台进程，所有会话空闲后构建并重启；不要自行编写延迟重启脚本。日志在 `data/logs/update-when-idle.log`，命令返回 PID 可用 `kill` 取消。外部终端确认可立即重启时仍用 `update`。
 - WS 握手校验 Origin 与 Host 一致，Node 脚本不带 Origin 可直连。数据在 `data/`（SQLite、`uploads/<sessionId>/`、日志），已 gitignore。
