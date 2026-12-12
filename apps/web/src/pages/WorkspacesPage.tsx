@@ -93,7 +93,7 @@ export function WorkspacesPage() {
 }
 
 // 目录浏览弹窗：一层一层进，选中当前目录后填别名（默认目录名）。加完大概率要开工，直接去新建会话并选中它
-function DirPicker({ onClose }: { onClose: () => void }) {
+export function DirPicker({ onClose }: { onClose: () => void }) {
   const el = useModal(onClose)
   const queryClient = useQueryClient()
   const [path, setPath] = useState<string | undefined>(undefined)

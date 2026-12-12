@@ -1,22 +1,24 @@
-import { useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlarmClock, ArrowUpRight, ChevronLeft, CircleHelp, FileText, Folder, Inbox, Plus, ShieldAlert } from 'lucide-react'
 import type { InboxResponse, PendingRequest, Report, Resolution, Session, Todo } from '@mindeck/shared'
 import { api, readRetry } from '../api'
 import { formatModel } from '../format'
 import { goBack, navigate, usePathname } from '../router'
 import { useSessions } from '../session/useSessions'
-import { resolvePending, useInbox } from '../session/useInbox'
+import { useInbox } from '../session/useInbox'
 import { useMediaQuery } from '../session/useMediaQuery'
 import { useAutoHideScrollbar } from '../session/useAutoHideScrollbar'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { QuestionCard } from '../components/QuestionCard'
 import { AssistantMessage, CopyMessage } from '../components/AssistantMessage'
+import { dialog } from '../components/Dialog'
 import { Loading } from '../components/Loading'
 import { NavigationTitle } from '../components/MobileNavigation'
 import { openNewSession } from '../components/NewSessionDialog'
 import { localDay, openTodo } from '../components/TodoDialog'
 import { formatDay } from './TodosPage'
+import { DirPicker } from './WorkspacesPage'
 import styles from './InboxPage.module.css'
 
 type Request = PendingRequest & { resolution?: Resolution | null }
@@ -72,14 +74,22 @@ function headline(item: Item): { kind: string; title: string; line: string } {
 export function InboxPage() {
   const pathname = usePathname()
   const desktop = useMediaQuery('(min-width: 1024px)')
-  const selectedKey = pathname.match(/^\/inbox\/((?:request|report|todo)\/[^/]+)$/)?.[1]
+  const routeKey = pathname.match(/^\/inbox\/((?:request|report|todo)\/[^/]+)$/)?.[1]
   const client = useQueryClient()
-  const [filter, setFilter] = useState<Filter>(() =>
-    selectedKey && toItems(client.getQueryData<InboxResponse>(['inbox', true])).some(item => item.key === selectedKey) ? 'done' : 'all')
-  const [previousPath, setPreviousPath] = useState(pathname)
+  const [selection, select] = useState<{ path: string; filter: Filter; key?: string }>(() => ({
+    path: pathname, key: routeKey,
+    filter: routeKey && toItems(client.getQueryData<InboxResponse>(['inbox', true])).some(item => item.key === routeKey) ? 'done' : 'all',
+  }))
+  const { filter, key: selectedKey } = selection
   const inbox = useInbox()
   const open = toItems(inbox.data)
-  const findHandled = !desktop && !!selectedKey && inbox.isSuccess && !open.some(item => item.key === selectedKey)
+  const pending = open.find(item => item.key === selectedKey)
+  const pendingActions = useMutationState({
+    filters: { mutationKey: ['inboxAction'], status: 'pending' },
+    select: mutation => mutation.options.mutationKey![1],
+  })
+  const submitting = pendingActions.includes(selectedKey)
+  const findHandled = !!selectedKey && !pending && !submitting && inbox.isSuccess
   const done = useQuery({ queryKey: ['inbox', true], queryFn: ({ signal }) => api.inbox(true, { signal }), ...readRetry, enabled: filter === 'done' || findHandled })
   const sessions = useSessions()
   const list = useRef<HTMLDivElement>(null)
@@ -87,23 +97,60 @@ export function InboxPage() {
 
   const counts = { blocking: 0, decide: 0, report: 0, todo: 0 }
   for (const item of open) counts[item.type]++
-  const shown = filter === 'done'
-    ? toItems(done.data).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    : open.filter((item) => filter === 'all' || item.type === filter)
-  const ordered = filter === 'done' ? shown : sections.flatMap((s) => shown.filter((item) => item.type === s.type))
+  const handled = toItems(done.data)
+  const ordered = filter === 'done'
+    ? handled.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    : sections.flatMap(s => filter === 'all' || filter === s.type ? open.filter(item => item.type === s.type) : [])
 
-  if (pathname !== previousPath) {
-    setPreviousPath(pathname)
-    // 通知链接可以跨过当前筛选；从列表点选仍保留原筛选。
-    if (selectedKey && filter !== 'all' && !ordered.some((item) => item.key === selectedKey)) setFilter('all')
+  // 默认第一条也只选一次。通知可以跨筛选，轮询只能更新当前项，不能代替用户改选。
+  if (pathname !== selection.path) {
+    const outside = routeKey && !ordered.some(item => item.key === routeKey)
+    select({ path: pathname, filter: outside ? 'all' : filter, key: routeKey })
+  } else if (desktop && !selectedKey && ordered.length) {
+    select({ ...selection, key: ordered[0].key })
   }
-  // 桌面没选时默认看第一条；选中的那条处理掉后从列表消失，顺延到下一条
-  const selected = ordered.find((item) => item.key === selectedKey) ?? (desktop ? ordered[0] : toItems(done.data).find(item => item.key === selectedKey))
-  const next = () => {
-    const i = ordered.findIndex((item) => item.key === selected?.key)
-    const after = ordered[i + 1] ?? ordered[i - 1]
-    if (desktop && after) navigate(`/inbox/${after.key}`, { replace: true })
-    else if (selectedKey) goBack('/')
+  const selected = filter === 'done' || findHandled ? handled.find(item => item.key === selectedKey) : pending
+  const current = useRef<typeof selection | null>(null)
+  useLayoutEffect(() => {
+    current.current = selection
+    return () => { current.current = null }
+  }, [selection])
+
+  const backToList = (target: Filter) => {
+    // 手机返回要等历史栈回退完成，期间仍由当前路径持有详情。
+    if (desktop || !routeKey) select({ path: '/', filter: target })
+    navigate('/', { replace: true })
+  }
+  const [feedback, setFeedback] = useState<{ message: string }>()
+  const [adding, setAdding] = useState(false)
+  // 下一项不继承焦点。连点期间延长保护，按住回车也不能代替下一次明确操作。
+  const [guard, setGuard] = useState(0)
+  useEffect(() => {
+    if (!guard) return
+    const unlock = setTimeout(() => setGuard(0), 650)
+    return () => clearTimeout(unlock)
+  }, [guard])
+  const protectActions = {
+    onPointerDownCapture: () => { if (guard) setGuard(guard + 1) },
+    onKeyDownCapture: (e: React.KeyboardEvent) => { if (e.repeat && e.key === 'Enter') e.preventDefault() },
+  }
+  useEffect(() => {
+    if (!feedback) return
+    const hide = setTimeout(() => setFeedback(undefined), 2000)
+    return () => clearTimeout(hide)
+  }, [feedback])
+  const toast = feedback && <div role="status" className={styles.toast}>{feedback.message}</div>
+  const next = (message: string) => {
+    // 即使切走又切回同一个 URL，旧操作也不能接管这次选择。
+    if (current.current !== selection || location.pathname !== pathname) return
+    const remaining = new Set(toItems(client.getQueryData<InboxResponse>(['inbox', false])).map(item => item.key))
+    const i = ordered.findIndex(item => item.key === selectedKey)
+    const neighbors = [...ordered.slice(i + 1), ...ordered.slice(0, i).reverse()]
+    const after = neighbors.find(item => remaining.has(item.key))
+    setFeedback({ message })
+    setGuard(1)
+    if (after) navigate(`/inbox/${after.key}`, { replace: true })
+    else backToList(filter)
   }
   const sessionOf = (id: string | null) => (id ? sessions.data?.find((s) => s.id === id) : undefined)
 
@@ -118,7 +165,7 @@ export function InboxPage() {
   const filters = (
     <div className={styles.filters}>
       {chips.map((c) => (
-        <button key={c.filter} type="button" className={styles.chip} data-on={filter === c.filter || undefined} onClick={() => setFilter(c.filter)}>
+        <button key={c.filter} type="button" className={styles.chip} data-on={filter === c.filter || undefined} onClick={() => { if (filter !== c.filter) backToList(c.filter) }}>
           {c.label}
           {c.count !== undefined && <b>{c.count}</b>}
         </button>
@@ -126,12 +173,37 @@ export function InboxPage() {
     </div>
   )
 
-  const loading = filter === 'done' ? done.isPending : inbox.isPending
-  const error = (filter === 'done' ? done.error : inbox.error)?.message
-  const listBody = loading ? <Loading label="Loading inbox…" /> : error ? <div className={styles.error}>{error}</div> : ordered.length === 0 ? (
+  const query = filter === 'done' ? done : inbox
+  const retry = (reload: () => void) => (
+    <div className={styles.empty} role="alert">
+      <span>Couldn't load {selectedKey ? 'this request' : 'Inbox'}.</span>
+      <button type="button" className={styles.ghost} onClick={reload}>Try again</button>
+    </div>
+  )
+  function renderDetail() {
+    if (!selectedKey) return null
+    if (selected) return <Detail item={selected} session={sessionOf(sessionIdOf(selected))} onHandled={next} busy={submitting || !!guard} />
+    if (submitting) return <Loading label="Saving…" />
+    const lookup = findHandled ? done : query
+    if (lookup.isPending || lookup.isFetching || (findHandled && inbox.isFetching)) return <Loading label="Loading item…" />
+    if (lookup.isError) return retry(() => void lookup.refetch())
+    return (
+      <div className={styles.empty} role="status">
+        <span>This request is no longer available.</span>
+        <button type="button" className={styles.ghost} onClick={() => backToList('all')}>Back to Inbox</button>
+      </div>
+    )
+  }
+
+  const emptyHome = pathname === '/' && filter === 'all' && !selectedKey && !feedback && !pendingActions.length
+    && inbox.isSuccess && inbox.isFetchedAfterMount && !open.length
+  const listBody = query.isPending ? <Loading label="Loading inbox…" />
+    : query.isError && !ordered.length ? !selectedKey && retry(() => void query.refetch())
+    : ordered.length === 0 ? (
     <div className={styles.empty}>
       <Inbox size={24} strokeWidth={1.5} />
-      {filter === 'done' ? 'Nothing handled yet' : 'Nothing needs you right now'}
+      {filter === 'done' ? 'Nothing handled yet' : "You're all caught up."}
+      {emptyHome && <AddProjectButton onClick={() => setAdding(true)} />}
     </div>
   ) : (
     (filter === 'done' ? [{ type: null, label: '' }] : sections).map((s) => {
@@ -156,11 +228,8 @@ export function InboxPage() {
           <span className={styles.mobileTitle}>{selected ? headline(selected).kind : 'Inbox'}</span>
           {selected && sessionIdOf(selected) && <OpenSession id={sessionIdOf(selected)!} />}
         </header>
-        <div className={styles.mobileBody}>
-          {selected ? <Detail key={selected.key} item={selected} session={sessionOf(sessionIdOf(selected))} onHandled={next} />
-            : inbox.isPending || (findHandled && done.isPending) ? <Loading label="Loading item…" />
-            : <div className={styles.empty}>{inbox.error?.message ?? done.error?.message ?? 'This item is no longer available.'}</div>}
-        </div>
+        <div key={selectedKey} className={styles.mobileBody} {...protectActions}>{renderDetail()}</div>
+        {toast}
       </div>
     )
   }
@@ -176,6 +245,8 @@ export function InboxPage() {
         </header>
         {filters}
         <div ref={list} className={styles.mobileList}>{listBody}</div>
+        {adding && <DirPicker onClose={() => setAdding(false)} />}
+        {toast}
       </div>
     )
   }
@@ -188,16 +259,22 @@ export function InboxPage() {
       </header>
       <div className={styles.split}>
         <div ref={list} className={styles.list}>{listBody}</div>
-        <div className={styles.detail}>
-          {selected && (
-            <div className={styles.column}>
-              <Detail key={selected.key} item={selected} session={sessionOf(sessionIdOf(selected))} onHandled={next} />
-            </div>
-          )}
+        <div key={selectedKey} className={styles.detail} {...protectActions}>
+          <div className={styles.column}>{renderDetail()}</div>
         </div>
+        {adding && <DirPicker onClose={() => setAdding(false)} />}
+        {toast}
       </div>
     </div>
   )
+}
+
+function AddProjectButton({ onClick }: { onClick: () => void }) {
+  const projects = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
+  const noProjects = projects.isSuccess && projects.isFetchedAfterMount && projects.data.length === 0
+  const todos = useQuery({ queryKey: ['todos', false], queryFn: () => api.listTodos(false), enabled: noProjects })
+  if (!noProjects || !todos.isSuccess || !todos.isFetchedAfterMount || todos.data.length) return null
+  return <button type="button" className={styles.ghost} onClick={onClick}>Add project</button>
 }
 
 const sessionIdOf = (item: Item): string | null =>
@@ -259,20 +336,56 @@ function copyText(item: Item, cwd: string | undefined, projectName: (cwd: string
   return joinParts([r.toolName, r.title, params, ...context])
 }
 
-function Detail({ item, session, onHandled }: { item: Item; session: Session | undefined; onHandled: () => void }) {
-  const queryClient = useQueryClient()
+function Detail({ item, session, onHandled, busy }: {
+  item: Item; session: Session | undefined; onHandled: (message: string) => void; busy: boolean
+}) {
+  const client = useQueryClient()
   const desktop = useMediaQuery('(min-width: 1024px)')
-  const settled = () => {
-    queryClient.invalidateQueries({ queryKey: ['inbox'] })
-    onHandled()
-  }
-  const resolve = useMutation({ mutationFn: ({ id, body }: { id: string; body: Resolution }) => resolvePending(id, body), onSuccess: settled })
-  const dismiss = useMutation({ mutationFn: api.dismissPending, onSuccess: settled })
-  const markRead = useMutation({ mutationFn: api.markReportRead, onSuccess: settled })
-  const updateTodo = useMutation({ mutationFn: ({ id, body }: { id: string; body: { done?: boolean; remindOn?: string } }) => api.updateTodo(id, body), onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['todos'] }); settled() } })
   const projectName = useProjectName()
   const sessionId = sessionIdOf(item)
-  const pendingProps = { busy: resolve.isPending, error: resolve.error?.message ?? null }
+  const mutationKey = ['inboxAction', item.key]
+  const [error, setError] = useState<string | null>(null)
+
+  // 先撤掉提交前的轮询和已结算的待办，避免旧数据重新挂载可操作的卡片。
+  const removePending = () => {
+    void client.cancelQueries({ queryKey: ['inbox'] })
+    client.setQueryData<InboxResponse>(['inbox', false], data => data && ({
+      requests: data.requests.filter(r => item.key !== `request/${r.id}`),
+      reports: data.reports.filter(r => item.key !== `report/${r.id}`),
+      todos: data.todos.filter(t => item.key !== `todo/${t.id}`),
+    }))
+    void client.invalidateQueries({ queryKey: ['inbox'] })
+    if (item.type === 'todo') void client.invalidateQueries({ queryKey: ['todos'] })
+  }
+  const action = useMutation({
+    mutationKey, networkMode: 'always', gcTime: 0,
+    mutationFn: async ({ send, message }: { send: () => Promise<object>; message: string }) => {
+      const result = await send()
+      removePending()
+      if ('warning' in result && result.warning) {
+        void dialog.confirm({
+          title: "Secret saved. Agent couldn't resume.", message: 'Send a message in the session to continue.', ok: 'Open session', cancel: 'Close',
+        }).then(open => { if (open) navigate(`/s/${sessionId}`) })
+        return
+      }
+      onHandled(message)
+    },
+    onError: (reason) => {
+      const status = 'status' in reason ? reason.status : null
+      if (status === 404 || (status === 409 && reason.message === 'Already handled elsewhere')) {
+        removePending()
+        return
+      }
+      setError(status === 409 ? 'The session is busy. Try again shortly.' : "Couldn't complete this action. Please try again.")
+    },
+    onSettled: (): void => action.reset(),
+  })
+  const submit = (send: () => Promise<object>, message: string) => {
+    if (busy || client.isMutating({ mutationKey })) return
+    setError(null)
+    action.mutate({ send, message })
+  }
+  const pendingProps = { busy, error }
 
   const source = (
     <div className={styles.source}>
@@ -297,11 +410,11 @@ function Detail({ item, session, onHandled }: { item: Item; session: Session | u
           {copy}
         </div>
         <div className={styles.actions}>
-          <button type="button" className={styles.primary} disabled={updateTodo.isPending} onClick={() => updateTodo.mutate({ id: t.id, body: { done: true } })}>Done</button>
-          <button type="button" className={styles.compactGhost} disabled={updateTodo.isPending} onClick={() => updateTodo.mutate({ id: t.id, body: { remindOn: localDay(1) } })}>Tomorrow</button>
-          <button type="button" className={styles.compactGhost} disabled={updateTodo.isPending} onClick={() => updateTodo.mutate({ id: t.id, body: { remindOn: localDay(7) } })}>Next week</button>
-          <button type="button" className={styles.compactGhost} onClick={() => openTodo({ todo: t })}>Edit…</button>
-          {updateTodo.error && <span className={styles.errorText}>{updateTodo.error.message}</span>}
+          <button type="button" className={styles.primary} disabled={busy} onClick={() => submit(() => api.updateTodo(t.id, { done: true }), 'Done')}>Done</button>
+          <button type="button" className={styles.compactGhost} disabled={busy} onClick={() => submit(() => api.updateTodo(t.id, { remindOn: localDay(1) }), 'Moved to tomorrow')}>Tomorrow</button>
+          <button type="button" className={styles.compactGhost} disabled={busy} onClick={() => submit(() => api.updateTodo(t.id, { remindOn: localDay(7) }), 'Moved to next week')}>Next week</button>
+          <button type="button" className={styles.compactGhost} disabled={busy} onClick={() => openTodo({ todo: t })}>Edit…</button>
+          {error && <span className={styles.errorText}>{error}</span>}
         </div>
       </>
     )
@@ -316,11 +429,11 @@ function Detail({ item, session, onHandled }: { item: Item; session: Session | u
         <AssistantMessage sessionId={sessionId!} text={r.body} streaming={false} />
         <div className={styles.reportFooter}>
           {r.readAt ? <span className={styles.note}>Read {new Date(r.readAt).toLocaleString('en-GB')}</span> : (
-            <button type="button" className={styles.primary} disabled={markRead.isPending} onClick={() => markRead.mutate(r.id)}>Mark as read</button>
+            <button type="button" className={styles.primary} disabled={busy} onClick={() => submit(() => api.markReportRead(r.id), 'Marked as read')}>Mark as read</button>
           )}
           {copy}
         </div>
-        {markRead.error && <span className={styles.errorText}>{markRead.error.message}</span>}
+        {error && <span className={styles.errorText}>{error}</span>}
       </>
     )
   }
@@ -332,7 +445,7 @@ function Detail({ item, session, onHandled }: { item: Item; session: Session | u
       <>
         {source}
         <ApprovalCard request={r} cwd={session?.cwd ?? ''} state={state} decision={null} resolvedAt={r.resolvedAt} {...pendingProps}
-          onResolve={(decision) => resolve.mutate({ id: r.id, body: { kind: 'approval', decision } })} />
+          onResolve={(decision) => submit(() => api.resolvePending(r.id, { kind: 'approval', decision }), decision === 'deny' ? 'Rejected' : 'Approved')} />
         {copy}
       </>
     )
@@ -347,13 +460,14 @@ function Detail({ item, session, onHandled }: { item: Item; session: Session | u
           {r.details && <AssistantMessage sessionId={sessionId!} text={r.details} streaming={false} />}
         </>
       )}
-      <QuestionCard bare={!!r.filed} request={r} provider={session?.provider ?? 'claude'} state={state} answers={resolution?.answers ?? null} response={resolution?.response ?? null} resolvedAt={r.resolvedAt} {...pendingProps}
-        onSubmit={(answers, response) => resolve.mutate({ id: r.id, body: { kind: 'question', answers, response } })} />
+      <fieldset key={state} className={styles.question} disabled={busy}>
+        <QuestionCard bare={!!r.filed} request={r} provider={session?.provider ?? 'claude'} state={state} answers={resolution?.answers ?? null} response={resolution?.response ?? null} resolvedAt={r.resolvedAt} {...pendingProps}
+          onSubmit={(answers, response) => submit(() => api.resolvePending(r.id, { kind: 'question', answers, response }), r.secret ? 'Secret saved' : 'Answer sent')} />
+      </fieldset>
       {state === 'pending' && item.type === 'decide' && (
         <div className={styles.actions}>
           <span className={styles.note}>{r.secret ? 'The value is saved to Secrets in Settings; the session only gets its name.' : 'The answer goes back to the session as a new message and resumes it.'}</span>
-          <button type="button" className={styles.ghost} disabled={dismiss.isPending} onClick={() => dismiss.mutate(r.id)}>Dismiss</button>
-          {dismiss.error && <span className={styles.errorText}>{dismiss.error.message}</span>}
+          <button type="button" className={styles.ghost} disabled={busy} onClick={() => submit(() => api.dismissPending(r.id), 'Dismissed')}>Dismiss</button>
         </div>
       )}
       {copy}

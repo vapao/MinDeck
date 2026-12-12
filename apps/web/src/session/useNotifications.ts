@@ -8,6 +8,62 @@ export const notificationsSupported = 'Notification' in window
 
 const isForeground = () => document.visibilityState === 'visible' && document.hasFocus()
 
+const tabId = Math.random()
+type RecentNotice = { hash: string; at: number; tabs: number[]; shown: boolean }
+
+// 同源各页的读写事务串行执行。在事务内弹出，关页前不提前占位。
+async function updateRecentNotices(update: (saved: RecentNotice[]) => RecentNotice[]) {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const open = indexedDB.open('mindeck.notifications')
+    open.onupgradeneeded = () => open.result.createObjectStore('notices')
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => resolve(open.result)
+  })
+  const tx = db.transaction('notices', 'readwrite')
+  db.close()
+  return new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve()
+    tx.onabort = () => reject(tx.error)
+    const store = tx.objectStore('notices')
+    const read = store.get('recent')
+    read.onsuccess = () => store.put(update(read.result ?? []), 'recent')
+  })
+}
+
+// presence 按顺序广播，没有事件 ID。相同内容按到达顺序逐条配对，每页只能参与一次。
+// 前台页也记录收到的次数，切到后台后不会把下一条相同通知误配给上一条。
+let notificationQueue = Promise.resolve()
+function notifyOnce(notice: Notice, show?: () => void) {
+  const at = Date.now()
+  const display = () => {
+    if (!show || isForeground() || Notification.permission !== 'granted') return false
+    show()
+    return true
+  }
+  let handled = false
+  notificationQueue = notificationQueue.then(async () => {
+    // tag 会复用。只保存完整帧的摘要，不保存标题、正文或路径。
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(notice)))
+    const hash = btoa(String.fromCharCode(...new Uint8Array(digest)))
+    await updateRecentNotices(saved => {
+      const recent = saved.filter(item => Math.abs(at - item.at) < 5000)
+      let entry = recent.find(item => item.hash === hash && item.at >= performance.timeOrigin && !item.tabs.includes(tabId))
+      if (!entry) {
+        entry = { hash, at, tabs: [], shown: false }
+        recent.push(entry)
+      }
+      entry.tabs.push(tabId)
+      handled = true
+      entry.shown ||= display()
+      return recent
+    })
+  }).catch(error => {
+    // 协调不可用时保留单页通知。写入失败时不能重发已处理的通知。
+    console.warn('Notification coordination failed', error)
+    if (!handled) display()
+  })
+}
+
 function atTarget(notice: Notice, pathname: string) {
   if (notice.roomId) {
     const topic = new URL(notice.path, location.origin).searchParams.get('topic')
@@ -64,21 +120,22 @@ export function useNotifications(locked: boolean) {
   const receive = useEffectEvent((notice: Notice) => {
     // 点击提醒时即可打开新条目，不必等 Inbox 下一次刷新。
     if (notice.path.startsWith('/inbox/')) void queryClient.invalidateQueries({ queryKey: ['inbox', false] })
-    if (isForeground()) {
+    const foreground = isForeground()
+    if (foreground) {
       if (!atTarget(notice, location.pathname)) setNotices((items) => [...items.filter((item) => item.key !== notice.key), notice])
-      return
-    }
-    dismiss(notice.key)
+    } else dismiss(notice.key)
     if (!notificationsSupported || Notification.permission !== 'granted') return
-    // 同 tag 替换时仍显示横幅。TS 的 DOM 类型暂缺 renotify。
-    const n = new Notification(notice.title, { body: notice.body, tag: notice.key, renotify: true } as NotificationOptions)
-    shown.current.add(n)
-    n.onclose = () => shown.current.delete(n)
-    n.onclick = () => {
-      window.focus()
-      navigate(notice.path)
-      n.close()
-    }
+    notifyOnce(notice, foreground ? undefined : () => {
+      // 同 tag 替换时仍显示横幅。TS 的 DOM 类型暂缺 renotify。
+      const n = new Notification(notice.title, { body: notice.body, tag: notice.key, renotify: true } as NotificationOptions)
+      shown.current.add(n)
+      n.onclose = () => shown.current.delete(n)
+      n.onclick = () => {
+        window.focus()
+        navigate(notice.path)
+        n.close()
+      }
+    })
   })
   const lockedRef = useRef(locked)
   const report = useRef(() => {})

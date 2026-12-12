@@ -1,13 +1,13 @@
 import { Switch } from '../components/Switch'
 import { useModal } from '../components/useOverlay'
 import { Loading } from '../components/Loading'
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil, Play, Plus, Trash2, X } from 'lucide-react'
 import { scheduleRunStatus, describeSchedule, availableProviders, getEffortOptions, modelOptions, permissionModeOptions, type PermissionMode, type ProviderId, type Schedule, type ScheduleConfig, type ScheduleKind } from '@mindeck/shared'
 import { api } from '../api'
 import { formatModel, providerName } from '../format'
-import { navigate } from '../router'
+import { navigate, useSearchParams } from '../router'
 import { dialog } from '../components/Dialog'
 import { NavigationTitle } from '../components/MobileNavigation'
 import { useSessions } from '../session/useSessions'
@@ -32,6 +32,15 @@ const formatDateTime = (iso: string) => new Date(iso).toLocaleString(undefined, 
 export function SchedulesPage() {
   const queryClient = useQueryClient()
   const schedules = useQuery({ queryKey: ['schedules'], queryFn: api.listSchedules, refetchInterval: 30_000 })
+  const issue = useSearchParams().get('issue')
+  const target = useRef<HTMLDivElement>(null)
+  // 只消费本次导航的定位请求，轮询不改变焦点或滚动位置。
+  useLayoutEffect(() => {
+    if (!issue || schedules.isPending) return
+    target.current?.focus({ preventScroll: true })
+    target.current?.scrollIntoView({ block: 'center' })
+    navigate('/schedules', { replace: true })
+  }, [issue, schedules.isPending])
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: api.listWorkspaces })
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['schedules'] })
   const remove = useMutation({ mutationFn: api.deleteSchedule, onSuccess: invalidate })
@@ -79,8 +88,11 @@ export function SchedulesPage() {
           {schedules.isSuccess && schedules.data.length === 0 && <div className={own.none}>No scheduled tasks yet</div>}
           {schedules.data?.map((s) => {
             const runs = runsOf(s.id)
+            const missed = s.lastError?.startsWith('Missed the run at ')
             return (
-              <div key={s.id} className={own.task} data-disabled={s.enabled ? undefined : ''}>
+              <div key={s.id} className={own.task} data-disabled={s.enabled ? undefined : ''}
+                ref={s.lastError && issue === s.id ? target : null} tabIndex={s.lastError ? -1 : undefined}
+                role="group" aria-label={s.name} aria-describedby={s.lastError ? `start-error-${s.id}` : undefined}>
                 <div className={own.taskHead}>
                   <span className={own.name} title={s.name}>{s.name}</span>
                   <Switch checked={s.enabled} onChange={() => toggle.mutate(s)} disabled={toggle.isPending}
@@ -106,9 +118,13 @@ export function SchedulesPage() {
                 </div>
                 <div className={own.meta}>
                   <code>{s.enabled && s.nextRunAt ? `Next ${formatDateTime(s.nextRunAt)}` : 'Off'}</code>
-                  {s.lastRunAt && <code>Last {formatDateTime(s.lastRunAt)}</code>}
+                  {!s.lastError && s.lastRunAt && <code>Last {formatDateTime(s.lastRunAt)}</code>}
                 </div>
-                {s.lastError && <div className={styles.error}>{s.lastError}</div>}
+                {s.lastError && <div id={`start-error-${s.id}`} className={own.startError}>
+                  {missed ? s.lastError.replace('Missed the run at ', 'Last scheduled start missed at ') : 'Last start failed'}
+                  {s.lastRunAt && <code> · {missed && 'Recorded '}{formatDateTime(s.lastRunAt)}</code>}
+                  {!missed && ` — ${s.lastError}`}
+                </div>}
                 <div className={own.runs}>
                   <span className={own.runsLabel}>Recent runs</span>
                   {sessions.isPending && <span role="status" className={own.runsNone}>Loading runs…</span>}

@@ -94,6 +94,17 @@
 .task[data-disabled] .meta {
   opacity: 0.55;
 }
+.task[tabindex]:focus {
+  border-color: var(--danger);
+  outline: none;
+}
+.startError {
+  composes: error from './Manage.module.css';
+  overflow-wrap: anywhere;
+}
+.startError code {
+  font-size: 11px;
+}
 .taskHead {
   display: flex;
   align-items: center;

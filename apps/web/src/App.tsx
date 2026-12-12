@@ -2,7 +2,7 @@ import { useRoomDraft } from './session/drafts'
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { globalRoomId, type RoomSummary, type Workspace } from '@mindeck/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, CalendarClock, LockKeyhole, FolderOpen, Inbox, ListTodo, Loader2, MessageSquare, Settings } from 'lucide-react'
+import { Bell, CalendarClock, LockKeyhole, FolderOpen, Inbox, ListTodo, Loader2, MessageSquare, Settings, TriangleAlert } from 'lucide-react'
 import { api, readRetry } from './api'
 import { formatTime, providerName } from './format'
 import { isTabPath, navigate, roomIdFromPath, roomPath, usePathname } from './router'
@@ -164,18 +164,28 @@ function PrimaryNavigation({ pathname, mobile, pending, rooms, now }: {
   const todos = useTodos(false).data?.length ?? 0
   const schedules = useQuery({ queryKey: ['schedules'], queryFn: api.listSchedules, refetchInterval: 30_000 })
   const nextRun = schedules.data?.map((s) => (s.enabled ? s.nextRunAt : null)).filter((at): at is string => !!at).sort()[0]
+  const issues = schedules.data?.filter(s => s.lastError && (s.enabled || s.kind === 'once')) ?? []
+  const issueHint = `Last scheduled start missed or failed for ${issues.length} ${issues.length === 1 ? 'task' : 'tasks'}`
   const items = [
     { path: '/', label: 'Inbox', Icon: Inbox, status: pending > 0 && <span className={styles.badge}>{pending}</span> },
     { path: '/todos', label: 'Todos', Icon: ListTodo, status: todos > 0 && <span className={styles.hint}>{todos} open</span> },
     { path: '/sessions', label: 'Sessions', Icon: MessageSquare, status: null },
-    { path: '/schedules', label: 'Automations', Icon: CalendarClock, status: nextRun && <span className={styles.hint} title={new Date(nextRun).toLocaleString('en-GB')}>next {new Date(nextRun).toDateString() === new Date().toDateString() ? formatTime(nextRun) : new Date(nextRun).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit' })}</span> },
+    { path: '/schedules', label: 'Automations', Icon: CalendarClock, status: <span className={styles.scheduleStatus}>
+      {issues.length > 0 && <span className={styles.startIssues} role="img" aria-label={issueHint} title={issueHint}>
+        <TriangleAlert size={14} />{issues.length}
+      </span>}
+      {nextRun && <span className={styles.hint} title={new Date(nextRun).toLocaleString('en-GB')}>next {new Date(nextRun).toDateString() === new Date().toDateString() ? formatTime(nextRun) : new Date(nextRun).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit' })}</span>}
+    </span> },
   ]
   return (
     <nav className={styles.primary} aria-label="Main navigation">
       {items.map(({ path, label, Icon, status }) => {
         const current = pathname === path || (path === '/' && pathname.startsWith('/inbox/')) || (path === '/sessions' && pathname.startsWith('/s/'))
         return <button key={path} type="button" className={styles.primaryItem} data-on={current || undefined} aria-current={current ? 'page' : undefined}
-          onClick={() => navigate(path, { replace: mobile })}>
+          onClick={() => {
+            if (path === '/schedules' && issues.length) navigate(`/schedules?issue=${encodeURIComponent(issues[0].id)}`, { replace: mobile || current })
+            else navigate(path, { replace: mobile })
+          }}>
           <Icon size={mobile ? 18 : 14} /><span className={styles.primaryLabel}>{label}</span>{status}
         </button>
       })}

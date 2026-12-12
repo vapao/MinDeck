@@ -151,6 +151,27 @@
   font: 11px var(--font-mono);
   color: var(--text-4);
 }
+.primaryLabel:has(+ .scheduleStatus) {
+  flex: 1 0 auto;
+}
+.scheduleStatus {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  column-gap: 10px;
+  white-space: nowrap;
+}
+.scheduleStatus .hint {
+  color: var(--text-3);
+}
+.startIssues {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: 500 11px var(--font-mono);
+  color: var(--danger);
+}
 
 @media (display-mode: window-controls-overlay) and (min-width: 1024px) {
   .shell {
