@@ -17,12 +17,12 @@
     "@fastify/multipart": "^10.1.1",
     "@fastify/static": "^10.1.4",
     "@fastify/websocket": "^11.3.0",
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@openai/codex": "0.177.3",
-    "fastify": "^5.12.5",
+    "fastify": "^5.12.7",
     "node-pty": "1.2.0-beta.19",
-    "yaml": "2.8.2",
-    "zod": "^4.6.5"
+    "yaml": "2.8.4",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.1",
