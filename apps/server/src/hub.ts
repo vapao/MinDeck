@@ -164,6 +164,7 @@ export function createHub(store: Store, attachments: AttachmentStore, mcpFor: (s
   function pushStatus(sessionId: string, status: SessionStatus, upTo: number) {
     const session = store.getSession(sessionId);
     if (!session || session.status !== status) return;
+    if (status === 'idle' && session.scheduleId) return;
     if (status === 'waiting_user') {
       const pending = store.pendingBySession(sessionId).filter((p) => p.kind !== 'question' || p.delivery !== 'async');
       sendNotice(session, 'waiting', pending.map(pendingText).join('\n\n---\n\n'));

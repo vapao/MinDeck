@@ -276,7 +276,7 @@ test('scheduled runs need explicit completion and preserve manual and restart in
   restarted.close();
 });
 
-test('ordinary and scheduled results open their session, Inbox items open their detail', async (t) => {
+test('only ordinary successes open their session, Inbox items open their detail', async (t) => {
   const { hub, project, reply, push } = fixture(t);
   const notices = watchNotices(push);
   const ordinary = hub.createSession('codex', project);
@@ -290,10 +290,94 @@ test('ordinary and scheduled results open their session, Inbox items open their 
   const report = hub.fileReport(scheduled.id, { title: 'Daily', summary: 'Ready', body: 'Details' });
   assert.deepEqual(notices.map((n) => [n.kind, n.key, n.path]), [
     ['completed', `session:${ordinary.id}`, `/s/${ordinary.id}`],
-    ['completed', `session:${scheduled.id}`, `/s/${scheduled.id}`],
     ['waiting', `request:${question.id}`, `/inbox/request/${question.id}`],
     ['report', `report:${report.id}`, `/inbox/report/${report.id}`],
   ]);
+});
+
+test('scheduled wake-ups finish silently with or without a report, keeping the Inbox notice', async (t) => {
+  const { hub, project, reply, push, connect } = fixture(t);
+  const notices = watchNotices(push);
+  const { id } = hub.createSession('codex', project, { scheduleId: 'daily' });
+  hub.sendMessage(id, 'start', []);
+  const at = new Date(Date.now() + 300_000);
+  hub.setWakeup(id, at, 'check again');
+  reply(id, 'accepted');
+  await setImmediate();
+  assert.equal(notices.length, 0);
+
+  hub.fireDueWakeups(at);
+  assert.equal(hub.getSession(id).status, 'running');
+  const client = await connect(id);
+  const report = { title: 'Daily', summary: 'Ready', body: 'Details' };
+  const result = await client.callTool({ name: 'report_to_user', arguments: report });
+  assert.ok(!result.isError);
+  const next = new Date(at.getTime() + 300_000);
+  hub.setWakeup(id, next, 'final check');
+  reply(id, 'checked');
+  await setImmediate();
+  assert.deepEqual(notices.map(n => n.kind), ['report']);
+  assert.equal(hub.inbox(false).reports.length, 1);
+  assert.equal(notices[0].path, `/inbox/report/${hub.inbox(false).reports[0].id}`);
+
+  hub.fireDueWakeups(next);
+  assert.equal(hub.getSession(id).status, 'running');
+  reply(id, 'done again');
+  await setImmediate();
+  assert.equal(hub.getSession(id).runOutcome, 'completed');
+  assert.equal(notices.length, 1);
+});
+
+test('a failed report does not enable scheduled completion notices, ordinary sessions still send both', async (t) => {
+  const { hub, store, project, reply, push } = fixture(t);
+  const notices = watchNotices(push);
+  const report = { title: 'Daily', summary: 'Ready', body: 'Details' };
+  const scheduled = hub.createSession('codex', project, { scheduleId: 'daily' });
+  hub.sendMessage(scheduled.id, 'start', []);
+  t.mock.method(store, 'createReport', () => { throw new Error('write failed'); }, { times: 1 });
+  assert.throws(() => hub.fileReport(scheduled.id, report), /write failed/);
+  reply(scheduled.id, 'fallback');
+  await setImmediate();
+  assert.equal(hub.inbox(false).reports.length, 0);
+  assert.equal(notices.length, 0);
+
+  const ordinary = hub.createSession('codex', project);
+  hub.sendMessage(ordinary.id, 'start', []);
+  hub.fileReport(ordinary.id, report);
+  reply(ordinary.id, 'done');
+  await setImmediate();
+  assert.deepEqual(notices.map(n => [n.kind, n.sessionId]), [
+    ['report', undefined], ['completed', ordinary.id],
+  ]);
+});
+
+test('scheduled sessions preserve questions, approvals, turn failures and provider errors', async (t) => {
+  const { hub, live, project, reply, push } = fixture(t);
+  const notices = watchNotices(push);
+  const { id } = hub.createSession('codex', project, { scheduleId: 'daily' });
+  const report = { title: 'Daily', summary: 'Ready', body: 'Details' };
+  hub.sendMessage(id, 'start', []);
+  hub.fileReport(id, report);
+  hub.fileQuestion(id, { question: 'Proceed?', options: [], multiSelect: false });
+  const approval = hub.createPending(id, { kind: 'approval', toolName: 'Edit', input: {}, toolUseId: 'edit',
+    suggestions: [], sessionAllowPatterns: [] }, new AbortController().signal);
+  await setImmediate();
+  assert.deepEqual(notices.map(n => n.kind), ['report', 'waiting', 'waiting']);
+  hub.resolvePending(hub.inbox(false).requests.find(p => p.kind === 'approval')!.id, { kind: 'approval', decision: 'allow_once' });
+  await approval;
+  reply(id, 'approved');
+  await setImmediate();
+  assert.equal(notices.length, 3);
+
+  hub.sendMessage(id, 'next', []);
+  hub.fileReport(id, report);
+  live.get(id)!.options.onEvent({ type: 'turn.failed', payload: { message: 'failed' } });
+  await setImmediate();
+  assert.deepEqual(notices.slice(3).map(n => n.kind), ['report', 'error']);
+  hub.sendMessage(id, 'retry', []);
+  live.get(id)!.options.onEvent({ type: 'error', payload: { message: 'disconnected' } });
+  await setImmediate();
+  assert.deepEqual(notices.slice(5).map(n => [n.kind, n.body]), [['error', 'disconnected']]);
 });
 
 test('Room questions, secrets and member failures arrive immediately even while another member is busy', async (t) => {
