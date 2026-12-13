@@ -99,7 +99,6 @@
   outline: none;
 }
 .startError {
-  composes: error from './Manage.module.css';
   overflow-wrap: anywhere;
 }
 .startError code {

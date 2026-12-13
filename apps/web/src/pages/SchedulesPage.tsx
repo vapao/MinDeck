@@ -120,7 +120,7 @@ export function SchedulesPage() {
                   <code>{s.enabled && s.nextRunAt ? `Next ${formatDateTime(s.nextRunAt)}` : 'Off'}</code>
                   {!s.lastError && s.lastRunAt && <code>Last {formatDateTime(s.lastRunAt)}</code>}
                 </div>
-                {s.lastError && <div id={`start-error-${s.id}`} className={own.startError}>
+                {s.lastError && <div id={`start-error-${s.id}`} className={`${styles.error} ${own.startError}`}>
                   {missed ? s.lastError.replace('Missed the run at ', 'Last scheduled start missed at ') : 'Last start failed'}
                   {s.lastRunAt && <code> · {missed && 'Recorded '}{formatDateTime(s.lastRunAt)}</code>}
                   {!missed && ` — ${s.lastError}`}
