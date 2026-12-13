@@ -39,12 +39,12 @@ export function SecretsSection() {
           <Plus size={14} /> Add secret
         </button>
       </div>
-      {secrets.data?.length === 0 && <div className={manage.empty}>No secrets yet</div>}
+      {secrets.data?.length === 0 && <div className={manage.empty}>No secrets yet. Add a secret to share it with an agent.</div>}
       {secrets.data?.map((s) => (
         <div key={s.id} className={rows.item}>
           <KeyRound size={16} />
-          <div className={rows.main}>
-            <code className={rows.name} title={s.name}>{s.name}</code>
+          <div className={rows.main + ' ' + settings.secretInfo}>
+            <code className={rows.name + ' ' + settings.secretName} title={s.name}>{s.name}</code>
             <span className={rows.path} title={s.id in revealed ? undefined : s.description}>
               {s.id in revealed ? <code>{revealed[s.id]}</code> : [scopeName(s.workspaceId), s.username, s.description || 'No description'].filter(Boolean).join(' · ')}
             </span>
@@ -62,8 +62,15 @@ export function SecretsSection() {
           </div>
         </div>
       ))}
-      {error && <div className={manage.error}>{error.message}</div>}
-      <p className={settings.connectionInfo}>Agents ask for secrets with request_secret and read them in shell commands without seeing the value in chat. This is not isolation: any agent on this Hub can read every secret from the database. Secrets are stored in plain text in data/mindeck.db.</p>
+      {error && <details className={settings.failure}>
+        <summary>Couldn’t {remove.error ? 'delete the secret' : reveal.error ? 'show the value' : 'load secrets'}. Check your connection and try again.</summary>
+        {error.message}
+      </details>}
+      <details className={settings.details}>
+        <summary>Who can access my secrets?</summary>
+        Agents can use secrets without showing them in chat. MinDeck stores them in plain text in the Hub database.
+        Any agent on this Hub can read all secrets, even those assigned to another project.
+      </details>
       {editing && <SecretDialog secret={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={(id) => setRevealed(({ [id]: _, ...rest }) => rest)} />}
     </section>
   )
@@ -123,7 +130,7 @@ function SecretDialog({ secret, onClose, onSaved }: { secret: Secret | null; onC
             <span>{username ? 'Password' : 'Value'}</span>
             <input className={manage.input} type="password" value={value} placeholder={secret ? 'Leave blank to keep' : ''} autoComplete="off" spellCheck={false} onChange={(e) => setValue(e.target.value)} />
           </label>
-          {!secret && <div className={settings.keyMeta}>A secret with the same name in the same scope is overwritten.</div>}
+          {!secret && <div className={settings.keyMeta}>Saving replaces any secret with this name and scope. Secrets are stored in plain text and any agent on this Hub can read them.</div>}
           {save.error && <div className={form.error}>{save.error.message}</div>}
         </div>
         <div className={modal.actions}>

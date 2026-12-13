@@ -45,7 +45,10 @@ export function SkillsSection() {
       <button className={manage.compactRowButton} aria-label={'Edit ' + s.name} disabled={detail.isPending} onClick={() => detail.mutate(s.name)}><Pencil size={14} /></button>
       <button className={manage.compactRowButton} data-danger aria-label={'Delete ' + s.name} disabled={remove.isPending} onClick={() => void confirmRemove(s)}><Trash2 size={14} /></button>
     </div>)}
-    {error && <p className={manage.error} role="alert">{error.message}</p>}
+    {error && <div role="alert"><details className={settings.failure}>
+      <summary>Couldn’t {remove.error ? 'delete the skill' : detail.error ? 'open the skill' : 'load skills'}. Check your connection and try again.</summary>
+      {error.message}
+    </details></div>}
     {editing && <SkillEditor skill={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} onSaved={refresh} />}
     {importing && <ImportSkills onClose={() => setImporting(false)} onImported={refresh} />}
   </section>

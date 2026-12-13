@@ -1,11 +1,13 @@
 import { Switch } from '../components/Switch'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, ChevronLeft, Eye, EyeOff } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight } from 'lucide-react'
 import { availableProviders, defaultRoomWorker, mergeSettingsPatch, roomLeadRole, type RoleConfig, providerIds, getEffortOptions, modelOptions, permissionModeOptions, type ProviderId, type PatchSettingsBody, type Settings } from '@mindeck/shared'
 import { api } from '../api'
-import { providerName } from '../format'
-import { goBack } from '../router'
+import { formatModel, formatEffort, providerName } from '../format'
+import { goBack, navigate } from '../router'
+import { useOverlay } from '../components/useOverlay'
+import { useSettingsKey } from '../components/SettingsKey'
 import { Select } from '../components/Select'
 import { TtsSettings } from '../components/TtsSettings'
 import { SkillsSection } from '../components/SkillsSection'
@@ -16,56 +18,63 @@ import layout from './SettingsPage.module.css'
 
 // 应用级默认值：新建会话时用；已有会话不受影响。是否生效看会话头部的模型标签。
 
-type SettingsTab = 'providers' | 'features' | 'secrets' | 'skills'
+const sections = [
+  { id: 'providers', label: 'Providers' },
+  { id: 'instructions', label: 'Instructions' },
+  { id: 'agents', label: 'Agents' },
+  { id: 'read-aloud', label: 'Read aloud' },
+  { id: 'skills', label: 'Skills' },
+  { id: 'secrets', label: 'Secrets' },
+] as const
+type Section = (typeof sections)[number]['id']
+
 const instructionFields = [
   {
     key: 'sessionInstructions',
-    label: 'Session Instructions',
-    help: 'Applies to new sessions, automations, Room workers, and reviews across all providers. Excludes Room leads, advisors, and blind reviewers.',
+    label: 'Session instructions',
+    help: 'Applies to new sessions, including automations, Room workers and reviews. Existing sessions keep their original instructions.',
   },
   {
     key: 'roomInstructions',
-    label: 'Room Instructions',
-    help: 'Share personal background across projects and set how leads and advisors discuss topics and delegate work in project Rooms only. Changes apply the next time each member speaks, even in active Rooms. Excludes blind reviewers.',
+    label: 'Room instructions',
+    help: 'Guides how leads and advisors discuss and delegate work in project Rooms. Changes apply the next time they speak.',
   },
 ] as const
 type InstructionKey = (typeof instructionFields)[number]['key']
-type ErrorKey = ProviderId | 'deepseekBaseUrl' | 'deepseekKey' | 'reviewer' | 'room' | 'tts' | InstructionKey
+type TextKey = InstructionKey | 'deepseekBaseUrl'
+type ErrorKey = ProviderId | TextKey | 'deepseekKey' | 'reviewer' | 'lead' | 'worker' | 'tts' | 'ttsKey'
 
-const tabs: readonly { id: SettingsTab; label: string }[] = [
-  { id: 'providers', label: 'Providers' },
-  { id: 'features', label: 'Features' },
-  { id: 'skills', label: 'Skills' },
-  { id: 'secrets', label: 'Secrets' },
-]
-
-function initialTab(): SettingsTab {
-  if (location.hash === '#read-aloud') return 'features'
-  return 'providers'
+function saveError(key: ErrorKey, error: Error & { status?: number }) {
+  const { status } = error
+  if (status === 400 && key === 'deepseekBaseUrl') return 'Enter an HTTP or HTTPS address without credentials, query parameters or a fragment.'
+  if (status === 400) return 'This setting wasn’t accepted. Check the value and try again.'
+  if (status === 401) return 'Your session expired. Sign in again to save changes.'
+  return status ? 'The Hub couldn’t save this change. Try again.' : 'Couldn’t reach the Hub. Check your connection and try again.'
 }
 
-function RoleFields({ title, role, settings, onChange }: {
-  title: string; role: RoleConfig; settings: Settings; onChange: (patch: NonNullable<PatchSettingsBody['reviewer']>) => void
+function RoleFields({ title, help, role, settings, onChange }: {
+  title: string; help: string; role: RoleConfig; settings: Settings; onChange: (patch: NonNullable<PatchSettingsBody['reviewer']>) => void
 }) {
   const { provider, model, effort } = role
   const providers = availableProviders(settings)
   const defaultOption = { value: '', label: 'Provider default' }
   const efforts = getEffortOptions(provider, model || settings[provider].model)
-  return <div role="group" aria-label={title} className={layout.role}>
+  return <div role="group" aria-label={title}>
     <h3>{title}</h3>
-    <div className={`${styles.field} ${layout.field}`}>
+    <p>{help}</p>
+    <div className={layout.field}>
       <span>Provider</span>
       <Select ariaLabel={`${title} provider`} value={provider} disabled={!providers.length}
         placeholder={`${providerName[provider]} (unavailable)`}
         options={providers.map(value => ({ value, label: providerName[value] }))}
         onChange={value => { if (value !== provider) onChange({ provider: value as ProviderId }) }} />
     </div>
-    <div className={`${styles.field} ${layout.field}`}>
+    <div className={layout.field}>
       <span>Model</span>
       <Select ariaLabel={`${title} model`} value={model ?? ''} options={[defaultOption, ...modelOptions[provider]]}
         onChange={value => onChange({ model: value })} />
     </div>
-    {provider !== 'deepseek' && <div className={`${styles.field} ${layout.field}`}>
+    {provider !== 'deepseek' && <div className={layout.field}>
       <span>Reasoning effort</span>
       <Select ariaLabel={`${title} reasoning effort`} value={effort ?? ''} options={[defaultOption, ...efforts]}
         onChange={value => onChange({ effort: value })} />
@@ -73,39 +82,37 @@ function RoleFields({ title, role, settings, onChange }: {
   </div>
 }
 
-export function SettingsPage() {
+export function SettingsPage({ desktop }: { desktop: boolean }) {
   const queryClient = useQueryClient()
   const saved = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
   const testConnection = useMutation({ mutationFn: api.testDeepseek })
 
-  const [tab, setTab] = useState<SettingsTab>(initialTab)
+  const [section, setSection] = useState<Section | null>(() =>
+    location.hash === '#read-aloud' ? 'read-aloud' : desktop ? 'providers' : null)
+  const [fromList, setFromList] = useState(false)
+  const current = section ?? (desktop ? 'providers' : null)
+  const [expanded, setExpanded] = useState<Partial<Record<ProviderId, boolean>>>({})
   const scrollRef = useRef<HTMLDivElement>(null)
+  const backToList = () => { setSection(null); setFromList(false) }
+  useOverlay(fromList, backToList)
 
   const serverRef = useRef<Settings | null>(null)
   const pendingRef = useRef(0)
   const queueRef = useRef<Promise<void>>(Promise.resolve())
-  const focusedRef = useRef(new Set<string>())
-  const initializedRef = useRef(false)
+  const focusedRef = useRef(new Set<TextKey>())
   const mountedRef = useRef(true)
 
   const [settings, setSettings] = useState<Settings | null>(null)
-  const [sectionErrors, setSectionErrors] = useState<Partial<Record<ErrorKey, string>>>({})
+  const [sectionErrors, setSectionErrors] = useState<Partial<Record<ErrorKey, Error>>>({})
   const [savingCount, setSavingCount] = useState(0)
   const [savedNotice, setSavedNotice] = useState(false)
   const savedTimerRef = useRef<number | null>(null)
 
-  // 文本输入独立维护草稿，避免输入时被服务端 trim 覆盖或某项非法阻塞其它分组保存
-  const [instructions, setInstructions] = useState({ sessionInstructions: '', roomInstructions: '' })
-  const instructionsValueRef = useRef({ ...instructions })
+  // 只为正在编辑或尚未保存成功的文本保留草稿，其他分组保存时不覆盖它。
+  const [drafts, setDrafts] = useState<Partial<Record<TextKey, string>>>({})
+  const draftRef = useRef(drafts)
+  const pendingText = useRef<Partial<Record<TextKey, { value: string; result: Promise<boolean> }>>>({})
   const instructionsTimers = useRef<Partial<Record<InstructionKey, number>>>({})
-  const [deepseekBaseUrl, setDeepseekBaseUrl] = useState('')
-
-  // DeepSeek API Key 采用行内 Save / Clear，不随 blur 误存
-  const [apiKey, setApiKey] = useState<string | undefined>()
-  const [revealedKey, setRevealedKey] = useState<string | undefined>()
-  const [showKey, setShowKey] = useState(false)
-  const [revealing, setRevealing] = useState(false)
-  const [savingKey, setSavingKey] = useState(false)
 
   const flashSaved = () => {
     if (!mountedRef.current) return
@@ -121,23 +128,14 @@ export function SettingsPage() {
     if (!saved.data || pendingRef.current > 0) return
     serverRef.current = saved.data
     setSettings(saved.data)
-    for (const { key } of instructionFields) {
-      if (!focusedRef.current.has(key)) instructionsValueRef.current[key] = saved.data[key]
-    }
-    setInstructions({ ...instructionsValueRef.current })
-    if (!initializedRef.current) {
-      initializedRef.current = true
-      setDeepseekBaseUrl(saved.data.deepseek.baseUrl)
-      return
-    }
-    if (!focusedRef.current.has('deepseekBaseUrl') && !sectionErrors.deepseekBaseUrl) {
-      setDeepseekBaseUrl(saved.data.deepseek.baseUrl)
-    }
-  }, [saved.data, sectionErrors.deepseekBaseUrl])
+  }, [saved.data])
 
   useEffect(() => {
     const onLocation = () => {
-      if (location.hash === '#read-aloud') setTab('features')
+      if (location.hash === '#read-aloud') {
+        setSection('read-aloud')
+        setFromList(false)
+      }
     }
     window.addEventListener('hashchange', onLocation)
     window.addEventListener('mindeck:navigation', onLocation)
@@ -147,16 +145,15 @@ export function SettingsPage() {
     }
   }, [])
 
-  const settingsLoaded = settings !== null
   useEffect(() => {
-    if (tab === 'features' && location.hash === '#read-aloud') document.getElementById('read-aloud')?.scrollIntoView({ block: 'start' })
-  }, [tab, settingsLoaded])
+    scrollRef.current?.scrollTo({ top: 0 })
+  }, [current])
 
   // 串行提交服务端修改：始终基于最新已确认配置合并，避免快速连点竞态或非法草稿跨分组阻塞
   const commitServer = (
     errorKey: ErrorKey,
     patch: PatchSettingsBody,
-    opts?: { optimistic?: boolean; onSuccess?: (s: Settings) => void },
+    opts?: { optimistic?: boolean },
   ): Promise<boolean> => {
     if (!serverRef.current) return Promise.resolve(false)
     setSectionErrors((prev) => (prev[errorKey] ? { ...prev, [errorKey]: undefined } : prev))
@@ -175,12 +172,11 @@ export function SettingsPage() {
           setSectionErrors((prev) => (prev[errorKey] ? { ...prev, [errorKey]: undefined } : prev))
           if (errorKey === 'deepseek' || errorKey === 'deepseekBaseUrl' || errorKey === 'deepseekKey') testConnection.reset()
         }
-        opts?.onSuccess?.(updated)
         flashSaved()
         return true
       } catch (error) {
         if (mountedRef.current) {
-          setSectionErrors((prev) => ({ ...prev, [errorKey]: (error as Error).message }))
+          setSectionErrors((prev) => ({ ...prev, [errorKey]: error as Error }))
           setSavedNotice(false)
         }
         return false
@@ -198,42 +194,56 @@ export function SettingsPage() {
     return next
   }
 
-  const setInstructionDraft = (key: InstructionKey, value: string) => {
-    instructionsValueRef.current[key] = value
-    setInstructions({ ...instructionsValueRef.current })
+  const setDraft = (key: TextKey, value?: string) => {
+    draftRef.current = { ...draftRef.current, [key]: value }
+    setDrafts(draftRef.current)
   }
 
-  const saveInstruction = (key: InstructionKey) => {
-    window.clearTimeout(instructionsTimers.current[key])
-    delete instructionsTimers.current[key]
-    const base = serverRef.current
-    if (!base) return
-    const raw = instructionsValueRef.current[key]
-    const trimmed = raw.trim()
-    if (trimmed === base[key] && pendingRef.current === 0) {
-      if (!focusedRef.current.has(key) && raw !== trimmed) setInstructionDraft(key, trimmed)
-      return
+  const saveText = (key: TextKey): Promise<boolean> => {
+    if (key !== 'deepseekBaseUrl') {
+      window.clearTimeout(instructionsTimers.current[key])
+      delete instructionsTimers.current[key]
     }
-    void commitServer(key, { [key]: trimmed }, {
-      optimistic: false,
-      onSuccess: (updated) => {
-        if (mountedRef.current && instructionsValueRef.current[key] === raw && !focusedRef.current.has(key)) {
-          setInstructionDraft(key, updated[key])
-        }
-      },
+    const raw = draftRef.current[key]
+    const base = serverRef.current
+    if (!base || raw === undefined) return Promise.resolve(true)
+    const endpoint = key === 'deepseekBaseUrl'
+    const value = endpoint ? raw.trim().replace(/\/+$/, '') : raw.trim()
+    // 失焦、Enter 和防抖可能指向同一次编辑。改回原值时也要考虑排队中的修改。
+    const pending = pendingText.current[key]
+    if (pending?.value === value) return pending.result
+    if (!pending && value === (endpoint ? base.deepseek.baseUrl : base[key])) {
+      if (!focusedRef.current.has(key)) setDraft(key)
+      setSectionErrors(prev => ({ ...prev, [key]: undefined }))
+      return Promise.resolve(true)
+    }
+    const patch = endpoint ? { deepseek: { baseUrl: raw.trim() } } : { [key]: value }
+    const result = commitServer(key, patch, { optimistic: false })
+    pendingText.current[key] = { value, result }
+    void result.then(ok => {
+      if (pendingText.current[key]?.result !== result) return
+      delete pendingText.current[key]
+      if (ok && mountedRef.current && draftRef.current[key] === raw && !focusedRef.current.has(key)) setDraft(key)
     })
+    return result
   }
 
+  const flushText = useEffectEvent(() => {
+    for (const { key } of instructionFields) {
+      if (instructionsTimers.current[key] !== undefined) void saveText(key)
+    }
+    if (focusedRef.current.has('deepseekBaseUrl')) void saveText('deepseekBaseUrl')
+    focusedRef.current.clear()
+  })
+
+  useEffect(() => () => flushText(), [current])
   useEffect(() => {
     mountedRef.current = true
     return () => {
-      for (const { key } of instructionFields) {
-        if (instructionsTimers.current[key] !== undefined) saveInstruction(key)
-      }
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current)
       mountedRef.current = false
     }
-  }, [queryClient])
+  }, [])
 
   const onProviderField = async (p: ProviderId, field: 'model' | 'effort' | 'permissionMode', value: string) => {
     if (!settings) return
@@ -252,354 +262,208 @@ export function SettingsPage() {
     } })
   }
 
-  const saveDeepseekBaseUrl = async (raw = deepseekBaseUrl): Promise<boolean> => {
-    const base = serverRef.current
-    if (!base) return false
-    const trimmed = raw.trim()
-    const normalized = trimmed.replace(/\/+$/, '')
-    if (normalized === base.deepseek.baseUrl) {
-      setSectionErrors((prev) => (prev.deepseekBaseUrl ? { ...prev, deepseekBaseUrl: undefined } : prev))
-      if (raw !== base.deepseek.baseUrl) setDeepseekBaseUrl(base.deepseek.baseUrl)
-      return true
-    }
-    return commitServer(
-      'deepseekBaseUrl',
-      { deepseek: { baseUrl: trimmed } },
-      {
-        optimistic: false,
-        onSuccess: (updated) => {
-          if (mountedRef.current) setDeepseekBaseUrl(updated.deepseek.baseUrl)
-        },
-      },
-    )
-  }
-
-  const saveDeepseekKey = async () => {
-    const trimmed = apiKey?.trim()
-    if (!trimmed || savingKey) return
-    setSavingKey(true)
-    try {
-      await commitServer(
-        'deepseekKey',
-        { deepseek: { apiKey: trimmed } },
-        {
-          optimistic: false,
-          onSuccess: () => {
-            if (!mountedRef.current) return
-            setApiKey(undefined)
-            setRevealedKey(undefined)
-            setShowKey(false)
-          },
-        },
-      )
-    } finally {
-      if (mountedRef.current) setSavingKey(false)
-    }
-  }
-
-  const clearDeepseekKey = async () => {
-    if (savingKey) return
-    const ok = await dialog.confirm({
-      title: 'Clear DeepSeek API key?',
-      message: 'DeepSeek sessions and connection tests will stop working until you save a new key.',
-      ok: 'Clear',
-      danger: true,
-    })
-    if (!ok) return
-    setSavingKey(true)
-    try {
-      await commitServer(
-        'deepseekKey',
-        { deepseek: { apiKey: '' } },
-        {
-          optimistic: false,
-          onSuccess: () => {
-            if (!mountedRef.current) return
-            setApiKey(undefined)
-            setRevealedKey(undefined)
-            setShowKey(false)
-          },
-        },
-      )
-    } finally {
-      if (mountedRef.current) setSavingKey(false)
-    }
-  }
-
-  const toggleKey = async () => {
-    if (showKey) {
-      setShowKey(false)
-      setRevealedKey(undefined)
-      return
-    }
-    if (apiKey === undefined && settings?.deepseek.apiKeyConfigured) {
-      setRevealing(true)
-      setSectionErrors((prev) => (prev.deepseekKey ? { ...prev, deepseekKey: undefined } : prev))
-      try {
-        const result = await api.revealDeepseekKey()
-        setRevealedKey(result.apiKey)
-        setShowKey(true)
-      } catch (error) {
-        setSectionErrors((prev) => ({ ...prev, deepseekKey: (error as Error).message }))
-      } finally {
-        setRevealing(false)
-      }
-    } else setShowKey(true)
-  }
+  const deepseekKey = useSettingsKey('DeepSeek', !!settings?.deepseek.apiKeyConfigured, api.revealDeepseekKey,
+    apiKey => commitServer('deepseekKey', { deepseek: { apiKey } }, { optimistic: false }),
+    'DeepSeek sessions and connection tests will stop working until you save a new key.')
 
   const onTestDeepseek = async () => {
-    if (await saveDeepseekBaseUrl()) testConnection.mutate()
+    if (await saveText('deepseekBaseUrl')) testConnection.mutate()
   }
 
-  const selectTab = (next: SettingsTab) => {
-    setTab(next)
-    scrollRef.current?.scrollTo({ top: 0 })
+  const errors = {
+    providers: providerIds.some(p => sectionErrors[p]) || sectionErrors.deepseekBaseUrl || sectionErrors.deepseekKey || testConnection.error,
+    instructions: sectionErrors.sessionInstructions || sectionErrors.roomInstructions,
+    agents: sectionErrors.lead || sectionErrors.worker || sectionErrors.reviewer,
+    'read-aloud': sectionErrors.tts || sectionErrors.ttsKey,
+    skills: false, secrets: false,
   }
-
-  const keyDirty = Boolean(apiKey?.trim())
+  const error = (id: ErrorKey) => {
+    const cause = sectionErrors[id]
+    return cause && <div role="alert" className={styles.error}>
+      <details className={layout.failure}>
+        <summary>{saveError(id, cause)}</summary>
+        {cause.message}
+      </details>
+    </div>
+  }
 
   return (
-    <div className={styles.page}>
-      <div className={`${styles.card} ${layout.card}`}>
-        <div className={layout.top}>
-          <div className={styles.head}>
-            <button type="button" className={styles.back} onClick={() => goBack('/')} aria-label="Back">
-              <ChevronLeft size={18} />
+    <div className={layout.page}>
+      <header className={layout.header}>
+        <button type="button" className={layout.back} aria-label="Back"
+          onClick={() => !desktop && current && location.hash !== '#read-aloud' ? backToList() : goBack('/')}>
+          <ChevronLeft size={desktop ? 18 : 32} />
+        </button>
+        <h1 className={styles.title}>Settings</h1>
+        <span className={layout.saveStatus} role="status">
+          {savingCount > 0 ? 'Saving…' : savedNotice && <><Check size={14} /> Saved</>}
+        </span>
+      </header>
+
+      <div className={layout.body}>
+        {(desktop || !current) && <nav aria-label="Settings sections" className={layout.nav}>
+          {sections.map(({ id, label }) => (
+            <button type="button" key={id} aria-current={current === id ? 'page' : undefined}
+              onClick={() => {
+                if (location.hash) navigate('/settings', { replace: true })
+                setSection(id)
+                if (!desktop) setFromList(true)
+              }}>
+              {label}
+              {errors[id] && <span className={layout.issue} aria-label="Needs attention">!</span>}
+              {!desktop && <ChevronRight size={16} />}
             </button>
-            <h1 className={styles.title}>Settings</h1>
-            {savingCount > 0 ? (
-              <span className={layout.saveStatus} role="status">Saving…</span>
-            ) : savedNotice ? (
-              <span className={layout.saveStatus} data-state="saved" role="status">
-                <Check size={13} /> Saved
-              </span>
-            ) : null}
-          </div>
-          <div className={layout.tabs} role="tablist" aria-label="Settings sections">
-            {tabs.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                className={layout.tab}
-                aria-selected={tab === t.id}
-                onClick={() => selectTab(t.id)}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
+          ))}
+        </nav>}
 
-        <div ref={scrollRef} className={`${styles.scroll} ${layout.body}`} role="tabpanel">
-          {saved.error && <div className={styles.error}>{saved.error.message}</div>}
-
-          {tab === 'providers' && settings &&
-            providerIds.map((p) => (
-              <section key={p} className={layout.section} aria-labelledby={`${p}-heading`}>
-                <div className={layout.sectionHead}>
-                  <h2 id={`${p}-heading`}>{providerName[p]}</h2>
-                  {p === 'deepseek' && settings.deepseek.enabled !== false && settings.deepseek.apiKeyConfigured && (
-                    <button
-                      type="button"
-                      className={styles.compactSecondary}
-                      disabled={savingCount > 0 || testConnection.isPending || keyDirty || Boolean(sectionErrors.deepseekBaseUrl)}
-                      onClick={() => void onTestDeepseek()}
-                    >
-                      {testConnection.isPending ? 'Testing…' : 'Test connection'}
-                    </button>
-                  )}
-                </div>
-                <label className={`${styles.field} ${layout.field}`}>
-                  <span>Enabled</span>
-                  <Switch aria-label={providerName[p] + ' enabled'} checked={settings[p].enabled !== false}
+        <div ref={scrollRef} className={layout.content} hidden={!current} data-form-sheet>
+          {current !== 'skills' && current !== 'secrets' && <>
+            {saved.error && <div className={styles.error} role="alert">Couldn’t load settings. Check your connection and reload.</div>}
+            {saved.isPending && <div className={styles.empty}>Loading settings…</div>}
+          </>}
+          {current === 'providers' && settings && <section aria-labelledby="providers-heading">
+            <div className={layout.sectionHead}><h2 id="providers-heading">Providers</h2></div>
+            {providerIds.map(p => {
+              const config = settings[p]
+              const enabled = config.enabled !== false
+              const open = enabled && !!expanded[p]
+              const bypass = config.permissionMode === 'bypass'
+              return <div key={p} className={layout.provider}>
+                <div className={layout.summary}>
+                  <div className={layout.identity}>
+                    {enabled ? <button type="button" className={layout.disclosure} aria-expanded={open}
+                      aria-controls={open ? p + '-options' : undefined}
+                      onClick={() => setExpanded(prev => ({ ...prev, [p]: !open }))}>
+                      {providerName[p]}<ChevronRight size={16} />
+                    </button> : <span className={layout.disabled}>{providerName[p]}</span>}
+                    {enabled ? <div className={layout.model}>
+                      <code>{formatModel(p, config.model) || 'Default model'}</code>
+                      {p !== 'deepseek' && <span> · {formatEffort(p, config.effort) || 'Default'} effort</span>}
+                    </div> : <span className={layout.model}>Disabled</span>}
+                  </div>
+                  {enabled && <span className={layout.permission} data-danger={bypass || undefined}>
+                    {bypass ? 'Bypass approval' : 'Ask for approval'}
+                  </span>}
+                  <Switch aria-label={providerName[p] + ' enabled'} checked={enabled}
                     onChange={enabled => void commitServer(p, { [p]: { enabled } })} />
-                </label>
-                {settings[p].enabled !== false && <>
-                  {p === 'deepseek' && <>
-                    <div className={`${styles.field} ${layout.field}`}>
-                      <label htmlFor="deepseek-base-url">API endpoint</label>
-                      <input
-                        id="deepseek-base-url"
-                        className={styles.input}
-                        type="url"
-                        value={deepseekBaseUrl}
-                        spellCheck={false}
-                        onFocus={() => focusedRef.current.add('deepseekBaseUrl')}
-                        onChange={(e) => {
-                          setDeepseekBaseUrl(e.target.value)
-                          if (sectionErrors.deepseekBaseUrl) setSectionErrors((prev) => ({ ...prev, deepseekBaseUrl: undefined }))
-                        }}
-                        onBlur={() => {
-                          focusedRef.current.delete('deepseekBaseUrl')
-                          void saveDeepseekBaseUrl()
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault()
-                            void saveDeepseekBaseUrl()
-                          }
-                        }}
-                      />
-                      {sectionErrors.deepseekBaseUrl && <div className={styles.error}>{sectionErrors.deepseekBaseUrl}</div>}
-                    </div>
-                    <div className={`${styles.field} ${layout.field}`}>
-                      <label htmlFor="deepseek-api-key">API Key</label>
-                      <div className={styles.secret}>
-                        <input
-                          id="deepseek-api-key"
-                          className={styles.input}
-                          type={showKey ? 'text' : 'password'}
-                          value={apiKey ?? (showKey ? revealedKey ?? '' : '')}
-                          placeholder={settings.deepseek.apiKeyConfigured ? '••••••••••••••••' : 'Enter DeepSeek API key'}
-                          autoComplete="off"
-                          spellCheck={false}
-                          disabled={revealing || savingKey}
-                          onChange={(e) => {
-                            const v = e.target.value
-                            if (revealedKey !== undefined) setRevealedKey(undefined)
-                            setApiKey(v ? v : undefined)
-                            if (sectionErrors.deepseekKey) setSectionErrors((prev) => ({ ...prev, deepseekKey: undefined }))
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && keyDirty) {
-                              e.preventDefault()
-                              void saveDeepseekKey()
-                            }
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className={styles.compactRowButton}
-                          disabled={revealing}
-                          onClick={() => void toggleKey()}
-                          aria-label={showKey ? 'Hide API key' : 'Show API key'}
-                          aria-pressed={showKey}
-                          title={showKey ? 'Hide API key' : 'Show API key'}
-                        >
-                          {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
-                        </button>
-                        <button
-                          type="button"
-                          className={`${keyDirty ? styles.primary : styles.secondary} ${layout.inlineSave}`}
-                          disabled={!keyDirty || savingKey}
-                          onClick={() => void saveDeepseekKey()}
-                        >
-                          {savingKey ? 'Saving…' : 'Save'}
-                        </button>
-                      </div>
-                      <div className={layout.keyMeta}>
-                        <span>{settings.deepseek.apiKeyConfigured ? 'Saved. Enter a new key to replace.' : 'Stored on this Hub.'}</span>
-                        {settings.deepseek.apiKeyConfigured && (
-                          <button type="button" className={layout.clearKey} disabled={savingKey} onClick={() => void clearDeepseekKey()}>
-                            Clear
-                          </button>
-                        )}
-                      </div>
-                      {sectionErrors.deepseekKey && <div className={styles.error}>{sectionErrors.deepseekKey}</div>}
-                    </div>
-                  </>}
-                  <div className={`${styles.field} ${layout.field}`}>
-                    <span>Model</span>
-                    <Select
-                      ariaLabel={`${providerName[p]} model`}
-                      value={settings[p].model}
-                      onChange={(v) => void onProviderField(p, 'model', v)}
-                      options={p === 'deepseek' ? [...modelOptions[p]] : [{ value: '', label: 'Default' }, ...modelOptions[p]]}
-                    />
-                  </div>
-                  {p !== 'deepseek' && (
-                    <div className={`${styles.field} ${layout.field}`}>
-                      <span>Reasoning effort</span>
-                      <Select
-                        ariaLabel={`${providerName[p]} reasoning effort`}
-                        value={settings[p].effort}
-                        onChange={(v) => void onProviderField(p, 'effort', v)}
-                        options={[{ value: '', label: 'Default' }, ...getEffortOptions(p, settings[p].model)]}
-                      />
-                    </div>
-                  )}
-                  <div className={`${styles.field} ${layout.field}`}>
-                    <span>Permissions</span>
-                    <Select
-                      ariaLabel={`${providerName[p]} permissions`}
-                      value={settings[p].permissionMode}
-                      onChange={(v) => void onProviderField(p, 'permissionMode', v)}
-                      options={[...permissionModeOptions]}
-                    />
-                    {settings[p].permissionMode === 'bypass' && (
-                      <div className={styles.error}>Runs any command without approval; any device that can reach this Hub can trigger it. Use at your own risk.</div>
-                    )}
-                  </div>
-                  {p === 'deepseek' && (testConnection.error || testConnection.data) && (
-                    <div className={layout.connectionInfo}>
-                      {testConnection.error && <div className={styles.error}>{testConnection.error.message}</div>}
-                      {testConnection.data && <div className={styles.ok}>Connected: {testConnection.data.baseUrl} · {testConnection.data.model}</div>}
-                    </div>
-                  )}
-                </>}
-                {sectionErrors[p] && <div className={layout.connectionInfo}><div className={styles.error}>{sectionErrors[p]}</div></div>}
-              </section>
-            ))}
-
-          {tab === 'features' && settings && <>
-            <section className={layout.section} aria-labelledby="instructions-heading">
-              <div className={layout.sectionHead}><h2 id="instructions-heading">Instructions</h2></div>
-              {instructionFields.map(({ key, label, help }) => (
-                <div key={key} className={`${styles.field} ${layout.field}`}>
-                  <label htmlFor={key}>{label}</label>
-                  <textarea
-                    id={key}
-                    className={`${styles.input} ${layout.instructions}`}
-                    rows={5}
-                    aria-describedby={`${key}-help`}
-                    value={instructions[key]}
-                    onFocus={() => focusedRef.current.add(key)}
-                    onChange={(e) => {
-                      setInstructionDraft(key, e.target.value)
-                      window.clearTimeout(instructionsTimers.current[key])
-                      instructionsTimers.current[key] = window.setTimeout(() => saveInstruction(key), 700)
-                    }}
-                    onBlur={() => {
-                      focusedRef.current.delete(key)
-                      saveInstruction(key)
-                    }}
-                  />
-                  <small id={`${key}-help`} className={layout.keyMeta}>{help}</small>
-                  {sectionErrors[key] && <div className={styles.error}>{sectionErrors[key]}</div>}
                 </div>
-              ))}
-            </section>
-            <TtsSettings settings={settings.tts} error={sectionErrors.tts} save={patch => commitServer('tts', { tts: patch }, { optimistic: false })} />
-            <section className={layout.section} aria-labelledby="reviewer-heading">
-              <div className={layout.sectionHead}><h2 id="reviewer-heading">Reviews</h2></div>
-              <RoleFields title="Reviewer" settings={settings} role={settings.reviewer}
+                {error(p)}
+                {p === 'deepseek' && !open && <>
+                  {error('deepseekBaseUrl')}
+                  {error('deepseekKey')}
+                  {testConnection.error && <div role="alert" className={styles.error}>Connection failed. Check your endpoint and key.</div>}
+                </>}
+                {open && <div id={p + '-options'} className={layout.options}>
+                  <div className={layout.field}>
+                    <span>Model</span>
+                    <Select ariaLabel={providerName[p] + ' model'} value={config.model}
+                      onChange={v => void onProviderField(p, 'model', v)}
+                      options={p === 'deepseek' ? [...modelOptions[p]] : [{ value: '', label: 'Default' }, ...modelOptions[p]]} />
+                  </div>
+                  {p !== 'deepseek' && <div className={layout.field}>
+                    <span>Reasoning effort</span>
+                    <Select ariaLabel={providerName[p] + ' reasoning effort'} value={config.effort}
+                      onChange={v => void onProviderField(p, 'effort', v)}
+                      options={[{ value: '', label: 'Default' }, ...getEffortOptions(p, config.model)]} />
+                  </div>}
+                  <div className={layout.field}>
+                    <span>Permissions</span>
+                    <Select ariaLabel={providerName[p] + ' permissions'} value={config.permissionMode}
+                      onChange={v => void onProviderField(p, 'permissionMode', v)} options={[...permissionModeOptions]} />
+                    {bypass && <div className={styles.error}>Any device that can reach this Hub can run commands in new sessions without your approval.</div>}
+                  </div>
+                  {p === 'deepseek' && <>
+                    <div className={layout.field}>
+                      <label htmlFor="deepseek-base-url">API endpoint</label>
+                      <input id="deepseek-base-url" className={styles.input} type="url" spellCheck={false}
+                        value={drafts.deepseekBaseUrl ?? settings.deepseek.baseUrl}
+                        onFocus={() => focusedRef.current.add('deepseekBaseUrl')}
+                        onChange={e => {
+                          setDraft('deepseekBaseUrl', e.target.value)
+                          if (sectionErrors.deepseekBaseUrl) setSectionErrors(prev => ({ ...prev, deepseekBaseUrl: undefined }))
+                        }}
+                        onBlur={() => { focusedRef.current.delete('deepseekBaseUrl'); void saveText('deepseekBaseUrl') }}
+                        onKeyDown={e => { if (e.key === 'Enter') void saveText('deepseekBaseUrl') }} />
+                      {error('deepseekBaseUrl')}
+                    </div>
+                    {deepseekKey.field}
+                    {error('deepseekKey')}
+                    {settings.deepseek.apiKeyConfigured && <div className={layout.connection}>
+                      <button type="button" className={styles.compactSecondary} onClick={() => void onTestDeepseek()}
+                        disabled={savingCount > 0 || testConnection.isPending || deepseekKey.dirty || !!sectionErrors.deepseekBaseUrl}>
+                        {testConnection.isPending ? 'Testing…' : 'Test connection'}
+                      </button>
+                      {testConnection.error && <details className={layout.details}>
+                        <summary>Connection failed. Check your endpoint and key.</summary>
+                        {testConnection.error.message}
+                      </details>}
+                      {testConnection.data && <span role="status">Connected · {formatModel(p, testConnection.data.model)} · {testConnection.data.baseUrl}</span>}
+                    </div>}
+                  </>}
+                </div>}
+              </div>
+            })}
+          </section>}
+
+          {current === 'instructions' && settings && <section aria-labelledby="instructions-heading">
+            <div className={layout.sectionHead}><h2 id="instructions-heading">Instructions</h2></div>
+            {instructionFields.map(({ key, label, help }) => (
+              <div key={key} className={layout.editor}>
+                <label htmlFor={key}>{label}</label>
+                <p id={key + '-help'}>{help}</p>
+                <textarea id={key} className={styles.input + ' ' + layout.instructions} rows={7}
+                  aria-describedby={key + '-help'} value={drafts[key] ?? settings[key]}
+                  onFocus={() => focusedRef.current.add(key)}
+                  onChange={e => {
+                    setDraft(key, e.target.value)
+                    window.clearTimeout(instructionsTimers.current[key])
+                    instructionsTimers.current[key] = window.setTimeout(() => saveText(key), 700)
+                  }}
+                  onBlur={() => { focusedRef.current.delete(key); void saveText(key) }} />
+                {error(key)}
+              </div>
+            ))}
+            <p className={layout.note}>Blind reviewers receive neither set of instructions.</p>
+          </section>}
+
+          {current === 'agents' && settings && <section aria-labelledby="agents-heading">
+            <div className={layout.sectionHead}><h2 id="agents-heading">Agents</h2></div>
+            {settings.room && <>
+              <div className={layout.group}>
+                <RoleFields title="Lead" help="Leads the discussion unless you choose another lead in the Room."
+                  settings={settings} role={roomLeadRole(settings.room)}
+                  onChange={({ provider, model, effort }) => void commitServer('lead', {
+                    room: { defaultLead: provider, leadModel: model, leadEffort: effort },
+                  })} />
+                {error('lead')}
+              </div>
+              <div className={layout.group}>
+                <RoleFields title="Worker" help="Investigates questions and carries out tasks assigned in a Room."
+                  settings={settings} role={settings.room.worker ?? defaultRoomWorker}
+                  onChange={worker => void commitServer('worker', { room: { worker } })} />
+                {error('worker')}
+              </div>
+            </>}
+            <div className={layout.group}>
+              <RoleFields title="Reviewer" help="Reviews plans and changes in sessions and Rooms."
+                settings={settings} role={settings.reviewer}
                 onChange={reviewer => void commitServer('reviewer', { reviewer })} />
-              <label className={`${styles.field} ${layout.field}`}>
-                <span>Auto-review high-risk Room changes</span>
+              <label className={layout.review}>
+                <span>Auto-review high-risk Room changes
+                  <small id="auto-review-help">Project Room leads request an independent, read-only review without asking you first.</small>
+                </span>
                 <Switch checked={settings.reviewer.autoReview ?? true} aria-describedby="auto-review-help"
                   onChange={autoReview => void commitServer('reviewer', { reviewer: { autoReview } })} />
               </label>
-              <p id="auto-review-help" className={layout.connectionInfo}>Project Room leads send high-risk changes for an independent, read-only review without asking each time.</p>
-              {sectionErrors.reviewer && <div className={styles.error}>{sectionErrors.reviewer}</div>}
-            </section>
-            {settings.room && (
-              <section className={layout.section} aria-labelledby="room-heading">
-                <div className={layout.sectionHead}><h2 id="room-heading">Room</h2></div>
-                <RoleFields title="Lead" settings={settings} role={roomLeadRole(settings.room)}
-                  onChange={({ provider, model, effort }) => void commitServer('room', {
-                    room: { defaultLead: provider, leadModel: model, leadEffort: effort },
-                  })} />
-                <p className={layout.connectionInfo}>Rooms follow this default until you choose a lead in the Room.</p>
-                <RoleFields title="Worker (Scout &amp; Execute)" settings={settings} role={settings.room.worker ?? defaultRoomWorker}
-                  onChange={worker => void commitServer('room', { room: { worker } })} />
-                {sectionErrors.room && <div className={styles.error}>{sectionErrors.room}</div>}
-              </section>
-            )}
-          </>}
+              {error('reviewer')}
+            </div>
+          </section>}
 
-          {tab === 'skills' && <SkillsSection />}
-          {tab === 'secrets' && <SecretsSection />}
+          {settings && <TtsSettings active={current === 'read-aloud'} settings={settings.tts}
+            error={error('tts')} keyError={error('ttsKey')}
+            save={patch => commitServer(patch.apiKey === undefined ? 'tts' : 'ttsKey', { tts: patch }, { optimistic: false })} />}
+          {current === 'skills' && <SkillsSection />}
+          {current === 'secrets' && <SecretsSection />}
         </div>
       </div>
     </div>

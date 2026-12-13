@@ -54,12 +54,13 @@ export default function App() {
     : workspaces.data?.find(w => w.id === projectRoomId)
   const pending = inboxCount(inbox.data)
   const primary = <PrimaryNavigation pathname={pathname} mobile={!desktop} pending={pending} rooms={rooms.data} now={rooms.dataUpdatedAt} />
-  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} terminalWorkspace={desktop ? pageWorkspace : undefined} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} sessions={sessions.data} requests={inbox.data?.requests} /> : projectsPage ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage /> : pathname === '/sessions' ? <SessionListPage /> : <InboxPage />
+  const page = sessionId ? <SessionPage sessionId={sessionId} requests={inbox.data?.requests} terminalWorkspace={desktop ? pageWorkspace : undefined} /> : roomId ? <RoomPage key={roomId} roomId={roomId} rooms={rooms} sessions={sessions.data} requests={inbox.data?.requests} /> : projectsPage ? <WorkspacesPage /> : pathname === '/schedules' ? <SchedulesPage /> : pathname === '/todos' ? <TodosPage /> : pathname === '/settings' ? <SettingsPage desktop={desktop} /> : pathname === '/sessions' ? <SessionListPage /> : <InboxPage />
 
   return (
     <>
-      {desktop ? (
-        <DesktopLayout sidebar={<Sidebar primary={primary} screenLock={screenLock} />} chat={!!(sessionId || roomId)}
+      {/* 设置页跨断点保持挂载，保留输入草稿与保存队列。 */}
+      {desktop || pathname === '/settings' ? (
+        <DesktopLayout sidebar={desktop && <Sidebar primary={primary} screenLock={screenLock} />} chat={!!(sessionId || roomId)}
           pageWorkspace={pageWorkspace} projects={projectsPage ? workspaces.data ?? [] : undefined}>
           {page}
         </DesktopLayout>
@@ -81,15 +82,17 @@ function DesktopLayout({ sidebar, chat, children, pageWorkspace, projects }: {
 }) {
   const [expanded, setExpanded] = useState(() => new Set<string>())
   const [previewId, setPreviewId] = useState<string | null>(null)
+  const hasSidebar = !!sidebar
   const { data: terminals, refetch: refreshTerminals } = useQuery({
-    queryKey: ['terminals'], queryFn: api.listTerminals, initialData: { workspaceIds: [] },
+    queryKey: ['terminals'], queryFn: api.listTerminals, enabled: hasSidebar, initialData: { workspaceIds: [] },
     refetchOnWindowFocus: 'always', refetchInterval: 15_000, ...readRetry,
   })
   useEffect(() => {
+    if (!hasSidebar) return
     const refresh = () => { void refreshTerminals() }
     window.addEventListener('mindeck:navigation', refresh)
     return () => window.removeEventListener('mindeck:navigation', refresh)
-  }, [refreshTerminals])
+  }, [refreshTerminals, hasSidebar])
   if (!projects && previewId !== null) setPreviewId(null)
   const workspace = projects ? projects.find(w => w.id === previewId)
     : pageWorkspace && expanded.has(pageWorkspace.id) ? pageWorkspace : undefined

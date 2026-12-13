@@ -24,7 +24,7 @@ export function weekPace(u: UsageInfo) {
 }
 export function RateMeter() {
   const usage = useQuery({ queryKey: ['usage'], queryFn: api.getUsage, refetchInterval: 5000 })
-  const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
+  const settings = useQuery({ queryKey: ['settings'], queryFn: api.getSettings, refetchOnMount: location.pathname !== '/settings' })
   const groups = availableProviders(settings.data).map((provider) => ({
     provider,
     items: isAcpProvider(provider) ? Object.values(usage.data ?? {}).filter((u) => u.provider === provider)
