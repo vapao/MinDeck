@@ -242,6 +242,15 @@
   font-size: 13px;
   line-height: 18px;
 }
+.roomName {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin-right: auto;
+  gap: 6px;
+  height: 18px;
+  line-height: 16px;
+}
 .roomDetail {
   overflow: hidden;
   text-overflow: ellipsis;

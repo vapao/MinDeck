@@ -1,4 +1,4 @@
-import { useRoomDraft } from './session/drafts'
+import { RoomDraftBadge } from './components/RoomDraftBadge'
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { globalRoomId, type RoomSummary, type Workspace } from '@mindeck/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -198,7 +198,7 @@ function PrimaryNavigation({ pathname, mobile, pending, rooms, now }: {
   )
 }
 
-function roomDetail(room: RoomSummary | undefined, draft: string) {
+function roomDetail(room: RoomSummary | undefined) {
   if (room?.pendingCount) {
     if (room.pendingCount === 1 && room.pendingTaskTitle) {
       return (room.approvals ? 'Needs approval · ' : 'Question · ') + room.pendingTaskTitle
@@ -211,7 +211,6 @@ function roomDetail(room: RoomSummary | undefined, draft: string) {
     return ({ scout: 'Scout', review: 'Review', execute: 'Execute' }[mode]) + (title ? ' · ' + title : '') + (room.taskCount > 1 ? ' +' + (room.taskCount - 1) : '')
   }
   if (room?.leadReplying && room.lead) return providerName[room.lead] + ' replying…'
-  if (draft) return 'Draft · ' + draft
   return room?.lastPreview ?? (room?.lastSeq ? 'New topic' : 'No activity yet')
 }
 
@@ -228,7 +227,7 @@ function RoomLink({ room, current, mobile, now }: { room?: RoomSummary; current:
   const client = useQueryClient()
   const path = roomPath(id) + (room?.pendingCount ? '?pending=1' : '')
   const label = room?.workspace?.alias ?? 'Global'
-  const detail = roomDetail(room, useRoomDraft(id))
+  const detail = roomDetail(room)
   const unread = (room?.unread ?? 0) > 0
   return <a href={path} className={`${styles.primaryItem} ${styles.roomItem}`} data-on={current || undefined}
     aria-current={current ? 'page' : undefined} onClick={(e) => {
@@ -242,7 +241,10 @@ function RoomLink({ room, current, mobile, now }: { room?: RoomSummary; current:
       navigate(path, { replace: mobile })
     }}>
     <span className={styles.roomTop}>
-      <span className={styles.primaryLabel} title={label}>{label}</span>
+      <span className={styles.roomName}>
+        <span className={styles.primaryLabel} title={label}>{label}</span>
+        <RoomDraftBadge roomId={id} />
+      </span>
       {room && (room.pendingCount > 0 ? <span className={styles.badge} aria-label={room.pendingCount + ' pending'}>{room.pendingCount}</span>
         : room.running ? <Loader2 className={styles.roomSpinner} size={12} role="img" aria-label="Running" aria-hidden={false}><title>Running</title></Loader2>
         : unread ? <span className={styles.roomDot} role="img" aria-label="Unread progress" title="Unread progress" />
