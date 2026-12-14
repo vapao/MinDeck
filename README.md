@@ -8,7 +8,9 @@ Use it in your browser to run parallel agent sessions, review code changes, hand
 
 Single-user and self-hosted. No accounts, local storage only, using your existing local logins.
 
-![A project Room with parallel topics, model replies and a completed review](docs/images/room.png)
+![MinDeck tour showing several projects running in parallel. In a project Room, Codex delegates a free shipping change and Gemini reviews it. The user checks the diff, commits and deploys from the terminal, then verifies shipping rates from a phone.](docs/images/mindeck-tour.webp)
+
+*Agent replies, the commit, and deployment are simulated. Phone access requires remote setup. [View a static Room screenshot](docs/images/room.png)*
 
 ## Install (macOS)
 

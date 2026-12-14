@@ -8,7 +8,9 @@ MinDeck 是一个装在 Mac 上的本地 Web 控制台，用来统一使用 **Cl
 
 单人自用，没有账号体系，数据留在本地，直接复用你本机已有的登录。
 
-![项目 Room 中的多模型讨论、并行话题与派工回执](docs/images/room.zh-CN.png)
+![MinDeck 多项目并行演示。在项目讨论室里，Codex 派工实现满 50 美元免运费，Gemini 独立审核。用户查看代码差异，在终端提交并上线，再用手机回到原话题核对运费。](docs/images/mindeck-tour.zh-CN.webp)
+
+*界面文字仅为本次演示译成中文。模型回复、提交和上线均为模拟。使用手机前需配置远程访问。[查看 Room 静态截图](docs/images/room.zh-CN.png)*
 
 ## 安装（macOS）
 
